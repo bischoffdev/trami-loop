@@ -5,6 +5,23 @@ All notable changes to **TramiLoop** (`trami-loop`) will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - Unreleased
+
+### Added
+- **Native Menu Bar (`File` | `Edit` | `View` | `Settings`)**:
+  - Added a cross-platform application menu bar (native macOS system menu bar via `setMacMainMenu`, in-window menu bar on Windows/Linux) with `File` (`New Project`, `Open Project`, `Save`, `Save As`, `Export`), `Edit` (`Undo`, `Redo`, `Add Track`), `View` (`Bottom Dock`, `Follow Playhead`), and `Settings` (`Audio Settings`, plus a placeholder for future `MIDI Settings`).
+- **Timeline Marker Selection & Delete Key**:
+  - Clicking a timeline marker selects it (highlighted flag border) so pressing **Delete** / **Backspace** removes it directly with Undo/Redo support; right-clicking opens **Marker Properties...** and **Delete Marker**.
+
+### Changed
+- **Cleaner Segmented Workspace Toolbar**:
+  - Removed the redundant top header bar and moved `New`, `Open`, `Save`, `Export`, and `Audio Settings` into the Menu Bar.
+  - Replaced nested button boxes with calm, flat segmented troughs (`History`, icon-only `Edit Tools`, `Actions`, `Edit Modes`, and right-aligned `Grid`, `View`, and `Wave` scale) where accent color is reserved cleanly for active states.
+  - Moved **`+ Track`** next to the song title in the track header corner (fixing the duplicate `+ + Track` label) and removed the duplicate `+ Add Track` buttons from the toolbar and below the last track.
+
+### Fixed
+- **Peak Meter Decay to Zero**: Fixed a floating-point decay deadzone across Track Headers, Master Bus, and Mixer channel/master peak meters that left volume indicators stuck at ~−40 dB instead of returning cleanly to `0` on silence or stop.
+
 ## [0.5.0] - 2026-11-26
 
 ### Added

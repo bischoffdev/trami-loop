@@ -493,7 +493,7 @@ class PatternView::PatternRuler : public juce::Component, public juce::TooltipCl
 class PatternView::MasterBusLane : public juce::Component
 {
   public:
-    static constexpr int kHeight = 58;
+    static constexpr int kHeight = 64;
 
     class MasterFxButton : public juce::TextButton
     {
@@ -667,13 +667,15 @@ class PatternView::MasterBusLane : public juce::Component
 
     void setMeterLevels(float l, float r, bool clipped)
     {
-        const float nextL = std::max(l, peakL_ * 0.82f);
-        const float nextR = std::max(r, peakR_ * 0.82f);
+        float nextL = std::max(l, peakL_ * 0.82f);
+        float nextR = std::max(r, peakR_ * 0.82f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
         const bool nextClip = clipped;
-        if (std::abs(nextL - peakL_) > 0.002f || std::abs(nextR - peakR_) > 0.002f || nextClip != clipped_)
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f || nextClip != clipped_)
         {
-            peakL_ = nextL < 0.001f ? 0.0f : nextL;
-            peakR_ = nextR < 0.001f ? 0.0f : nextR;
+            peakL_ = nextL;
+            peakR_ = nextR;
             clipped_ = nextClip;
             repaint(0, 0, headerWidth_, getHeight());
         }
@@ -731,23 +733,25 @@ class PatternView::MasterBusLane : public juce::Component
 
     void resized() override
     {
+        constexpr int kStripWidth = 14;
         const int btnY = 4;
         envButton_.setBounds(headerWidth_ - 42, btnY, 34, 19);
         fxButton_.setBounds(headerWidth_ - 74, btnY, 28, 19);
 
-        constexpr int readoutW = 44;
-        constexpr int padLeft = 14;
+        constexpr int readoutW = 42;
+        constexpr int padLeft = kStripWidth + 8;
         constexpr int padRight = 8;
-        const int volY = 25;
+        const int volY = 26;
         const int volH = 19;
 
-        muteAllButton_.setBounds(padLeft, volY, 24, volH);
-        soloAllButton_.setBounds(padLeft + 24, volY, 24, volH);
+        muteAllButton_.setBounds(padLeft, volY, 22, volH);
+        soloAllButton_.setBounds(padLeft + 22, volY, 22, volH);
 
-        const int sliderX = padLeft + 54;
-        const int sliderW = std::max(40, headerWidth_ - sliderX - padRight - readoutW - 6);
+        // Align Master volume slider left edge with Track volume slider (kStripWidth + 165)
+        const int sliderX = kStripWidth + 165;
+        const int sliderW = std::max(40, headerWidth_ - sliderX - padRight - readoutW - 4);
         volumeSlider_.setBounds(sliderX, volY, sliderW, volH);
-        volLabel_.setBounds(sliderX + sliderW + 6, volY + 1, readoutW, volH - 2);
+        volLabel_.setBounds(sliderX + sliderW + 4, volY + 1, readoutW, volH - 2);
     }
 
     void paint(juce::Graphics& g) override
@@ -763,9 +767,10 @@ class PatternView::MasterBusLane : public juce::Component
             g.setGradientFill(hdrGrad);
             g.fillRect(0, 0, headerWidth_, h);
 
-            // Coral/red Master Bus accent bar
+            // Coral/red Master Bus accent bar (same 14px width as Track color bar)
+            constexpr int kStripWidth = 14;
             g.setColour(juce::Colour(0xffef4444));
-            g.fillRect(0, 0, 6, h);
+            g.fillRect(0, 0, kStripWidth, h);
 
             // Top & bottom borders
             g.setColour(juce::Colour(0xff52525b));
@@ -775,14 +780,14 @@ class PatternView::MasterBusLane : public juce::Component
 
             g.setColour(juce::Colour(0xfff4f4f8));
             g.setFont(Typography::bold(12.5f));
-            g.drawText("Master", 14, 4, std::max(40, headerWidth_ - 92), 20, juce::Justification::centredLeft, true);
+            g.drawText("Master", kStripWidth + 8, 4, std::max(40, headerWidth_ - kStripWidth - 92), 20, juce::Justification::centredLeft, true);
 
             // Live Stereo Peak Meter + Latched CLIP indicator along bottom of Master Header
             constexpr float clipW = 30.0f;
             constexpr float clipGap = 4.0f;
-            const float meterX = 14.0f;
-            const float meterW = std::max(24.0f, static_cast<float>(headerWidth_ - 22) - clipW - clipGap);
-            const float meterY = static_cast<float>(h - 13);
+            const float meterX = static_cast<float>(kStripWidth + 8);
+            const float meterW = std::max(24.0f, static_cast<float>(headerWidth_ - kStripWidth - 16) - clipW - clipGap);
+            const float meterY = static_cast<float>(h - 16);
             const float chanH = 3.5f;
             const float gapH = 1.5f;
             const float troughH = chanH * 2.0f + gapH + 2.0f;
@@ -1242,6 +1247,26 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         activeSample_ = song_.samples().front().id;
 
     // Toolbar setup
+    openProjectButton_.setFlat(true);
+    openProjectButton_.setTooltip("Open Project (Cmd+O)");
+    openProjectButton_.onClick = [this]()
+    {
+        if (onOpenProject_)
+            onOpenProject_();
+    };
+    addAndMakeVisible(openProjectButton_);
+
+    saveAsButton_.setFlat(true);
+    saveAsButton_.setTooltip("Save Project As... (Cmd+Shift+S)");
+    saveAsButton_.onClick = [this]()
+    {
+        if (onSaveProjectAs_)
+            onSaveProjectAs_();
+    };
+    addAndMakeVisible(saveAsButton_);
+
+    browserToggle_.setFlat(true);
+    browserToggle_.setActiveColour(juce::Colour(0xff60a5fa));
     browserToggle_.setClickingTogglesState(true);
     browserToggle_.setToggleState(showBrowser_, juce::dontSendNotification);
     browserToggle_.setTooltip("Toggle Bottom Dock (Explorer / Properties / Mixer / FX) (B)");
@@ -1302,6 +1327,8 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     addAndMakeVisible(addTrackButton_);
 
     // Follow Playhead Toggle
+    followToggle_.setFlat(true);
+    followToggle_.setActiveColour(juce::Colour(0xff60a5fa));
     followToggle_.setClickingTogglesState(true);
     followToggle_.setToggleState(followPlayhead_, juce::dontSendNotification);
     followToggle_.setTooltip("Toggle Playhead Follow (Auto-Scroll) (F)");
@@ -1314,6 +1341,12 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     addAndMakeVisible(followToggle_);
 
     // Edit Tool & Action buttons
+    for (auto* toolBtn : {&selectToolButton_, &paintToolButton_, &eraseToolButton_, &splitButton_})
+    {
+        toolBtn->setFlat(true);
+        toolBtn->setActiveColour(juce::Colour(0xff38bdf8));
+    }
+
     selectToolButton_.setTooltip("Select / Move Tool (V)");
     selectToolButton_.onClick = [this]() { setActiveTool(PatternGrid::EditTool::Select); };
     addAndMakeVisible(selectToolButton_);
@@ -1330,6 +1363,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     splitButton_.onClick = [this]() { setActiveTool(PatternGrid::EditTool::Split); };
     addAndMakeVisible(splitButton_);
 
+    joinButton_.setFlat(true);
     joinButton_.setTooltip("Join Selected Clips on the Same Track (J)");
     joinButton_.onClick = [this]()
     {
@@ -1338,6 +1372,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     addAndMakeVisible(joinButton_);
 
+    markerButton_.setFlat(true);
     markerButton_.setTooltip("Add Timeline Marker at Playhead (M)");
     markerButton_.onClick = [this]()
     {
@@ -1354,6 +1389,8 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     // Auto-Crossfade / Envelope Lock / Ripple Edit Toolbar Toggles
     auto setupModeToggle = [this](IconButton& btn, const juce::String& tooltip, bool initial)
     {
+        btn.setFlat(true);
+        btn.setActiveColour(juce::Colour(0xffa78bfa));
         btn.setClickingTogglesState(true);
         btn.setToggleState(initial, juce::dontSendNotification);
         btn.setTooltip(tooltip);
@@ -2188,6 +2225,15 @@ void PatternView::playheadSeekRequested(int step)
         ruler_->repaint();
     if (followPlayhead_)
         scrollToPlayheadIfNeeded(static_cast<double>(step));
+}
+
+void PatternView::setDockVisible(bool visible)
+{
+    showBrowser_ = visible;
+    browserToggle_.setToggleState(showBrowser_, juce::dontSendNotification);
+    if (dockPanel_ != nullptr)
+        dockPanel_->setVisible(showBrowser_);
+    resized();
 }
 
 void PatternView::setFollowPlayhead(bool enabled)
@@ -4670,6 +4716,13 @@ bool PatternView::keyPressed(const juce::KeyPress& key)
 
     if (key.getKeyCode() == juce::KeyPress::deleteKey || key.getKeyCode() == juce::KeyPress::backspaceKey)
     {
+        if (grid_ != nullptr && grid_->selectedMarkerId() >= 0)
+        {
+            const int mkId = grid_->selectedMarkerId();
+            grid_->clearSelectedMarker();
+            markerDeleteRequested(mkId);
+            return true;
+        }
         if (grid_ != nullptr && !grid_->selectedClips().empty())
         {
             clipsDeleteRequested(grid_->selectedClips());
@@ -4817,7 +4870,7 @@ void PatternView::paint(juce::Graphics& g)
     g.fillAll(Palette::background);
 
     constexpr int kToolbarHeight = 42;
-    // Sleek dark brushed-metal sub-toolbar matching Screenshot 2
+    // Sleek dark brushed-metal unified workspace toolbar
     juce::ColourGradient barGrad(juce::Colour(0xff38383f), 0.0f, 0.0f, juce::Colour(0xff232328), 0.0f,
                                  static_cast<float>(kToolbarHeight), false);
     g.setGradientFill(barGrad);
@@ -4827,55 +4880,100 @@ void PatternView::paint(juce::Graphics& g)
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
     g.setColour(juce::Colour(0xff141418));
     g.drawHorizontalLine(kToolbarHeight - 1, 0.0f, static_cast<float>(getWidth()));
+
+    // Calm recessed segmented troughs (no nested button borders or loud outlines)
+    for (const auto& pill : toolbarGroupRects_)
+    {
+        if (pill.bounds.isEmpty())
+            continue;
+        const auto rf = pill.bounds.toFloat();
+        g.setColour(juce::Colours::black.withAlpha(0.28f));
+        g.fillRoundedRectangle(rf, 5.5f);
+        g.setColour(juce::Colours::white.withAlpha(0.07f));
+        g.drawRoundedRectangle(rf.reduced(0.5f), 5.5f, 1.0f);
+
+        g.setColour(juce::Colours::white.withAlpha(0.07f));
+        for (int dx : pill.dividerXs)
+            g.drawVerticalLine(dx, rf.getY() + 5.0f, rf.getBottom() - 5.0f);
+    }
+
+    // Subtle vertical separators on the right side
+    g.setColour(juce::Colours::white.withAlpha(0.10f));
+    for (int sx : toolbarSepXs_)
+        g.drawVerticalLine(sx, 10.0f, static_cast<float>(kToolbarHeight - 10));
 }
 
 void PatternView::resized()
 {
     constexpr int kToolbarHeight = 42;
-    auto toolbar = juce::Rectangle<int>(0, 0, getWidth(), kToolbarHeight).reduced(10, 6);
+    auto toolbar = juce::Rectangle<int>(0, 0, getWidth(), kToolbarHeight).reduced(10, 5);
+    toolbarGroupRects_.clear();
+    toolbarSepXs_.clear();
 
-    browserToggle_.setBounds(toolbar.removeFromLeft(80));
-    toolbar.removeFromLeft(10);
+    auto makeTrough = [&](int innerWidth) -> juce::Rectangle<int>
+    {
+        auto pill = toolbar.removeFromLeft(innerWidth + 6);
+        toolbarGroupRects_.push_back({pill, {}});
+        toolbar.removeFromLeft(10);
+        return pill.reduced(3, 2);
+    };
 
-    // Grid / Raster
-    rasterLabel_.setBounds(toolbar.removeFromLeft(36));
-    toolbar.removeFromLeft(2);
-    rasterCombo_.setBounds(toolbar.removeFromLeft(66));
-    toolbar.removeFromLeft(10);
+    // Group 1: Project File (Open / Save As)
+    {
+        auto g = makeTrough(62 + 1 + 76);
+        openProjectButton_.setBounds(g.removeFromLeft(62));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        saveAsButton_.setBounds(g.removeFromLeft(76));
+    }
 
-    addTrackButton_.setBounds(toolbar.removeFromLeft(82));
-    toolbar.removeFromLeft(6);
-    followToggle_.setBounds(toolbar.removeFromLeft(76));
-    toolbar.removeFromLeft(12);
+    // Group 2: Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
+    {
+        auto g = makeTrough(68 + 1 + 64 + 1 + 64 + 1 + 60);
+        selectToolButton_.setBounds(g.removeFromLeft(68));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        paintToolButton_.setBounds(g.removeFromLeft(64));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        eraseToolButton_.setBounds(g.removeFromLeft(64));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        splitButton_.setBounds(g.removeFromLeft(60));
+    }
 
-    selectToolButton_.setBounds(toolbar.removeFromLeft(72));
-    toolbar.removeFromLeft(4);
-    paintToolButton_.setBounds(toolbar.removeFromLeft(68));
-    toolbar.removeFromLeft(4);
-    eraseToolButton_.setBounds(toolbar.removeFromLeft(68));
-    toolbar.removeFromLeft(10);
-    splitButton_.setBounds(toolbar.removeFromLeft(66));
-    toolbar.removeFromLeft(4);
-    joinButton_.setBounds(toolbar.removeFromLeft(64));
-    toolbar.removeFromLeft(4);
-    markerButton_.setBounds(toolbar.removeFromLeft(74));
-    toolbar.removeFromLeft(12);
+    // Group 3: Actions (Join / Marker)
+    {
+        auto g = makeTrough(58 + 1 + 68);
+        joinButton_.setBounds(g.removeFromLeft(58));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        markerButton_.setBounds(g.removeFromLeft(68));
+    }
 
-    // Auto-Crossfade / Envelope Lock / Ripple Edit Toggles
-    autoCrossfadeToggle_.setBounds(toolbar.removeFromLeft(72));
-    toolbar.removeFromLeft(4);
-    envLockToggle_.setBounds(toolbar.removeFromLeft(80));
-    toolbar.removeFromLeft(4);
-    rippleEditToggle_.setBounds(toolbar.removeFromLeft(68));
+    // Group 4: Edit Modes (X-Fade / Env Lock / Ripple — Soft Violet active)
+    {
+        auto g = makeTrough(68 + 1 + 80 + 1 + 64);
+        autoCrossfadeToggle_.setBounds(g.removeFromLeft(68));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        envLockToggle_.setBounds(g.removeFromLeft(80));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        rippleEditToggle_.setBounds(g.removeFromLeft(64));
+    }
 
-    // Waveform Display Size slider on the right of the toolbar
-    if (toolbar.getWidth() >= 110)
+    // Right side (clean, borderless controls with subtle hairlines)
+    if (toolbar.getWidth() >= 380)
     {
         waveScaleSlider_.setVisible(true);
         waveScaleLabel_.setVisible(true);
-        waveScaleSlider_.setBounds(toolbar.removeFromRight(std::min(96, toolbar.getWidth() - 42)));
+        waveScaleSlider_.setBounds(toolbar.removeFromRight(76));
         toolbar.removeFromRight(2);
-        waveScaleLabel_.setBounds(toolbar.removeFromRight(40));
+        waveScaleLabel_.setBounds(toolbar.removeFromRight(36));
+        toolbar.removeFromRight(8);
+        toolbarSepXs_.push_back(toolbar.getRight());
+        toolbar.removeFromRight(8);
     }
     else
     {
@@ -4883,10 +4981,30 @@ void PatternView::resized()
         waveScaleLabel_.setVisible(false);
     }
 
+    // View toggles (Dock / Follow — Soft Blue active)
+    {
+        auto pill = toolbar.removeFromRight(60 + 1 + 68 + 6);
+        toolbarGroupRects_.push_back({pill, {}});
+        auto g = pill.reduced(3, 2);
+        browserToggle_.setBounds(g.removeFromLeft(60));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        followToggle_.setBounds(g.removeFromLeft(68));
+    }
+
+    toolbar.removeFromRight(8);
+    toolbarSepXs_.push_back(toolbar.getRight());
+    toolbar.removeFromRight(8);
+
+    // Grid / Snap (clean borderless dropdown)
+    rasterCombo_.setBounds(toolbar.removeFromRight(64).reduced(0, 2));
+    toolbar.removeFromRight(3);
+    rasterLabel_.setBounds(toolbar.removeFromRight(32));
+
     // Content area below toolbar
     const int contentY = kToolbarHeight;
     const int totalH = std::max(0, getHeight() - contentY);
-    constexpr int kBrowserSplitterH = 6;
+    constexpr int kBrowserSplitterH = 7;
     constexpr int kHeaderSplitterW = 5;
 
     int timelineH = totalH;
@@ -4914,8 +5032,8 @@ void PatternView::resized()
     }
 
     const int masterLaneH =
-        (masterBusLane_ != nullptr && timelineH > MasterBusLane::kHeight + 60) ? MasterBusLane::kHeight : 0;
-    const int tracksTimelineH = std::max(40, timelineH - masterLaneH);
+        (masterBusLane_ != nullptr && timelineH >= MasterBusLane::kHeight + 60) ? MasterBusLane::kHeight : 0;
+    const int tracksTimelineH = std::max(0, timelineH - masterLaneH);
 
     const int maxHeaderW =
         std::min(TrackHeaderList::kMaxHeaderWidth, std::max(TrackHeaderList::kMinHeaderWidth, getWidth() - 220));
@@ -4944,8 +5062,11 @@ void PatternView::resized()
     if (headerCorner_ != nullptr)
     {
         headerCorner_->setBounds(0, contentY, headerW, PatternGrid::kRulerHeight);
-        patternTitle_.setBounds(10, contentY + 4, std::max(40, headerW - 20), PatternGrid::kRulerHeight - 8);
+        constexpr int kAddTrackW = 76;
+        patternTitle_.setBounds(10, contentY + 4, std::max(40, headerW - kAddTrackW - 22), PatternGrid::kRulerHeight - 8);
         patternTitle_.toFront(false);
+        addTrackButton_.setBounds(headerW - kAddTrackW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
+        addTrackButton_.toFront(false);
     }
 
     if (ruler_ != nullptr)

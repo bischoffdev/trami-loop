@@ -246,145 +246,15 @@ std::optional<float> parsePanInput(const juce::String& raw)
 }
 } // namespace
 
-// ==============================================================================
-// TrackSliderLookAndFeel (GarageBand-style recessed dotted pill + silver thumb)
-// ==============================================================================
-class TrackHeaderList::TrackSliderLookAndFeel final : public juce::LookAndFeel_V4
-{
-public:
-    void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
-                          float sliderPos, float /*minSliderPos*/, float /*maxSliderPos*/,
-                          const juce::Slider::SliderStyle /*style*/, juce::Slider& slider) override
-    {
-        const bool isPan = (slider.getMinimum() < 0.0);
-        const float slotH = std::clamp(static_cast<float>(height) - 2.0f, 14.0f, 20.0f);
-        const float slotY = static_cast<float>(y) + (static_cast<float>(height) - slotH) * 0.5f;
-        const auto r = juce::Rectangle<float>(static_cast<float>(x) + 1.0f, slotY,
-                                              std::max(12.0f, static_cast<float>(width) - 2.0f), slotH);
-        const float radius = r.getHeight() * 0.5f;
-
-        // Recessed dark capsule slot
-        juce::ColourGradient slotGrad(juce::Colour(0xff0d0d10), r.getX(), r.getY(),
-                                      juce::Colour(0xff1c1c21), r.getX(), r.getBottom(), false);
-        g.setGradientFill(slotGrad);
-        g.fillRoundedRectangle(r, radius);
-
-        g.setColour(juce::Colour(0xff09090b));
-        g.drawRoundedRectangle(r, radius, 1.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.09f));
-        g.drawHorizontalLine(juce::roundToInt(r.getBottom() + 0.5f), r.getX() + radius, r.getRight() - radius);
-
-        const float thumbR = r.getHeight() * 0.45f;
-        const float minX = r.getX() + thumbR + 1.5f;
-        const float maxX = r.getRight() - thumbR - 1.5f;
-        const float norm = static_cast<float>((slider.getValue() - slider.getMinimum()) /
-                                              std::max(0.0001, slider.getMaximum() - slider.getMinimum()));
-        const float tx = minX + std::clamp(norm, 0.0f, 1.0f) * std::max(0.0f, maxX - minX);
-        const float ty = r.getCentreY();
-
-        if (!isPan)
-        {
-            // Dual horizontal rows of LED dots inside the recessed volume capsule,
-            // reflecting live audio / recording input level in real time!
-            const float padX = 7.0f;
-            const float usableW = std::max(6.0f, r.getWidth() - padX * 2.0f);
-            const int numDots = std::clamp(static_cast<int>(usableW / 6.0f), 6, 16);
-            const float stepX = (numDots > 1) ? (usableW / static_cast<float>(numDots - 1)) : 0.0f;
-            const float rowY[2] = {ty - 2.8f, ty + 2.8f};
-
-            const float peakL = static_cast<float>(slider.getProperties().getWithDefault("peakL", 0.0));
-            const float peakR = static_cast<float>(slider.getProperties().getWithDefault("peakR", 0.0));
-            const float peaks[2] = {peakL, peakR};
-
-            for (int row = 0; row < 2; ++row)
-            {
-                const float lv = peaks[row];
-                float levelNorm = 0.0f;
-                if (lv > 0.001f)
-                {
-                    const float db = 20.0f * std::log10(std::max(1e-5f, lv));
-                    levelNorm = std::clamp((db + 48.0f) / 51.0f, 0.0f, 1.0f);
-                }
-
-                for (int i = 0; i < numDots; ++i)
-                {
-                    const float dx = r.getX() + padX + static_cast<float>(i) * stepX;
-                    const float dotNorm = (numDots > 1)
-                        ? (static_cast<float>(i) / static_cast<float>(numDots - 1))
-                        : 0.0f;
-
-                    if (levelNorm > 0.001f && dotNorm <= levelNorm)
-                    {
-                        const juce::Colour litCol = (dotNorm >= 0.86f)
-                            ? juce::Colour(0xffef4444)
-                            : ((dotNorm >= 0.68f) ? juce::Colour(0xfff59e0b) : juce::Colour(0xff22c55e));
-                        g.setColour(litCol);
-                    }
-                    else
-                    {
-                        const bool active = (dx <= tx);
-                        g.setColour(active ? juce::Colour(0xff4a5562) : juce::Colour(0xff2a2a31));
-                    }
-                    g.fillEllipse(dx - 1.25f, rowY[row] - 1.25f, 2.5f, 2.5f);
-                }
-            }
-        }
-        else
-        {
-            // Center tick for Pan slider
-            const float cx = r.getCentreX();
-            g.setColour(juce::Colours::white.withAlpha(0.22f));
-            g.drawVerticalLine(juce::roundToInt(cx), r.getY() + 3.0f, r.getBottom() - 3.0f);
-        }
-
-        // Brushed-silver circular thumb (matching GarageBand screenshot)
-        g.setColour(juce::Colours::black.withAlpha(0.55f));
-        g.fillEllipse(tx - thumbR, ty - thumbR + 1.0f, thumbR * 2.0f, thumbR * 2.0f);
-
-        const bool hover = slider.isMouseOverOrDragging();
-        juce::ColourGradient thumbGrad(hover ? juce::Colour(0xffdcdce4) : juce::Colour(0xffc6c6ce),
-                                       tx - thumbR * 0.4f, ty - thumbR,
-                                       hover ? juce::Colour(0xff787884) : juce::Colour(0xff62626c),
-                                       tx + thumbR * 0.4f, ty + thumbR, false);
-        thumbGrad.addColour(0.5, juce::Colour(0xff8e8e98));
-        g.setGradientFill(thumbGrad);
-        g.fillEllipse(tx - thumbR, ty - thumbR, thumbR * 2.0f, thumbR * 2.0f);
-
-        g.setColour(juce::Colours::white.withAlpha(0.35f));
-        g.drawEllipse(tx - thumbR + 0.8f, ty - thumbR + 0.8f, (thumbR - 0.8f) * 2.0f, (thumbR - 0.8f) * 2.0f, 0.8f);
-        g.setColour(juce::Colour(0xff141418));
-        g.drawEllipse(tx - thumbR, ty - thumbR, thumbR * 2.0f, thumbR * 2.0f, 1.0f);
-        juce::ignoreUnused(sliderPos);
-    }
-};
-
 TrackHeaderList::TrackHeaderList(Song& song, PatternId patternId, MixChangedCallback onMixChanged)
     : song_(song), patternId_(patternId), onMixChanged_(std::move(onMixChanged))
 {
-    sliderLnf_ = std::make_unique<TrackSliderLookAndFeel>();
-
-    addTrackButton_ = std::make_unique<juce::TextButton>("+ Add Track");
-    addTrackButton_->setColour(juce::TextButton::buttonColourId, Palette::surface);
-    addTrackButton_->setColour(juce::TextButton::textColourOffId, Palette::text);
-    addTrackButton_->onClick = [this]() {
-        if (onAddTrack_)
-            onAddTrack_();
-    };
-    addAndMakeVisible(addTrackButton_.get());
-
     updateFromModel();
 }
 
 TrackHeaderList::~TrackHeaderList()
 {
     stopTimer();
-    for (auto& c : controls_)
-    {
-        if (c.volumeSlider != nullptr)
-            c.volumeSlider->setLookAndFeel(nullptr);
-        if (c.panSlider != nullptr)
-            c.panSlider->setLookAndFeel(nullptr);
-    }
 }
 
 void TrackHeaderList::setTrackPeakProvider(TrackPeakProvider cb)
@@ -410,20 +280,15 @@ void TrackHeaderList::timerCallback()
     for (int t = 0; t < n; ++t)
     {
         auto [curL, curR] = trackPeakProvider_(t);
-        const float nextL = std::max(curL, peakL_[static_cast<std::size_t>(t)] * 0.80f);
-        const float nextR = std::max(curR, peakR_[static_cast<std::size_t>(t)] * 0.80f);
-        if (std::abs(nextL - peakL_[static_cast<std::size_t>(t)]) > 0.002f ||
-            std::abs(nextR - peakR_[static_cast<std::size_t>(t)]) > 0.002f)
+        float nextL = std::max(curL, peakL_[static_cast<std::size_t>(t)] * 0.80f);
+        float nextR = std::max(curR, peakR_[static_cast<std::size_t>(t)] * 0.80f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
+        if (std::abs(nextL - peakL_[static_cast<std::size_t>(t)]) > 1e-5f ||
+            std::abs(nextR - peakR_[static_cast<std::size_t>(t)]) > 1e-5f)
         {
-            peakL_[static_cast<std::size_t>(t)] = nextL < 0.001f ? 0.0f : nextL;
-            peakR_[static_cast<std::size_t>(t)] = nextR < 0.001f ? 0.0f : nextR;
-            if (controls_[static_cast<std::size_t>(t)].volumeSlider != nullptr)
-            {
-                auto& props = controls_[static_cast<std::size_t>(t)].volumeSlider->getProperties();
-                props.set("peakL", peakL_[static_cast<std::size_t>(t)]);
-                props.set("peakR", peakR_[static_cast<std::size_t>(t)]);
-                controls_[static_cast<std::size_t>(t)].volumeSlider->repaint();
-            }
+            peakL_[static_cast<std::size_t>(t)] = nextL;
+            peakR_[static_cast<std::size_t>(t)] = nextR;
             changed = true;
         }
     }
@@ -728,7 +593,6 @@ void TrackHeaderList::updateFromModel()
             addAndMakeVisible(c.volLabel.get());
 
             c.volumeSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
-            c.volumeSlider->setLookAndFeel(sliderLnf_.get());
             c.volumeSlider->setScrollWheelEnabled(false);
             c.volumeSlider->setRange(0.0, 2.0, 0.01);
             c.volumeSlider->setDoubleClickReturnValue(true, 1.0);
@@ -834,7 +698,6 @@ void TrackHeaderList::updateFromModel()
             addAndMakeVisible(c.panLabel.get());
 
             c.panSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
-            c.panSlider->setLookAndFeel(sliderLnf_.get());
             c.panSlider->setScrollWheelEnabled(false);
             c.panSlider->setRange(-1.0, 1.0, 0.01);
             c.panSlider->setDoubleClickReturnValue(true, 0.0);
@@ -1221,12 +1084,14 @@ void TrackHeaderList::paint(juce::Graphics& g)
         }
     }
 
-    if (dragHoverTrack_ >= numTracks && addTrackButton_ != nullptr)
+    if (dragHoverTrack_ >= numTracks)
     {
+        const int y = PatternGrid::kRulerHeight + numTracks * trackHeight_ + 4;
+        const auto dropRect = juce::Rectangle<float>(14.0f, static_cast<float>(y), static_cast<float>(getWidth() - 22), 28.0f);
         g.setColour(Palette::accent.withAlpha(0.25f));
-        g.fillRoundedRectangle(addTrackButton_->getBounds().toFloat().expanded(2.0f), 5.0f);
+        g.fillRoundedRectangle(dropRect, 5.0f);
         g.setColour(Palette::accent);
-        g.drawRoundedRectangle(addTrackButton_->getBounds().toFloat().expanded(2.0f), 5.0f, 1.5f);
+        g.drawRoundedRectangle(dropRect, 5.0f, 1.5f);
     }
 
     // Right border dividing from PatternGrid
@@ -1306,12 +1171,6 @@ void TrackHeaderList::resized()
             c.panLabel->setVisible(false);
             c.panSlider->setVisible(false);
         }
-    }
-
-    if (addTrackButton_ != nullptr)
-    {
-        const int y = PatternGrid::kRulerHeight + numTracks * trackHeight_ + 8;
-        addTrackButton_->setBounds(kStripWidth + 8, y, getWidth() - kStripWidth - 16, 26);
     }
 }
 

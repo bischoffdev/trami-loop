@@ -115,6 +115,8 @@ class PatternGrid : public juce::Component,
     void finishMarquee();
     ClipId selectedClip() const noexcept { return selectedClips_.empty() ? ClipId{} : selectedClips_.back(); }
     const std::vector<ClipId>& selectedClips() const noexcept { return selectedClips_; }
+    int selectedMarkerId() const noexcept { return selectedMarkerId_; }
+    void clearSelectedMarker() noexcept { selectedMarkerId_ = -1; }
     void setCursorPosition(int track, int step);
     void clearCursor();
     int cursorTrack() const noexcept { return cursorTrack_; }
@@ -334,6 +336,7 @@ class PatternGrid : public juce::Component,
     int loopEndStep_ = 16;
     bool loopEnabled_ = false;
     RulerDragMode rulerDragMode_ = RulerDragMode::None;
+    int selectedMarkerId_ = -1;
     int draggingMarkerId_ = -1;
     double draggingMarkerStep_ = 0.0;
     juce::Point<int> rulerDragStartScreenPos_;

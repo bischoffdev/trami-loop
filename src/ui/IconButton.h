@@ -58,6 +58,7 @@ public:
     const juce::String& getLabel() const noexcept { return label_; }
 
     void setActiveColour(juce::Colour colour);
+    void setFlat(bool flat) noexcept { flat_ = flat; repaint(); }
 
     void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
 
@@ -67,6 +68,7 @@ private:
     Icon icon_;
     juce::String label_;
     juce::Colour activeColour_{Palette::accent};
+    bool flat_ = false;
 };
 
 } // namespace trami

@@ -13,37 +13,18 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
 {
     setWantsKeyboardFocus(true);
 
-    undoButton_.setTooltip("Undo last change (Cmd+Z)");
-    undoButton_.onClick = [this]() { performUndo(); };
-    addAndMakeVisible(undoButton_);
-
-    redoButton_.setTooltip("Redo last undone change (Cmd+Shift+Z)");
-    redoButton_.onClick = [this]() { performRedo(); };
-    addAndMakeVisible(redoButton_);
-
-    newButton_.setTooltip("Create New Project (Ctrl+N)");
-    newButton_.onClick = [this]() { newProjectDialog(); };
-    addAndMakeVisible(newButton_);
-
-    openButton_.setTooltip("Open Project (Ctrl+O)");
-    openButton_.onClick = [this]() { openProjectDialog(); };
-    addAndMakeVisible(openButton_);
-
-    saveButton_.setTooltip("Save Project (Ctrl+S / Ctrl+Shift+S)");
-    saveButton_.onClick = [this]() { saveProjectDialog(false); };
-    addAndMakeVisible(saveButton_);
-
-    exportButton_.setTooltip("Export Mix to WAV (Cmd+E)");
-    exportButton_.onClick = [this]() { showExportDialog(); };
-    addAndMakeVisible(exportButton_);
-
-    settingsButton_.setTooltip("Audio Device & MIDI Settings");
-    settingsButton_.onClick = [this]() { showSettingsDialog(); };
-    addAndMakeVisible(settingsButton_);
+#if JUCE_MAC
+    juce::MenuBarModel::setMacMainMenu(this);
+#else
+    menuBar_ = std::make_unique<juce::MenuBarComponent>(this);
+    addAndMakeVisible(menuBar_.get());
+#endif
 
     // Multitrack Song View (the single primary timeline view)
     patternView_ = std::make_unique<PatternView>(song_, engine_, stretchCache_);
     patternView_->setOnPushUndo([this]() { pushUndoState(); });
+    patternView_->setOnOpenProject([this]() { openProjectDialog(); });
+    patternView_->setOnSaveProjectAs([this]() { saveProjectDialog(true); });
     patternView_->setOnSongRenamed([this](const juce::String& newName)
     {
         currentProjectName_ = newName;
@@ -105,13 +86,100 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     patternView_->fitZoomToProject(8, 32);
     transportBar_->setLoopRange(patternView_->loopStartStep(), patternView_->loopEndStep(), false);
     updateWindowTitle();
+    menuItemsChanged();
 }
 
-MainContainer::~MainContainer() = default;
+MainContainer::~MainContainer()
+{
+#if JUCE_MAC
+    juce::MenuBarModel::setMacMainMenu(nullptr);
+#else
+    if (menuBar_ != nullptr)
+        menuBar_->setModel(nullptr);
+#endif
+}
+
+juce::StringArray MainContainer::getMenuBarNames()
+{
+    return {"File", "Edit", "View", "Settings"};
+}
+
+juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce::String& /*menuName*/)
+{
+    juce::PopupMenu menu;
+#if JUCE_MAC
+    const juce::String mod = "Cmd+";
+#else
+    const juce::String mod = "Ctrl+";
+#endif
+
+    if (topLevelMenuIndex == 0) // File
+    {
+        menu.addItem(kMenuFileNew, "New Project...\t" + mod + "N");
+        menu.addItem(kMenuFileOpen, "Open Project...\t" + mod + "O");
+        menu.addSeparator();
+        menu.addItem(kMenuFileSave, "Save\t" + mod + "S");
+        menu.addItem(kMenuFileSaveAs, "Save As...\t" + mod + "Shift+S");
+        menu.addSeparator();
+        menu.addItem(kMenuFileExport, "Export...\t" + mod + "E");
+    }
+    else if (topLevelMenuIndex == 1) // Edit
+    {
+        menu.addItem(kMenuEditUndo, "Undo\t" + mod + "Z", history_.canUndo());
+        menu.addItem(kMenuEditRedo, "Redo\t" + mod + "Shift+Z", history_.canRedo());
+        menu.addSeparator();
+        menu.addItem(kMenuEditAddTrack, "Add Track");
+    }
+    else if (topLevelMenuIndex == 2) // View
+    {
+        const bool dockVisible = (patternView_ != nullptr && patternView_->isDockVisible());
+        const bool followOn = (patternView_ != nullptr && patternView_->isFollowPlayheadEnabled());
+        menu.addItem(kMenuViewDock, "Bottom Dock\tB", true, dockVisible);
+        menu.addItem(kMenuViewFollow, "Follow Playhead\tF", true, followOn);
+    }
+    else if (topLevelMenuIndex == 3) // Settings
+    {
+        menu.addItem(kMenuSettingsAudio, "Audio Settings...\t" + mod + ",");
+        menu.addItem(kMenuSettingsMidi, "MIDI Settings... (Coming Soon)", false);
+    }
+
+    return menu;
+}
+
+void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
+{
+    switch (menuItemID)
+    {
+        case kMenuFileNew:       newProjectDialog(); break;
+        case kMenuFileOpen:      openProjectDialog(); break;
+        case kMenuFileSave:      saveProjectDialog(false); break;
+        case kMenuFileSaveAs:    saveProjectDialog(true); break;
+        case kMenuFileExport:    showExportDialog(); break;
+        case kMenuEditUndo:      performUndo(); break;
+        case kMenuEditRedo:      performRedo(); break;
+        case kMenuEditAddTrack:
+            if (patternView_ != nullptr)
+                patternView_->addTrack();
+            break;
+        case kMenuViewDock:
+            if (patternView_ != nullptr)
+                patternView_->setDockVisible(!patternView_->isDockVisible());
+            menuItemsChanged();
+            break;
+        case kMenuViewFollow:
+            if (patternView_ != nullptr)
+                patternView_->setFollowPlayhead(!patternView_->isFollowPlayheadEnabled());
+            menuItemsChanged();
+            break;
+        case kMenuSettingsAudio: showSettingsDialog(); break;
+        default: break;
+    }
+}
 
 void MainContainer::parentHierarchyChanged()
 {
     updateWindowTitle();
+    menuItemsChanged();
 }
 
 juce::String MainContainer::activeProjectDisplayName() const
@@ -147,6 +215,7 @@ void MainContainer::pushUndoState()
     if (undoAudioStack_.size() > SongHistory::kMaxHistory)
         undoAudioStack_.erase(undoAudioStack_.begin());
     redoAudioStack_.clear();
+    menuItemsChanged();
 }
 
 void MainContainer::newProjectDialog()
@@ -605,6 +674,7 @@ void MainContainer::updateAllViews()
         transportBar_->updateDisplay();
     }
     updateWindowTitle();
+    menuItemsChanged();
 }
 
 bool MainContainer::keyPressed(const juce::KeyPress& key)
@@ -645,6 +715,18 @@ bool MainContainer::keyPressed(const juce::KeyPress& key)
         return true;
     }
 
+    if (isCmdOrCtrl && key.isKeyCode('E'))
+    {
+        showExportDialog();
+        return true;
+    }
+
+    if (isCmdOrCtrl && key.getTextCharacter() == ',')
+    {
+        showSettingsDialog();
+        return true;
+    }
+
     if (patternView_ != nullptr)
         return patternView_->keyPressed(key);
 
@@ -654,74 +736,30 @@ bool MainContainer::keyPressed(const juce::KeyPress& key)
 void MainContainer::paint(juce::Graphics& g)
 {
     g.fillAll(Palette::background);
-
-    constexpr int kTopBarHeight = 44;
-    const int mainW = getWidth();
-
-    // Brushed dark-metallic top toolbar gradient (matching Screenshot 2)
-    juce::ColourGradient topGrad(juce::Colour(0xff46464d), 0.0f, 0.0f,
-                                 juce::Colour(0xff26262b), 0.0f, static_cast<float>(kTopBarHeight), false);
-    topGrad.addColour(0.50, juce::Colour(0xff333339));
-    g.setGradientFill(topGrad);
-    g.fillRect(0, 0, mainW, kTopBarHeight);
-
-    // Specular top highlight & crisp dark bottom border
-    g.setColour(juce::Colours::white.withAlpha(0.14f));
-    g.drawHorizontalLine(0, 0.0f, static_cast<float>(mainW));
-    g.setColour(juce::Colour(0xff141417));
-    g.drawHorizontalLine(kTopBarHeight - 1, 0.0f, static_cast<float>(mainW));
-
-    // App icon badge + clean modern metallic title
-    const auto appIcon = juce::ImageCache::getFromMemory(BinaryData::icon128_png, BinaryData::icon128_pngSize);
-    if (appIcon.isValid())
-    {
-        g.drawImageWithin(appIcon, 10, 8, 28, 28, juce::RectanglePlacement::centred);
-    }
-    g.setColour(juce::Colours::black.withAlpha(0.45f));
-    g.setFont(Typography::bold(15.5f));
-    g.drawText("TramiLoop", 43, 1, 90, kTopBarHeight, juce::Justification::centredLeft);
-    g.setColour(juce::Colour(0xfff0f0f6));
-    g.drawText("TramiLoop", 43, 0, 90, kTopBarHeight, juce::Justification::centredLeft);
-
-    // Subtle version badge on the right of the top bar
-    g.setColour(Palette::textDim.withAlpha(0.75f));
-    g.setFont(Typography::regular(11.5f));
-    g.drawText("v" + juce::String(JUCE_APPLICATION_VERSION_STRING),
-               mainW - 92, 0, 80, kTopBarHeight, juce::Justification::centredRight);
 }
 
 void MainContainer::resized()
 {
-    constexpr int kTopBarHeight = 44;
+#if JUCE_MAC
+    constexpr int kMenuBarHeight = 0;
+#else
+    constexpr int kMenuBarHeight = 24;
+#endif
     constexpr int kBottomBarHeight = 48;
     const int mainW = getWidth();
 
-    auto topArea = juce::Rectangle<int>(0, 0, mainW, kTopBarHeight).reduced(10, 8);
-    topArea.removeFromLeft(130);
-
-    undoButton_.setBounds(topArea.removeFromLeft(66));
-    topArea.removeFromLeft(4);
-    redoButton_.setBounds(topArea.removeFromLeft(66));
-    topArea.removeFromLeft(14);
-
-    newButton_.setBounds(topArea.removeFromLeft(62));
-    topArea.removeFromLeft(4);
-    openButton_.setBounds(topArea.removeFromLeft(66));
-    topArea.removeFromLeft(4);
-    saveButton_.setBounds(topArea.removeFromLeft(64));
-    topArea.removeFromLeft(14);
-
-    exportButton_.setBounds(topArea.removeFromLeft(74));
-    topArea.removeFromLeft(4);
-    settingsButton_.setBounds(topArea.removeFromLeft(82));
+#if !JUCE_MAC
+    if (menuBar_ != nullptr)
+        menuBar_->setBounds(0, 0, mainW, kMenuBarHeight);
+#endif
 
     // Bottom transport bar
     if (transportBar_ != nullptr)
         transportBar_->setBounds(0, getHeight() - kBottomBarHeight, mainW, kBottomBarHeight);
 
-    // Main workspace area
-    const int contentY = kTopBarHeight;
-    const int contentH = getHeight() - kTopBarHeight - kBottomBarHeight;
+    // Main workspace area (no redundant top bar — single clean workspace toolbar in PatternView)
+    const int contentY = kMenuBarHeight;
+    const int contentH = getHeight() - contentY - kBottomBarHeight;
 
     if (patternView_ != nullptr)
         patternView_->setBounds(0, contentY, mainW, contentH);

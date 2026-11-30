@@ -20,11 +20,18 @@
 namespace trami
 {
 
-class MainContainer : public juce::Component, public juce::DragAndDropContainer
+class MainContainer : public juce::Component,
+                      public juce::DragAndDropContainer,
+                      public juce::MenuBarModel
 {
 public:
     MainContainer(Song& song, AudioEngine& engine, StretchCache& stretchCache);
     ~MainContainer() override;
+
+    // juce::MenuBarModel
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu getMenuForIndex(int topLevelMenuIndex, const juce::String& menuName) override;
+    void menuItemSelected(int menuItemID, int topLevelMenuIndex) override;
 
     void newProjectDialog();
     void createNewProject();
@@ -63,13 +70,25 @@ private:
     juce::String currentProjectName_;
     bool currentProjectIsAcidImport_ = false;
 
-    IconButton undoButton_{"Undo", IconButton::Icon::Undo, "Undo"};
-    IconButton redoButton_{"Redo", IconButton::Icon::Redo, "Redo"};
-    IconButton newButton_{"New", IconButton::Icon::New, "New"};
-    IconButton openButton_{"Open", IconButton::Icon::Open, "Open"};
-    IconButton saveButton_{"Save", IconButton::Icon::Save, "Save"};
-    IconButton exportButton_{"Export", IconButton::Icon::Export, "Export"};
-    IconButton settingsButton_{"Audio", IconButton::Icon::Settings, "Settings"};
+    enum MenuItemId
+    {
+        kMenuFileNew = 1001,
+        kMenuFileOpen,
+        kMenuFileSave,
+        kMenuFileSaveAs,
+        kMenuFileExport,
+        kMenuEditUndo = 2001,
+        kMenuEditRedo,
+        kMenuEditAddTrack,
+        kMenuViewDock = 3001,
+        kMenuViewFollow,
+        kMenuSettingsAudio = 4001,
+        kMenuSettingsMidi
+    };
+
+#if !JUCE_MAC
+    std::unique_ptr<juce::MenuBarComponent> menuBar_;
+#endif
 
     std::unique_ptr<PatternView> patternView_;
     std::unique_ptr<TransportBar> transportBar_;

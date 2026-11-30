@@ -100,8 +100,6 @@ public:
     static constexpr int kMinTrackHeight = 66;
 
 private:
-    class TrackSliderLookAndFeel;
-    std::unique_ptr<TrackSliderLookAndFeel> sliderLnf_;
     struct TrackControls
     {
         std::unique_ptr<juce::Label> nameLabel;
@@ -159,7 +157,6 @@ private:
     bool isReorderDrag_ = false;
 
     std::vector<TrackControls> controls_;
-    std::unique_ptr<juce::TextButton> addTrackButton_;
 };
 
 } // namespace trami

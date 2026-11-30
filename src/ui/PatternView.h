@@ -95,6 +95,11 @@ public:
 
     using PushUndoCallback = std::function<void()>;
     void setOnPushUndo(PushUndoCallback cb) { onPushUndo_ = std::move(cb); }
+    void setOnOpenProject(std::function<void()> cb) { onOpenProject_ = std::move(cb); }
+    void setOnSaveProjectAs(std::function<void()> cb) { onSaveProjectAs_ = std::move(cb); }
+    bool isDockVisible() const noexcept { return showBrowser_; }
+    void setDockVisible(bool visible);
+    bool isFollowPlayheadEnabled() const noexcept { return followPlayhead_; }
     void setOnShowToast(std::function<void(const juce::String&)> cb) { onShowToast_ = std::move(cb); }
     void setOnSongRenamed(std::function<void(const juce::String&)> cb) { onSongRenamed_ = std::move(cb); }
     void setOnOpenAudioSettings(std::function<void()> cb) { onOpenAudioSettings_ = std::move(cb); }
@@ -211,13 +216,15 @@ private:
     int loopEndStep_ = 0;
 
     // Toolbar controls
+    IconButton openProjectButton_{"Open", IconButton::Icon::Open, "Open"};
+    IconButton saveAsButton_{"SaveAs", IconButton::Icon::Save, "Save As"};
     IconButton browserToggle_{"Dock", IconButton::Icon::Browser, "Dock"};
     juce::Label patternTitle_;
 
     juce::Label rasterLabel_{"Raster:", "Grid:"};
     juce::ComboBox rasterCombo_;
 
-    IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "+ Track"};
+    IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "Track"};
     IconButton followToggle_{"Follow", IconButton::Icon::Follow, "Follow"};
 
     // Edit Tool & Action buttons
@@ -233,9 +240,19 @@ private:
     IconButton envLockToggle_{"Env Lock", IconButton::Icon::EnvelopeLock, "Env Lock"};
     IconButton rippleEditToggle_{"Ripple", IconButton::Icon::RippleEdit, "Ripple"};
 
+    struct ToolbarGroupPill
+    {
+        juce::Rectangle<int> bounds;
+        std::vector<int> dividerXs;
+    };
+
     // Waveform display vertical scale slider (applies to all clips)
     juce::Label waveScaleLabel_{"WaveScale", "Wave:"};
     juce::Slider waveScaleSlider_;
+    std::vector<ToolbarGroupPill> toolbarGroupRects_;
+    std::vector<int> toolbarSepXs_;
+    std::function<void()> onOpenProject_;
+    std::function<void()> onSaveProjectAs_;
 
     double recordStartStep_ = 0.0;
     int recordTargetTrack_ = -1;

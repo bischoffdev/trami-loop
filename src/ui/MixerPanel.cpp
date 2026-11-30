@@ -365,12 +365,14 @@ public:
 
     void setMeterLevels(float l, float r)
     {
-        const float nextL = std::max(l, peakL_ * 0.80f);
-        const float nextR = std::max(r, peakR_ * 0.80f);
-        if (std::abs(nextL - peakL_) > 0.002f || std::abs(nextR - peakR_) > 0.002f)
+        float nextL = std::max(l, peakL_ * 0.80f);
+        float nextR = std::max(r, peakR_ * 0.80f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f)
         {
-            peakL_ = nextL < 0.001f ? 0.0f : nextL;
-            peakR_ = nextR < 0.001f ? 0.0f : nextR;
+            peakL_ = nextL;
+            peakR_ = nextR;
             repaint(meterRect_.toNearestInt().expanded(2));
         }
     }
@@ -726,13 +728,15 @@ public:
 
     void setMeterLevels(float l, float r, bool clipped)
     {
-        const float nextL = std::max(l, peakL_ * 0.82f);
-        const float nextR = std::max(r, peakR_ * 0.82f);
+        float nextL = std::max(l, peakL_ * 0.82f);
+        float nextR = std::max(r, peakR_ * 0.82f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
         const bool nextClip = clipped;
-        if (std::abs(nextL - peakL_) > 0.002f || std::abs(nextR - peakR_) > 0.002f || nextClip != clipped_)
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f || nextClip != clipped_)
         {
-            peakL_ = nextL < 0.001f ? 0.0f : nextL;
-            peakR_ = nextR < 0.001f ? 0.0f : nextR;
+            peakL_ = nextL;
+            peakR_ = nextR;
             clipped_ = nextClip;
             repaint();
         }

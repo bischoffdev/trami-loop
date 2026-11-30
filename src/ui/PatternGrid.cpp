@@ -759,12 +759,13 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
             const juce::String mText = juce::String(m.id) + ": " + juce::String(m.name);
             const int flagW = std::clamp(static_cast<int>(mText.length()) * 6 + 14, 34, 110);
 
-            g.setColour(juce::Colour(0xfff59e0b));
+            const bool isSelected = (m.id == selectedMarkerId_);
+            g.setColour(isSelected ? juce::Colour(0xfffbbf24) : juce::Colour(0xfff59e0b));
             g.drawVerticalLine(mx, 14.0f, static_cast<float>(kRulerHeight));
             const auto flagRect = juce::Rectangle<float>(static_cast<float>(mx + 1), 16.0f, static_cast<float>(flagW), 16.0f);
             g.fillRoundedRectangle(flagRect, 3.5f);
-            g.setColour(juce::Colours::white.withAlpha(0.75f));
-            g.drawRoundedRectangle(flagRect, 3.5f, 1.0f);
+            g.setColour(isSelected ? juce::Colours::white : juce::Colours::white.withAlpha(0.75f));
+            g.drawRoundedRectangle(flagRect, 3.5f, isSelected ? 2.0f : 1.0f);
             g.setColour(juce::Colour(0xff111827));
             g.drawText(mText, flagRect.toNearestInt().reduced(4, 0), juce::Justification::centredLeft, true);
         }
@@ -2413,8 +2414,11 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             juce::PopupMenu m;
             if (hitMarkerId >= 0)
             {
-                m.addItem(11, "Edit / Rename Marker...");
-                m.addItem(12, "Delete Marker");
+                selectedMarkerId_ = hitMarkerId;
+                selectedClips_.clear();
+                repaint();
+                m.addItem(11, "Marker Properties...");
+                m.addItem(12, "Delete Marker (Del)");
                 m.addSeparator();
             }
             m.addItem(10, "Add Timeline Marker Here (M)");
@@ -2498,6 +2502,9 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             {
                 if (mk.id == hitMarkerId)
                 {
+                    selectedMarkerId_ = mk.id;
+                    selectedClips_.clear();
+                    grabKeyboardFocus();
                     rulerDragMode_ = RulerDragMode::MoveMarker;
                     rulerDragStartScreenPos_ = e.getScreenPosition();
                     draggingMarkerId_ = mk.id;
@@ -2507,6 +2514,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
                 }
             }
         }
+        selectedMarkerId_ = -1;
 
         // Top 11px of ruler (blue loop bar): Paint loop region directly (or drag start/end edge handles)
         if (my <= 11)
@@ -2557,6 +2565,12 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             rulerDragAnchorViewportX_ = vp != nullptr ? e.getEventRelativeTo(vp).getPosition().x : e.getPosition().x;
         }
         return;
+    }
+
+    if (selectedMarkerId_ >= 0)
+    {
+        selectedMarkerId_ = -1;
+        repaint();
     }
 
     if (isNearPlayhead)
@@ -3922,6 +3936,7 @@ bool PatternGrid::keyPressed(const juce::KeyPress& key)
     if (key.getKeyCode() == juce::KeyPress::escapeKey)
     {
         selectedClips_.clear();
+        selectedMarkerId_ = -1;
         cursorTrack_ = -1;
         cursorStep_ = -1;
         repaint();
@@ -3930,6 +3945,14 @@ bool PatternGrid::keyPressed(const juce::KeyPress& key)
 
     if (key.getKeyCode() == juce::KeyPress::deleteKey || key.getKeyCode() == juce::KeyPress::backspaceKey)
     {
+        if (selectedMarkerId_ >= 0)
+        {
+            const int mkId = selectedMarkerId_;
+            selectedMarkerId_ = -1;
+            listener_.markerDeleteRequested(mkId);
+            repaint();
+            return true;
+        }
         if (!selectedClips_.empty())
         {
             const auto toDelete = selectedClips_;
