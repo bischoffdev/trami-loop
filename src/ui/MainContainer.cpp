@@ -91,6 +91,7 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
 
 MainContainer::~MainContainer()
 {
+    virtualKeyboardWindow_.reset();
 #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu(nullptr);
 #else
@@ -128,19 +129,23 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addItem(kMenuEditUndo, "Undo\t" + mod + "Z", history_.canUndo());
         menu.addItem(kMenuEditRedo, "Redo\t" + mod + "Shift+Z", history_.canRedo());
         menu.addSeparator();
-        menu.addItem(kMenuEditAddTrack, "Add Track");
+        menu.addItem(kMenuEditAddTrack, "Add Audio Track");
+        menu.addItem(kMenuEditAddMidiTrack, "Add MIDI Track");
     }
     else if (topLevelMenuIndex == 2) // View
     {
         const bool dockVisible = (patternView_ != nullptr && patternView_->isDockVisible());
         const bool followOn = (patternView_ != nullptr && patternView_->isFollowPlayheadEnabled());
+        const bool vkbOpen = (virtualKeyboardWindow_ != nullptr && virtualKeyboardWindow_->isVisible());
         menu.addItem(kMenuViewDock, "Bottom Dock\tB", true, dockVisible);
         menu.addItem(kMenuViewFollow, "Follow Playhead\tF", true, followOn);
+        menu.addSeparator();
+        menu.addItem(kMenuViewVirtualKeyboard, "Virtual MIDI Keyboard\t" + mod + "K", true, vkbOpen);
     }
     else if (topLevelMenuIndex == 3) // Settings
     {
         menu.addItem(kMenuSettingsAudio, "Audio Settings...\t" + mod + ",");
-        menu.addItem(kMenuSettingsMidi, "MIDI Settings... (Coming Soon)", false);
+        menu.addItem(kMenuSettingsMidi, "MIDI Settings...");
     }
 
     return menu;
@@ -161,6 +166,10 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
             if (patternView_ != nullptr)
                 patternView_->addTrack();
             break;
+        case kMenuEditAddMidiTrack:
+            if (patternView_ != nullptr)
+                patternView_->addMidiTrack();
+            break;
         case kMenuViewDock:
             if (patternView_ != nullptr)
                 patternView_->setDockVisible(!patternView_->isDockVisible());
@@ -171,7 +180,11 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
                 patternView_->setFollowPlayhead(!patternView_->isFollowPlayheadEnabled());
             menuItemsChanged();
             break;
+        case kMenuViewVirtualKeyboard:
+            toggleVirtualMidiKeyboard();
+            break;
         case kMenuSettingsAudio: showSettingsDialog(); break;
+        case kMenuSettingsMidi:  showMidiSettingsDialog(); break;
         default: break;
     }
 }
@@ -574,6 +587,175 @@ void MainContainer::showSettingsDialog()
     opt.launchAsync();
 }
 
+void MainContainer::showMidiSettingsDialog()
+{
+    class MidiSettingsPanel : public juce::Component, private juce::Timer
+    {
+    public:
+        explicit MidiSettingsPanel(AudioEngine& engine) : engine_(engine)
+        {
+            titleLabel_.setText("MIDI Input Devices", juce::dontSendNotification);
+            titleLabel_.setFont(Typography::bold(14.0f));
+            titleLabel_.setColour(juce::Label::textColourId, Palette::text);
+            addAndMakeVisible(titleLabel_);
+
+            hintLabel_.setText("Enable MIDI controllers or virtual buses (e.g. IAC Driver) to play armed MIDI tracks.",
+                               juce::dontSendNotification);
+            hintLabel_.setFont(Typography::regular(11.5f));
+            hintLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+            addAndMakeVisible(hintLabel_);
+
+            refreshButton_.setButtonText("Refresh Devices");
+            refreshButton_.onClick = [this]() { rebuildDeviceList(); };
+            addAndMakeVisible(refreshButton_);
+
+            viewport_.setViewedComponent(&listContainer_, false);
+            viewport_.setScrollBarsShown(true, false);
+            addAndMakeVisible(viewport_);
+
+            lastActivityCount_ = engine_.midiActivityCount();
+            rebuildDeviceList();
+            setSize(460, 340);
+            startTimerHz(20);
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(Palette::surface);
+
+            // Live MIDI activity indicator badge in top-right
+            const int ledR = 5;
+            const float ledX = static_cast<float>(getWidth() - 118);
+            const float ledY = 24.0f;
+            const bool active = activityHoldTicks_ > 0;
+            g.setColour(active ? juce::Colour(0xff22c55e) : Palette::panelHeader);
+            g.fillEllipse(ledX - ledR, ledY - ledR, ledR * 2.0f, ledR * 2.0f);
+            g.setColour(Palette::gridLine);
+            g.drawEllipse(ledX - ledR, ledY - ledR, ledR * 2.0f, ledR * 2.0f, 1.0f);
+
+            g.setFont(Typography::regular(11.5f));
+            g.setColour(active ? Palette::text : Palette::textDim);
+            g.drawText("MIDI In", static_cast<int>(ledX + 10), 15, 96, 18, juce::Justification::centredLeft);
+
+            if (deviceToggles_.empty())
+            {
+                g.setColour(Palette::textDim);
+                g.setFont(Typography::regular(12.5f));
+                g.drawText("No MIDI input devices detected.\nConnect a MIDI controller and click Refresh Devices.",
+                           viewport_.getBounds().reduced(12), juce::Justification::centred);
+            }
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced(16);
+            titleLabel_.setBounds(r.removeFromTop(22));
+            hintLabel_.setBounds(r.removeFromTop(20));
+            r.removeFromTop(8);
+
+            auto footer = r.removeFromBottom(30);
+            refreshButton_.setBounds(footer.removeFromLeft(130));
+
+            r.removeFromBottom(8);
+            viewport_.setBounds(r);
+            layoutDeviceRows();
+        }
+
+    private:
+        void timerCallback() override
+        {
+            const auto count = engine_.midiActivityCount();
+            if (count != lastActivityCount_)
+            {
+                lastActivityCount_ = count;
+                activityHoldTicks_ = 6;
+                repaint();
+            }
+            else if (activityHoldTicks_ > 0)
+            {
+                --activityHoldTicks_;
+                if (activityHoldTicks_ == 0)
+                    repaint();
+            }
+        }
+
+        void rebuildDeviceList()
+        {
+            deviceToggles_.clear();
+            listContainer_.removeAllChildren();
+
+            const auto devices = engine_.availableMidiInputs();
+            for (const auto& info : devices)
+            {
+                auto toggle = std::make_unique<juce::ToggleButton>(info.name);
+                toggle->setToggleState(engine_.isMidiInputEnabled(info.identifier), juce::dontSendNotification);
+                const juce::String id = info.identifier;
+                toggle->onClick = [this, id, btn = toggle.get()]() {
+                    engine_.setMidiInputEnabled(id, btn->getToggleState());
+                };
+                listContainer_.addAndMakeVisible(toggle.get());
+                deviceToggles_.push_back(std::move(toggle));
+            }
+            layoutDeviceRows();
+            repaint();
+        }
+
+        void layoutDeviceRows()
+        {
+            constexpr int kRowH = 28;
+            const int w = std::max(200, viewport_.getWidth() - 16);
+            const int totalH = std::max(viewport_.getHeight(), static_cast<int>(deviceToggles_.size()) * kRowH + 8);
+            listContainer_.setSize(w, totalH);
+            int y = 4;
+            for (auto& t : deviceToggles_)
+            {
+                t->setBounds(4, y, w - 8, kRowH - 2);
+                y += kRowH;
+            }
+        }
+
+        AudioEngine& engine_;
+        juce::Label titleLabel_;
+        juce::Label hintLabel_;
+        juce::TextButton refreshButton_;
+        juce::Viewport viewport_;
+        juce::Component listContainer_;
+        std::vector<std::unique_ptr<juce::ToggleButton>> deviceToggles_;
+        std::uint64_t lastActivityCount_ = 0;
+        int activityHoldTicks_ = 0;
+    };
+
+    auto* comp = new MidiSettingsPanel(engine_);
+    juce::DialogWindow::LaunchOptions opt;
+    opt.dialogTitle = "MIDI Settings";
+    opt.content.setOwned(comp);
+    opt.dialogBackgroundColour = Palette::surface;
+    opt.escapeKeyTriggersCloseButton = true;
+    opt.useNativeTitleBar = true;
+    opt.resizable = false;
+    opt.launchAsync();
+}
+
+void MainContainer::toggleVirtualMidiKeyboard()
+{
+    if (virtualKeyboardWindow_ != nullptr)
+    {
+        virtualKeyboardWindow_.reset();
+        menuItemsChanged();
+        return;
+    }
+
+    virtualKeyboardWindow_ = std::make_unique<VirtualMidiKeyboardWindow>(
+        engine_,
+        [this]() {
+            juce::MessageManager::callAsync([this]() {
+                virtualKeyboardWindow_.reset();
+                menuItemsChanged();
+            });
+        });
+    menuItemsChanged();
+}
+
 void MainContainer::showExportDialog()
 {
     fileChooser_ = std::make_unique<juce::FileChooser>(
@@ -591,7 +773,7 @@ void MainContainer::showExportDialog()
                 opt.bitsPerSample = 24;
 
                 const std::filesystem::path dest(result.getFullPathName().toStdString());
-                if (WavExporter::exportMixdown(song_, stretchCache_, opt, dest))
+                if (WavExporter::exportMixdown(song_, stretchCache_, opt, dest, nullptr, &engine_.pluginHost()))
                 {
                     juce::AlertWindow::showMessageBoxAsync(
                         juce::MessageBoxIconType::InfoIcon, "Export Complete",
@@ -721,16 +903,50 @@ bool MainContainer::keyPressed(const juce::KeyPress& key)
         return true;
     }
 
+    if (isCmdOrCtrl && key.isKeyCode('K'))
+    {
+        toggleVirtualMidiKeyboard();
+        return true;
+    }
+
     if (isCmdOrCtrl && key.getTextCharacter() == ',')
     {
         showSettingsDialog();
         return true;
     }
 
+    // When the floating Virtual MIDI Keyboard is open, forward bare musical-typing keys to it
+    // (unless a TextEditor is focused or Cmd/Ctrl/Alt is held) so clicking Play/Record in the
+    // main window never prevents playing notes or accidentally activates timeline tools like Split ('S').
+    if (!isCmdOrCtrl && !mods.isAltDown() &&
+        virtualKeyboardWindow_ != nullptr && virtualKeyboardWindow_->isVisible())
+    {
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        if (dynamic_cast<juce::TextEditor*>(focused) == nullptr)
+        {
+            if (virtualKeyboardWindow_->handleForwardedKeyPressed(key))
+                return true;
+        }
+    }
+
     if (patternView_ != nullptr)
         return patternView_->keyPressed(key);
 
     return false;
+}
+
+bool MainContainer::keyStateChanged(bool isKeyDown)
+{
+    if (virtualKeyboardWindow_ != nullptr && virtualKeyboardWindow_->isVisible())
+    {
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        if (dynamic_cast<juce::TextEditor*>(focused) == nullptr)
+        {
+            if (virtualKeyboardWindow_->handleForwardedKeyStateChanged(isKeyDown))
+                return true;
+        }
+    }
+    return juce::Component::keyStateChanged(isKeyDown);
 }
 
 void MainContainer::paint(juce::Graphics& g)

@@ -3,6 +3,7 @@
 #include "model/Timing.h"
 #include "ui/DAWTrackControls.h"
 #include "ui/TramiLookAndFeel.h"
+#include "ui/VirtualMidiKeyboardWindow.h"
 
 #include <algorithm>
 #include <cmath>
@@ -219,6 +220,9 @@ juce::Colour PatternGrid::sampleColour(SampleId id) const
 
 double PatternGrid::clipSpan(const Clip& clip, int trackIndex) const
 {
+    if (clip.isMidi())
+        return (clip.lengthSteps > 0.0) ? clip.lengthSteps : static_cast<double>(song_.stepsPerBar());
+
     const Sample* sample = song_.findSample(clip.sampleId);
     if (sample == nullptr)
         return static_cast<double>(rasterSteps_);
@@ -1068,15 +1072,63 @@ void PatternGrid::paint(juce::Graphics& g)
                                          fBounds.getRight() - clipRadius * 0.7f);
                 }
 
-                // Waveform (deep saturated shade of the clip's own hue, above the bottom bar)
+                // Waveform or MIDI note preview (above the bottom bar)
                 const Sample* sample = song_.findSample(clip.sampleId);
-                const bool isMissingSample = (sample != nullptr && sample->missing);
+                const bool isMissingSample = (!clip.isMidi() && sample != nullptr && sample->missing);
                 const bool hasFooterBar = (!isMissingSample && bounds.getHeight() >= 30 && bounds.getWidth() >= 24);
                 const int waveTop = bounds.getY() + 3;
                 const int waveBot = bounds.getBottom() - (hasFooterBar ? (kClipFooterH + 2) : 4);
                 const int waveH = std::max(6, waveBot - waveTop);
-                auto rawAudio = stretchCache_.getRawAudio(clip.sampleId);
-                if (!isMissingSample && rawAudio != nullptr && rawAudio->numFrames() > 0 && bounds.getWidth() > 4)
+
+                if (clip.isMidi() && bounds.getWidth() > 4)
+                {
+                    g.saveState();
+                    g.reduceClipRegion(bounds.reduced(3, 2));
+                    if (!clip.midiNotes.empty() && span > 1e-6)
+                    {
+                        int minN = 127;
+                        int maxN = 0;
+                        for (const auto& mn : clip.midiNotes)
+                        {
+                            minN = std::min(minN, static_cast<int>(mn.note));
+                            maxN = std::max(maxN, static_cast<int>(mn.note));
+                        }
+                        if (maxN - minN < 12)
+                        {
+                            const int mid = (minN + maxN) / 2;
+                            minN = std::max(0, mid - 6);
+                            maxN = std::min(127, mid + 6);
+                        }
+                        const float pitchSpan = static_cast<float>(std::max(1, maxN - minN + 1));
+                        const float noteH = std::clamp(static_cast<float>(waveH) / pitchSpan, 2.0f, 6.0f);
+                        const float innerW = static_cast<float>(bounds.getWidth() - 6);
+                        const float innerX = static_cast<float>(bounds.getX() + 3);
+
+                        g.setColour(juce::Colours::white.withAlpha(0.88f));
+                        for (const auto& mn : clip.midiNotes)
+                        {
+                            const double relStart = mn.startStep - renderOffset;
+                            const double relEnd = relStart + mn.lengthSteps;
+                            if (relEnd <= 0.0 || relStart >= span)
+                                continue;
+                            const float x0 = innerX + static_cast<float>(std::clamp(relStart / span, 0.0, 1.0)) * innerW;
+                            const float x1 = innerX + static_cast<float>(std::clamp(relEnd / span, 0.0, 1.0)) * innerW;
+                            const float normPitch = static_cast<float>(mn.note - minN) / pitchSpan;
+                            const float ny = static_cast<float>(waveBot) - normPitch * static_cast<float>(waveH - noteH) - noteH;
+                            g.fillRoundedRectangle(x0, ny, std::max(2.0f, x1 - x0), noteH, 1.0f);
+                        }
+                    }
+                    else if (bounds.getWidth() >= 48)
+                    {
+                        g.setColour(juce::Colours::white.withAlpha(0.5f));
+                        g.setFont(Typography::regular(10.0f));
+                        g.drawText("MIDI (Double-click)", bounds.reduced(6, 2), juce::Justification::centred, false);
+                    }
+                    g.restoreState();
+                }
+
+                auto rawAudio = clip.isMidi() ? nullptr : stretchCache_.getRawAudio(clip.sampleId);
+                if (!clip.isMidi() && !isMissingSample && rawAudio != nullptr && rawAudio->numFrames() > 0 && bounds.getWidth() > 4)
                 {
                     double fullSampleSteps = span;
                     if (sample != nullptr)
@@ -3933,6 +3985,16 @@ void PatternGrid::itemDropped(const SourceDetails& dragSourceDetails)
 
 bool PatternGrid::keyPressed(const juce::KeyPress& key)
 {
+    const auto vkbMods = key.getModifiers();
+    if (!vkbMods.isCommandDown() && !vkbMods.isCtrlDown() && !vkbMods.isAltDown())
+    {
+        if (auto* vkb = VirtualMidiKeyboardWindow::activeInstance(); vkb != nullptr && vkb->isVisible())
+        {
+            if (vkb->handleForwardedKeyPressed(key))
+                return true;
+        }
+    }
+
     if (key.getKeyCode() == juce::KeyPress::escapeKey)
     {
         selectedClips_.clear();

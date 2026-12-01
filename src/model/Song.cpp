@@ -68,6 +68,9 @@ double Song::defaultClipSpanSteps(const Clip& clip, int trackIndex, PatternId pa
     if (clip.lengthSteps > 0.0)
         return clip.lengthSteps;
 
+    if (clip.isMidi())
+        return static_cast<double>(stepsPerBar());
+
     const Sample* sample = findSample(clip.sampleId);
     if (sample == nullptr)
         return static_cast<double>(kStepsPerBeat);
@@ -238,6 +241,75 @@ std::optional<ClipId> Song::placeClip(PatternId patternId, int track, SampleId s
     trackObj.clips.push_back(clip);
     trackObj.sampleId = sample;
     return clip.id;
+}
+
+std::optional<ClipId> Song::placeMidiClip(PatternId patternId, int track, double startStep, double lengthSteps)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || !isValidTrack(track, kTracksPerPattern) ||
+        startStep < 0.0 || startStep >= pattern->lengthSteps())
+        return std::nullopt;
+
+    if (track >= static_cast<int>(pattern->tracks.size()))
+        pattern->tracks.resize(static_cast<std::size_t>(track + 1));
+
+    auto& trackObj = pattern->tracks[static_cast<std::size_t>(track)];
+    if (!trackObj.isMidi())
+        return std::nullopt;
+
+    const double maxLen = static_cast<double>(pattern->lengthSteps()) - startStep;
+    const double effLen = std::clamp(lengthSteps > 0.0 ? lengthSteps : static_cast<double>(stepsPerBar()), 0.25, maxLen);
+
+    Clip clip;
+    clip.id = clipIds_.next();
+    clip.sampleId = {};
+    clip.startStep = startStep;
+    clip.lengthSteps = effLen;
+    trackObj.clips.push_back(std::move(clip));
+    return trackObj.clips.back().id;
+}
+
+bool Song::setClipMidiNotes(PatternId patternId, ClipId clipId, std::vector<MidiNote> notes)
+{
+    Clip* clip = findClip(patternId, clipId);
+    if (clip == nullptr || !clip->isMidi())
+        return false;
+
+    for (auto& n : notes)
+    {
+        n.note = std::min<std::uint8_t>(n.note, 127);
+        n.velocity = std::clamp<std::uint8_t>(n.velocity, 1, 127);
+        n.channel = std::clamp<std::uint8_t>(n.channel, 1, 16);
+        n.startStep = std::max(0.0, n.startStep);
+        n.lengthSteps = std::max(0.0625, n.lengthSteps);
+    }
+    std::stable_sort(notes.begin(), notes.end(), [](const MidiNote& a, const MidiNote& b) {
+        if (a.startStep != b.startStep)
+            return a.startStep < b.startStep;
+        return a.note < b.note;
+    });
+    clip->midiNotes = std::move(notes);
+    return true;
+}
+
+bool Song::setClipMidiCC(PatternId patternId, ClipId clipId, std::vector<MidiCCEvent> cc)
+{
+    Clip* clip = findClip(patternId, clipId);
+    if (clip == nullptr || !clip->isMidi())
+        return false;
+
+    for (auto& e : cc)
+    {
+        e.controller = std::min<std::uint8_t>(e.controller, 127);
+        e.value = std::min<std::uint8_t>(e.value, 127);
+        e.channel = std::clamp<std::uint8_t>(e.channel, 1, 16);
+        e.step = std::max(0.0, e.step);
+    }
+    std::stable_sort(cc.begin(), cc.end(), [](const MidiCCEvent& a, const MidiCCEvent& b) {
+        return a.step < b.step;
+    });
+    clip->midiCC = std::move(cc);
+    return true;
 }
 
 bool Song::resizeClip(PatternId patternId, ClipId clipId, double newStartStep, double newLengthSteps, double newOffsetSteps)
@@ -715,6 +787,16 @@ bool Song::setTrackFxChain(PatternId patternId, int trackIndex, std::vector<Plug
     return true;
 }
 
+bool Song::setTrackInstrument(PatternId patternId, int trackIndex, std::optional<PluginSlot> instrument)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || !isValidTrack(trackIndex, kTracksPerPattern) ||
+        trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return false;
+    pattern->tracks[static_cast<std::size_t>(trackIndex)].instrument = std::move(instrument);
+    return true;
+}
+
 bool Song::setPatternTrackColor(PatternId patternId, int trackIndex, std::uint32_t colorArgb)
 {
     Pattern* pattern = findPattern(patternId);
@@ -763,7 +845,11 @@ int Song::channelLatencySamples(PatternId patternId, int trackIndex) const noexc
     for (const auto& c : trk.clips)
         maxClipLat = std::max(maxClipLat, activeChainLatencySamples(c.fxChain));
 
-    return std::max(0, trk.latencySamples) + activeChainLatencySamples(trk.fxChain) + maxClipLat;
+    const int instLat = (trk.instrument.has_value() && !trk.instrument->bypassed)
+        ? std::max(0, trk.instrument->latencySamples)
+        : 0;
+
+    return std::max(0, trk.latencySamples) + instLat + activeChainLatencySamples(trk.fxChain) + maxClipLat;
 }
 
 int Song::maxChannelLatencySamples(PatternId patternId) const noexcept
@@ -934,6 +1020,33 @@ int Song::addTrackToPattern(PatternId patternId, SampleId sample)
     newTrack.sampleId = sample;
     pattern->tracks.push_back(std::move(newTrack));
     return static_cast<int>(pattern->tracks.size() - 1);
+}
+
+int Song::addMidiTrackToPattern(PatternId patternId, std::string name)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || pattern->tracks.size() >= kTracksPerPattern)
+        return -1;
+
+    PatternTrack newTrack;
+    newTrack.type = TrackType::Midi;
+    newTrack.name = name.empty() ? ("MIDI " + std::to_string(pattern->tracks.size() + 1)) : std::move(name);
+    newTrack.armed = false;
+    newTrack.midiMonitor = true;
+    pattern->tracks.push_back(std::move(newTrack));
+    return static_cast<int>(pattern->tracks.size() - 1);
+}
+
+bool Song::setPatternTrackMidiInput(PatternId patternId, int trackIndex, std::string deviceId, int channel, bool monitor)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return false;
+    auto& trk = pattern->tracks[static_cast<std::size_t>(trackIndex)];
+    trk.midiInputDeviceId = std::move(deviceId);
+    trk.midiInputChannel = std::clamp(channel, 0, 16);
+    trk.midiMonitor = monitor;
+    return true;
 }
 
 bool Song::removeTrackFromPattern(PatternId patternId, int trackIndex)

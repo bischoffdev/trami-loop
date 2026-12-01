@@ -59,6 +59,8 @@ target_sources(TramiLoop PRIVATE
     ui/PluginRackDialog.cpp
     ui/SampleBrowserPanel.cpp
     ui/WaveEditorPanel.cpp
+    ui/PianoRollPanel.cpp
+    ui/VirtualMidiKeyboardWindow.cpp
     ui/MixerPanel.cpp
     ui/FxRackPanel.cpp
     ui/BottomDockPanel.cpp

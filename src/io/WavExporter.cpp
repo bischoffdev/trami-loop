@@ -13,7 +13,8 @@ namespace trami
 {
 
 bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, const ExportOptions& options,
-                                const std::filesystem::path& outputFile, ProgressCallback progress)
+                                const std::filesystem::path& outputFile, ProgressCallback progress,
+                                AudioPluginProcessor* pluginProcessor)
 {
     if (song.patterns().empty() && song.lengthBars() == 0)
         return false;
@@ -58,6 +59,7 @@ bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, co
     SnapshotExchange exchange;
     exchange.publish(std::move(snapshot));
     Sequencer sequencer(exchange, options.sampleRate);
+    sequencer.setPluginProcessor(pluginProcessor);
     sequencer.setMasterVolume(song.masterVolume());
     sequencer.setPdcEnabled(song.pdcEnabled());
     sequencer.setProjectLatencySamples(song.projectLatencySamples());

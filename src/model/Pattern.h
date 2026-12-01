@@ -69,14 +69,40 @@ struct TimelineMarker
     std::string name;
 };
 
-/// A sample placed on a song track at a grid step (supports fractional steps for unconstrained resizing/moving).
+/// Track domain: Audio (sample/recording clips) or MIDI (MIDI clips + VST3/AU instrument).
+enum class TrackType
+{
+    Audio = 0,
+    Midi = 1
+};
+
+/// A single MIDI note event relative to its parent Clip's startStep.
+struct MidiNote
+{
+    std::uint8_t note = 60;      ///< MIDI note number 0..127 (60 = C4)
+    std::uint8_t velocity = 100; ///< 1..127
+    std::uint8_t channel = 1;    ///< MIDI channel 1..16
+    double startStep = 0.0;      ///< Relative to clip start (in 16th-note steps)
+    double lengthSteps = 1.0;    ///< Duration in 16th-note steps (> 0)
+};
+
+/// A single MIDI Continuous Controller (CC) event relative to its parent Clip's startStep.
+struct MidiCCEvent
+{
+    std::uint8_t controller = 1; ///< 0..127 (e.g. 1=Mod Wheel, 64=Sustain)
+    std::uint8_t value = 0;      ///< 0..127
+    std::uint8_t channel = 1;    ///< MIDI channel 1..16
+    double step = 0.0;           ///< Relative to clip start (in 16th-note steps)
+};
+
+/// A sample or MIDI clip placed on a song track at a grid step (supports fractional steps for unconstrained resizing/moving).
 struct Clip
 {
     ClipId id;
     SampleId sampleId;
     double startStep = 0.0;
     double lengthSteps = 0.0; ///< Custom length in steps. 0 = default/natural duration.
-    double offsetSteps = 0.0; ///< Start offset in steps into the audio.
+    double offsetSteps = 0.0; ///< Start offset in steps into the audio or MIDI clip.
     float gain = 1.0f;           ///< Linear gain multiplier, 0..2 (default 1.0 = 0 dB).
     float fadeInSteps = 0.0f;    ///< Fade-in duration in steps (0 = no fade).
     float fadeOutSteps = 0.0f;   ///< Fade-out duration in steps (0 = no fade).
@@ -85,6 +111,10 @@ struct Clip
     std::vector<EnvelopePoint> volumeEnvelope; ///< Optional multi-point volume envelope across [0..1] of clip.
     std::vector<EnvelopePoint> panEnvelope;    ///< Optional multi-point pan envelope [-1..+1] across [0..1] of clip.
     std::vector<PluginSlot> fxChain;           ///< Optional per-clip / per-event VST3/AU plugin chain.
+    std::vector<MidiNote> midiNotes;           ///< MIDI notes (used when placed on a TrackType::Midi track).
+    std::vector<MidiCCEvent> midiCC;           ///< MIDI CC events (used when placed on a TrackType::Midi track).
+
+    bool isMidi() const noexcept { return !sampleId.isValid(); }
 };
 
 /// Temporary clip override state during real-time dragging, resizing, or envelope adjustments.
@@ -140,12 +170,16 @@ struct TrackMix
 struct PatternTrack
 {
     std::string name;
+    TrackType type = TrackType::Audio;
     TrackMix mix;
     bool muted = false;
     bool solo = false;
     bool armed = false;
     int inputChannel = 0;    ///< 0-based hardware audio input channel index (0 = Input 1, or Input 1-2 in stereo).
     bool inputStereo = true; ///< True = Stereo input pair (ch, ch+1); False = Mono single channel (ch).
+    std::string midiInputDeviceId; ///< Empty = "All MIDI Inputs"; otherwise JUCE MidiDeviceInfo::identifier.
+    int midiInputChannel = 0;      ///< 0 = Omni (all channels); 1..16 = filter to specific MIDI channel.
+    bool midiMonitor = true;       ///< When true and armed, live MIDI input plays the track's instrument.
     float fxSend = 0.0f; ///< Aux FX send level [0.0 .. 1.0].
     TrackEnvelopeType visibleEnvelope = TrackEnvelopeType::None;
     std::vector<EnvelopePoint> volumeAutomation; ///< Position in steps.
@@ -153,10 +187,13 @@ struct PatternTrack
     std::vector<EnvelopePoint> fxAutomation;     ///< Position in steps.
     SampleId sampleId;
     std::optional<SampleKind> kindOverride;
-    std::uint32_t colorArgb = 0;     ///< 0 = automatic color from sample; otherwise 0xFFRRGGBB custom track color.
-    int latencySamples = 0;          ///< Per-channel latency in samples (manual/additional channel delay for PDC).
-    std::vector<PluginSlot> fxChain; ///< Track-level VST3/AU plugin chain.
+    std::uint32_t colorArgb = 0;       ///< 0 = automatic color from sample; otherwise 0xFFRRGGBB custom track color.
+    int latencySamples = 0;            ///< Per-channel latency in samples (manual/additional channel delay for PDC).
+    std::optional<PluginSlot> instrument; ///< Dedicated VST3/AU instrument slot (TrackType::Midi only).
+    std::vector<PluginSlot> fxChain;   ///< Track-level VST3/AU plugin chain.
     std::vector<Clip> clips;
+
+    bool isMidi() const noexcept { return type == TrackType::Midi; }
 };
 
 /// A song representing tracks with mixer settings, clips, markers, and master bus automation/FX.

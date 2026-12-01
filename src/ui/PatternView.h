@@ -122,7 +122,10 @@ public:
     void syncAllTrackMixes();
     void toggleRecording();
     void onRecordFinished(AudioData recorded);
+    void finishMidiRecording();
     void addTrack();
+    void addMidiTrack();
+    void openTrackInstrumentPicker(int track, bool forcePicker = false);
     void duplicateTrack(int track);
     void deleteTrack(int track);
     void moveTrack(int from, int to);
@@ -225,6 +228,7 @@ private:
     juce::ComboBox rasterCombo_;
 
     IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "Track"};
+    IconButton addMidiTrackButton_{"AddMidiTrack", IconButton::Icon::Plus, "MIDI"};
     IconButton followToggle_{"Follow", IconButton::Icon::Follow, "Follow"};
 
     // Edit Tool & Action buttons
@@ -255,7 +259,10 @@ private:
     std::function<void()> onSaveProjectAs_;
 
     double recordStartStep_ = 0.0;
+    double midiRecLastStep_ = 0.0;
     int recordTargetTrack_ = -1;
+    bool isRecordingMidi_ = false;
+    bool midiRecHasPlayed_ = false;
     void setActiveTool(PatternGrid::EditTool tool);
 
     bool followPlayhead_ = true;

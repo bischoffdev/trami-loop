@@ -1321,10 +1321,14 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterCombo_.setTooltip("Grid Snap Resolution (1 to 1/32)");
     addAndMakeVisible(rasterCombo_);
 
-    // Add Track Button
-    addTrackButton_.setTooltip("Add a new sample track to this song");
+    // Add Track / Add MIDI Track Buttons
+    addTrackButton_.setTooltip("Add a new audio track to this song");
     addTrackButton_.onClick = [this]() { addTrack(); };
     addAndMakeVisible(addTrackButton_);
+
+    addMidiTrackButton_.setTooltip("Add a new MIDI instrument track to this song");
+    addMidiTrackButton_.onClick = [this]() { addMidiTrack(); };
+    addAndMakeVisible(addMidiTrackButton_);
 
     // Follow Playhead Toggle
     followToggle_.setFlat(true);
@@ -1470,6 +1474,11 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     dockPanel_->explorer().setOnAddToNewTrack([this](const juce::String& filePath, SampleKind kind)
                                               { importAndAssignToTrack(filePath, -1, 0, false, kind); });
+    dockPanel_->pianoRoll().setOnPushUndo([this]()
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+    });
     dockPanel_->onCollapseRequested = [this]()
     {
         showBrowser_ = false;
@@ -1653,6 +1662,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     trackHeaders_->setOnTrackFx([this](int track) { openTrackFxDialog(track); });
     trackHeaders_->setOnTrackFxBypass([this](int track) { toggleTrackFxBypass(track); });
+    trackHeaders_->setOnTrackInstrument([this](int track, bool forcePicker) { openTrackInstrumentPicker(track, forcePicker); });
     trackHeaders_->setOnTrackColorChanged(
         [this]()
         {
@@ -1687,12 +1697,14 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     trackHeaders_->setOnTracksSelected(
         [this](const std::unordered_set<int>& tracks, int primary)
         {
+            engine_.sequencer().setSelectedTrack(primary);
             if (dockPanel_ != nullptr)
                 dockPanel_->selectTracks(tracks, primary);
         });
     trackHeaders_->setOnTrackSelected(
         [this](int track, SampleId sampleId)
         {
+            engine_.sequencer().setSelectedTrack(track);
             if (dockPanel_ != nullptr && trackHeaders_ != nullptr)
                 dockPanel_->selectTracks(trackHeaders_->selectedTracks(), track);
             if (sampleId.isValid())
@@ -2307,6 +2319,137 @@ void PatternView::addTrack()
     resized();
 }
 
+void PatternView::addMidiTrack()
+{
+    if (onPushUndo_)
+        onPushUndo_();
+    const int newIdx = song_.addMidiTrackToPattern(currentPattern_);
+    trackHeaders_->updateFromModel();
+    if (newIdx >= 0)
+    {
+        trackHeaders_->setSelectedTrack(newIdx);
+        engine_.sequencer().setSelectedTrack(newIdx);
+    }
+    if (dockPanel_ != nullptr)
+        dockPanel_->refreshFromModel();
+    republish();
+    resized();
+    if (onShowToast_)
+        onShowToast_("Added MIDI track — click INST to load a VST3/AU instrument");
+}
+
+void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
+{
+    auto* pat = song_.findPattern(currentPattern_);
+    if (pat == nullptr || track < 0 || track >= static_cast<int>(pat->tracks.size()))
+        return;
+    const auto& trk = pat->tracks[static_cast<std::size_t>(track)];
+    if (!trk.isMidi())
+        return;
+
+    // If an instrument is already loaded and Shift wasn't held, open/toggle its native GUI
+    if (trk.instrument.has_value() && !forcePicker)
+    {
+        if (engine_.pluginHost().openInstrumentEditor(track, true))
+            return;
+    }
+
+    const auto instruments = engine_.pluginHost().availableInstrumentPlugins();
+    juce::PopupMenu menu;
+    menu.addSectionHeader("VST3 / AudioUnit Instruments");
+    if (instruments.isEmpty())
+    {
+        menu.addItem(1, "No instruments cached yet — Scan Plugins...", true, false);
+    }
+    else
+    {
+        for (int i = 0; i < instruments.size(); ++i)
+        {
+            const auto& desc = instruments[i];
+            const bool isCurrent = trk.instrument.has_value() &&
+                trk.instrument->identifierString == desc.createIdentifierString().toStdString();
+            menu.addItem(100 + i, desc.name + "  [" + desc.pluginFormatName + "]", true, isCurrent);
+        }
+        menu.addSeparator();
+        menu.addItem(1, "Rescan Plugins...");
+    }
+
+    if (trk.instrument.has_value())
+    {
+        menu.addSeparator();
+        menu.addItem(2, "Open Instrument GUI");
+        menu.addItem(3, trk.instrument->bypassed ? "Enable Instrument" : "Bypass Instrument");
+        menu.addItem(4, "Remove Instrument");
+    }
+
+    menu.showMenuAsync(juce::PopupMenu::Options(), [this, track, instruments](int res)
+    {
+        if (res == 0)
+            return;
+        auto* p = song_.findPattern(currentPattern_);
+        if (p == nullptr || track < 0 || track >= static_cast<int>(p->tracks.size()))
+            return;
+
+        if (res == 1)
+        {
+            if (onShowToast_)
+                onShowToast_("Scanning VST3 / AU plugins...");
+            engine_.pluginHost().scanDefaultPluginPaths();
+            if (onShowToast_)
+                onShowToast_("Plugin scan complete (" +
+                             juce::String(engine_.pluginHost().availableInstrumentPlugins().size()) + " instruments)");
+            return;
+        }
+        if (res == 2)
+        {
+            engine_.pluginHost().openInstrumentEditor(track, false);
+            return;
+        }
+        if (res == 3 && p->tracks[static_cast<std::size_t>(track)].instrument.has_value())
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+            auto inst = *p->tracks[static_cast<std::size_t>(track)].instrument;
+            inst.bypassed = !inst.bypassed;
+            song_.setTrackInstrument(currentPattern_, track, inst);
+            engine_.pluginHost().syncFromPattern(*p);
+            trackHeaders_->updateFromModel();
+            republish();
+            return;
+        }
+        if (res == 4)
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+            song_.setTrackInstrument(currentPattern_, track, std::nullopt);
+            engine_.pluginHost().syncFromPattern(*p);
+            trackHeaders_->updateFromModel();
+            republish();
+            return;
+        }
+        if (res >= 100 && res < 100 + instruments.size())
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+            const auto& desc = instruments[res - 100];
+            PluginSlot slot;
+            slot.name = desc.name.toStdString();
+            slot.format = desc.pluginFormatName.toStdString();
+            slot.fileOrIdentifier = desc.fileOrIdentifier.toStdString();
+            slot.identifierString = desc.createIdentifierString().toStdString();
+            song_.setTrackInstrument(currentPattern_, track, slot);
+            engine_.sequencer().setSelectedTrack(track);
+            engine_.pluginHost().syncFromPattern(*p);
+            engine_.pluginHost().syncLatenciesIntoPattern(*p);
+            trackHeaders_->updateFromModel();
+            republish();
+            engine_.pluginHost().openInstrumentEditor(track, false);
+            if (onShowToast_)
+                onShowToast_("Loaded instrument: " + desc.name);
+        }
+    });
+}
+
 void PatternView::duplicateTrack(int track)
 {
     if (onPushUndo_)
@@ -2559,6 +2702,7 @@ void PatternView::toggleRecording()
         int recInputChannel = 0;
         bool recStereo = true;
         int armedTrackIdx = -1;
+        bool armedIsMidi = false;
 
         if (auto* mutPat = song_.findPattern(currentPattern_))
         {
@@ -2585,8 +2729,10 @@ void PatternView::toggleRecording()
             }
             if (armedTrackIdx >= 0 && armedTrackIdx < static_cast<int>(mutPat->tracks.size()))
             {
-                recInputChannel = mutPat->tracks[static_cast<std::size_t>(armedTrackIdx)].inputChannel;
-                recStereo = mutPat->tracks[static_cast<std::size_t>(armedTrackIdx)].inputStereo;
+                const auto& armedTrk = mutPat->tracks[static_cast<std::size_t>(armedTrackIdx)];
+                armedIsMidi = armedTrk.isMidi();
+                recInputChannel = armedTrk.inputChannel;
+                recStereo = armedTrk.inputStereo;
                 if (engine_.numInputChannels() == 1)
                 {
                     recInputChannel = 0;
@@ -2596,44 +2742,190 @@ void PatternView::toggleRecording()
         }
 
         recordTargetTrack_ = armedTrackIdx;
+        isRecordingMidi_ = armedIsMidi;
 
         // Pre-count is independent of the metronome: keep the playhead parked until pre-count finishes.
         if (usePreCount)
             seq.requestPlaying(false);
 
-        rec.start(countInSamples, engine_.recordingLatencySamples(),
-                  [this](AudioData recorded)
-                  {
-                      juce::MessageManager::callAsync([this, audio = std::move(recorded)]() mutable
-                                                      { onRecordFinished(std::move(audio)); });
-                  },
-                  recInputChannel, recStereo, usePreCount ? beatSamples : 0);
+        if (isRecordingMidi_)
+        {
+            midiRecLastStep_ = recordStartStep_;
+            midiRecHasPlayed_ = false;
+            publishSnapshotQuick();
+            seq.startMidiRecording(armedTrackIdx);
+            // Reuse AudioRecorder state machine for pre-count clicks and TransportBar REC indicator;
+            // finishMidiRecording() is driven reliably by stop / timerCallback (works even with 0 audio inputs).
+            rec.start(countInSamples, 0, nullptr, 0, false, usePreCount ? beatSamples : 0);
+        }
+        else
+        {
+            rec.start(countInSamples, engine_.recordingLatencySamples(),
+                      [this](AudioData recorded)
+                      {
+                          juce::MessageManager::callAsync([this, audio = std::move(recorded)]() mutable
+                                                          { onRecordFinished(std::move(audio)); });
+                      },
+                      recInputChannel, recStereo, usePreCount ? beatSamples : 0);
+        }
 
         if (!usePreCount)
             seq.requestPlaying(true);
 
         if (onShowToast_)
         {
-            const juce::String modeStr = recStereo
-                ? ("In " + juce::String(recInputChannel + 1) + "+" + juce::String(recInputChannel + 2) + " Stereo")
-                : ("In " + juce::String(recInputChannel + 1) + " Mono");
             const juce::String preStr = usePreCount
                 ? (", " + juce::String(beatsInBar) + "-beat pre-count")
                 : juce::String();
-            onShowToast_("Recording Track " + juce::String(std::max(0, armedTrackIdx) + 1) +
-                         " (" + modeStr + preStr + ")...");
+            if (isRecordingMidi_)
+            {
+                onShowToast_("Recording MIDI on Track " + juce::String(std::max(0, armedTrackIdx) + 1) + preStr + "...");
+            }
+            else
+            {
+                const juce::String modeStr = recStereo
+                    ? ("In " + juce::String(recInputChannel + 1) + "+" + juce::String(recInputChannel + 2) + " Stereo")
+                    : ("In " + juce::String(recInputChannel + 1) + " Mono");
+                onShowToast_("Recording Track " + juce::String(std::max(0, armedTrackIdx) + 1) +
+                             " (" + modeStr + preStr + ")...");
+            }
         }
     }
     else
     {
+        const bool wasMidi = isRecordingMidi_;
         rec.stop();
         seq.requestPlaying(false);
+        if (wasMidi)
+            finishMidiRecording();
         recordTargetTrack_ = -1;
         if (grid_ != nullptr)
             grid_->clearLiveRecordingPreview();
-        if (onShowToast_)
+        if (onShowToast_ && !wasMidi)
             onShowToast_("Recording stopped");
     }
+}
+
+void PatternView::finishMidiRecording()
+{
+    if (!isRecordingMidi_)
+        return;
+    isRecordingMidi_ = false;
+
+    const int targetTrack = recordTargetTrack_;
+    recordTargetTrack_ = -1;
+    auto events = engine_.sequencer().stopMidiRecording();
+    if (grid_ != nullptr)
+        grid_->clearLiveRecordingPreview();
+
+    const auto* pat = song_.findPattern(currentPattern_);
+    if (pat == nullptr || targetTrack < 0 || targetTrack >= static_cast<int>(pat->tracks.size()) ||
+        !pat->tracks[static_cast<std::size_t>(targetTrack)].isMidi())
+        return;
+
+    if (events.empty())
+    {
+        if (onShowToast_)
+            onShowToast_("MIDI recording stopped (no notes recorded)");
+        return;
+    }
+
+    const Timing timing(song_.bpm(), std::max(8000.0, engine_.sampleRate()), song_.swing());
+    const double samplesPerStep = std::max(1.0, timing.samplesPerStep());
+    const double seqStep = static_cast<double>(engine_.sequencer().position()) / samplesPerStep;
+    const double endStepGlobal = std::max({recordStartStep_ + 0.25, midiRecLastStep_, seqStep});
+
+    std::vector<MidiNote> notes;
+    std::vector<MidiCCEvent> ccs;
+    struct PendingNote { int note; int channel; std::uint8_t vel; double startStep; };
+    std::vector<PendingNote> held;
+
+    double maxRelEnd = 0.0;
+    for (const auto& ev : events)
+    {
+        const double absStep = static_cast<double>(ev.samplePosition) / samplesPerStep;
+        const double relStep = std::max(0.0, absStep - recordStartStep_);
+        const std::uint8_t type = ev.status & 0xF0;
+        const int ch = (ev.status & 0x0F) + 1;
+
+        if (type == 0x90 && ev.data2 > 0)
+        {
+            held.push_back({ev.data1, ch, ev.data2, relStep});
+        }
+        else if (type == 0x80 || (type == 0x90 && ev.data2 == 0))
+        {
+            for (auto it = held.begin(); it != held.end(); ++it)
+            {
+                if (it->note == ev.data1 && it->channel == ch)
+                {
+                    const double dur = std::max(0.25, relStep - it->startStep);
+                    notes.push_back({static_cast<std::uint8_t>(it->note), it->vel,
+                                     static_cast<std::uint8_t>(it->channel), it->startStep, dur});
+                    maxRelEnd = std::max(maxRelEnd, it->startStep + dur);
+                    held.erase(it);
+                    break;
+                }
+            }
+        }
+        else if (type == 0xB0)
+        {
+            ccs.push_back({ev.data1, ev.data2, static_cast<std::uint8_t>(ch), relStep});
+            maxRelEnd = std::max(maxRelEnd, relStep + 0.25);
+        }
+    }
+
+    // Close any notes still held when recording stopped
+    const double relStopStep = std::max(maxRelEnd, endStepGlobal - recordStartStep_);
+    for (const auto& h : held)
+    {
+        const double dur = std::max(0.25, relStopStep - h.startStep);
+        notes.push_back({static_cast<std::uint8_t>(h.note), h.vel,
+                         static_cast<std::uint8_t>(h.channel), h.startStep, dur});
+        maxRelEnd = std::max(maxRelEnd, h.startStep + dur);
+    }
+
+    if (notes.empty() && ccs.empty())
+    {
+        if (onShowToast_)
+            onShowToast_("MIDI recording stopped (no notes recorded)");
+        return;
+    }
+
+    const int spb = std::max(1, song_.stepsPerBar());
+    const double clipLenSteps = std::max(static_cast<double>(spb),
+                                         std::ceil(maxRelEnd / static_cast<double>(spb)) * static_cast<double>(spb));
+    const double clipEndStep = recordStartStep_ + clipLenSteps;
+    if (clipEndStep > static_cast<double>(pat->lengthSteps()))
+    {
+        const int neededBars = std::max(pat->lengthBars + 1,
+                                        static_cast<int>(std::ceil(clipEndStep / static_cast<double>(spb))));
+        patternLengthExtensionRequested(neededBars);
+    }
+
+    if (onPushUndo_)
+        onPushUndo_();
+
+    if (auto newClipId = song_.placeMidiClip(currentPattern_, targetTrack, recordStartStep_, clipLenSteps))
+    {
+        song_.setClipMidiNotes(currentPattern_, *newClipId, std::move(notes));
+        if (!ccs.empty())
+            song_.setClipMidiCC(currentPattern_, *newClipId, std::move(ccs));
+        if (grid_ != nullptr)
+        {
+            grid_->setSelectedClip(*newClipId);
+            grid_->repaint();
+        }
+        if (dockPanel_ != nullptr)
+            dockPanel_->showPianoRollForClip(*newClipId, targetTrack);
+    }
+
+    if (trackHeaders_ != nullptr)
+        trackHeaders_->updateFromModel();
+    autoAdjustPatternLength();
+    publishSnapshotQuick();
+    republish();
+    if (onShowToast_)
+        onShowToast_("Recorded MIDI clip on Track " + juce::String(targetTrack + 1));
 }
 
 void PatternView::onRecordFinished(AudioData recorded)
@@ -2658,7 +2950,7 @@ void PatternView::onRecordFinished(AudioData recorded)
     {
         for (std::size_t t = 0; t < pat->tracks.size(); ++t)
         {
-            if (pat->tracks[t].armed)
+            if (pat->tracks[t].armed && !pat->tracks[t].isMidi())
             {
                 targetTrackIdx = static_cast<int>(t);
                 break;
@@ -2734,6 +3026,7 @@ void PatternView::clipDoubleClicked(ClipId clipId)
         return;
 
     int trackIdx = -1;
+    bool isMidiClip = false;
     if (const auto* pat = song_.findPattern(currentPattern_))
     {
         for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
@@ -2743,6 +3036,7 @@ void PatternView::clipDoubleClicked(ClipId clipId)
                 if (c.id == clipId)
                 {
                     trackIdx = t;
+                    isMidiClip = c.isMidi();
                     break;
                 }
             }
@@ -2752,7 +3046,12 @@ void PatternView::clipDoubleClicked(ClipId clipId)
     }
     ensureDockVisible();
     if (dockPanel_ != nullptr)
-        dockPanel_->showWaveEditorForClip(clipId, trackIdx);
+    {
+        if (isMidiClip)
+            dockPanel_->showPianoRollForClip(clipId, trackIdx);
+        else
+            dockPanel_->showWaveEditorForClip(clipId, trackIdx);
+    }
 }
 
 void PatternView::clipMoved(ClipId clipId, int newTrack, double newStep)
@@ -4230,6 +4529,31 @@ void PatternView::gridCellDoubleClicked(int track, int step)
     if (!pat || track < 0 || track >= static_cast<int>(pat->tracks.size()))
         return;
 
+    if (pat->tracks[static_cast<std::size_t>(track)].isMidi())
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+        const int spb = song_.stepsPerBar();
+        const double snappedBarStart = static_cast<double>((step / spb) * spb);
+        if (auto newClipId = song_.placeMidiClip(currentPattern_, track, snappedBarStart, static_cast<double>(spb)))
+        {
+            if (grid_ != nullptr)
+            {
+                grid_->setSelectedClip(*newClipId);
+                grid_->clearCursor();
+            }
+            autoAdjustPatternLength();
+            publishSnapshotQuick();
+            republish();
+            if (grid_ != nullptr)
+                grid_->repaint();
+            ensureDockVisible();
+            if (dockPanel_ != nullptr)
+                dockPanel_->showPianoRollForClip(*newClipId, track);
+        }
+        return;
+    }
+
     SampleId sid = pat->tracks[static_cast<std::size_t>(track)].sampleId;
     if (!sid.isValid())
         sid = activeSample_;
@@ -4604,9 +4928,10 @@ void PatternView::timerCallback()
             const std::int64_t pos = engine_.sequencer().position();
             const double currentStep = static_cast<double>(pos) / samplesPerStep;
 
-            // While recording, automatically append a new measure before the playhead hits the end of the song
+            // While actively recording (with looping off), automatically append a new measure before the playhead hits the end
             if (pat != nullptr && engine_.sequencer().isPlaying() &&
-                engine_.recorder().state() != RecordState::Idle)
+                engine_.recorder().state() == RecordState::Recording &&
+                !engine_.sequencer().isLoopingEnabled())
             {
                 const double leadSteps = static_cast<double>(std::max(2, song_.stepsPerBeat()));
                 const bool loopCoversFullSong = !engine_.sequencer().isLoopingEnabled() || (loopEndStep_ >= totalSteps);
@@ -4635,16 +4960,41 @@ void PatternView::timerCallback()
             const double phStep = std::fmod(currentStep, static_cast<double>(std::max(1, totalSteps)));
             grid_->setPlayheadStep(phStep);
 
-            if (engine_.recorder().isRecording() && recordTargetTrack_ >= 0)
+            if (isRecordingMidi_ &&
+                (engine_.recorder().state() == RecordState::Idle ||
+                 (midiRecHasPlayed_ && !engine_.sequencer().isPlaying())))
             {
-                const double durSteps = static_cast<double>(engine_.recorder().recordedFrames()) / samplesPerStep;
-                PatternGrid::LiveRecordingPreview preview;
-                preview.active = true;
-                preview.trackIndex = recordTargetTrack_;
-                preview.startStep = recordStartStep_;
-                preview.lengthSteps = std::max(0.25, durSteps);
-                preview.peaks = engine_.recorder().copyLiveWaveformPeaks();
-                grid_->setLiveRecordingPreview(std::move(preview));
+                if (engine_.recorder().state() != RecordState::Idle)
+                    engine_.recorder().stop();
+                finishMidiRecording();
+            }
+            else if (engine_.recorder().isRecording() && recordTargetTrack_ >= 0)
+            {
+                if (isRecordingMidi_)
+                {
+                    if (engine_.sequencer().isPlaying())
+                    {
+                        midiRecHasPlayed_ = true;
+                        midiRecLastStep_ = std::max(midiRecLastStep_, currentStep);
+                    }
+                    PatternGrid::LiveRecordingPreview preview;
+                    preview.active = true;
+                    preview.trackIndex = recordTargetTrack_;
+                    preview.startStep = recordStartStep_;
+                    preview.lengthSteps = std::max(0.25, midiRecLastStep_ - recordStartStep_);
+                    grid_->setLiveRecordingPreview(std::move(preview));
+                }
+                else
+                {
+                    const double durSteps = static_cast<double>(engine_.recorder().recordedFrames()) / samplesPerStep;
+                    PatternGrid::LiveRecordingPreview preview;
+                    preview.active = true;
+                    preview.trackIndex = recordTargetTrack_;
+                    preview.startStep = recordStartStep_;
+                    preview.lengthSteps = std::max(0.25, durSteps);
+                    preview.peaks = engine_.recorder().copyLiveWaveformPeaks();
+                    grid_->setLiveRecordingPreview(std::move(preview));
+                }
             }
             else
             {
@@ -4683,7 +5033,19 @@ bool PatternView::keyPressed(const juce::KeyPress& key)
             return true;
         }
         auto& seq = engine_.sequencer();
-        seq.requestPlaying(!seq.isPlaying());
+        const bool wasRecording = (engine_.recorder().state() != RecordState::Idle);
+        if (seq.isPlaying() || wasRecording)
+        {
+            if (wasRecording)
+                engine_.recorder().stop();
+            seq.requestPlaying(false);
+            if (isRecordingMidi_)
+                finishMidiRecording();
+        }
+        else
+        {
+            seq.requestPlaying(true);
+        }
         return true;
     }
 
@@ -5062,10 +5424,15 @@ void PatternView::resized()
     if (headerCorner_ != nullptr)
     {
         headerCorner_->setBounds(0, contentY, headerW, PatternGrid::kRulerHeight);
-        constexpr int kAddTrackW = 76;
-        patternTitle_.setBounds(10, contentY + 4, std::max(40, headerW - kAddTrackW - 22), PatternGrid::kRulerHeight - 8);
+        constexpr int kAddTrackW = 70;
+        constexpr int kAddMidiW = 58;
+        constexpr int kBtnGap = 4;
+        const int rightBtnsW = kAddTrackW + kBtnGap + kAddMidiW;
+        patternTitle_.setBounds(10, contentY + 4, std::max(40, headerW - rightBtnsW - 22), PatternGrid::kRulerHeight - 8);
         patternTitle_.toFront(false);
-        addTrackButton_.setBounds(headerW - kAddTrackW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
+        addMidiTrackButton_.setBounds(headerW - kAddMidiW - 6, contentY + 5, kAddMidiW, PatternGrid::kRulerHeight - 10);
+        addMidiTrackButton_.toFront(false);
+        addTrackButton_.setBounds(headerW - rightBtnsW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
         addTrackButton_.toFront(false);
     }
 

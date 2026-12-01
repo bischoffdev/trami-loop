@@ -361,6 +361,39 @@ void TrackHeaderList::showInputMenuForTrack(int track, juce::Component* anchorCo
         return;
 
     const auto& trk = pat->tracks[static_cast<std::size_t>(track)];
+    if (trk.isMidi())
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader("MIDI Input Channel");
+        m.addItem(100, "All Channels (Omni)", true, trk.midiInputChannel == 0);
+        for (int ch = 1; ch <= 16; ++ch)
+            m.addItem(100 + ch, "Channel " + juce::String(ch), true, trk.midiInputChannel == ch);
+        m.addSeparator();
+        m.addItem(200, "Live Monitor Thru", true, trk.midiMonitor);
+
+        auto opts = juce::PopupMenu::Options();
+        opts = opts.withTargetComponent(anchorComp != nullptr ? anchorComp : static_cast<juce::Component*>(this));
+        m.showMenuAsync(opts, [this, track](int res)
+        {
+            if (res == 0)
+                return;
+            auto* p = song_.findPattern(patternId_);
+            if (p == nullptr || track < 0 || track >= static_cast<int>(p->tracks.size()))
+                return;
+            if (onPushUndo_)
+                onPushUndo_();
+            auto& cur = p->tracks[static_cast<std::size_t>(track)];
+            if (res == 200)
+                song_.setPatternTrackMidiInput(patternId_, track, cur.midiInputDeviceId, cur.midiInputChannel, !cur.midiMonitor);
+            else if (res >= 100 && res <= 116)
+                song_.setPatternTrackMidiInput(patternId_, track, cur.midiInputDeviceId, res - 100, cur.midiMonitor);
+            if (onMixChanged_)
+                onMixChanged_(track);
+            updateFromModel();
+        });
+        return;
+    }
+
     const juce::StringArray chNames = inputChannelNamesProvider_ ? inputChannelNamesProvider_() : juce::StringArray{};
     const juce::String devName = inputDeviceNameProvider_ ? inputDeviceNameProvider_() : juce::String{};
 
@@ -782,16 +815,28 @@ void TrackHeaderList::updateFromModel()
 
             if (c.inputButton != nullptr)
             {
-                const int availCh = inputChannelNamesProvider_ ? inputChannelNamesProvider_().size() : 2;
-                const bool effStereo = track.inputStereo && (availCh != 1);
-                const int effCh = (availCh == 1) ? 0 : track.inputChannel;
-                c.inputButton->setInputState(effCh, effStereo, track.armed);
-                c.inputButton->setTooltip(
-                    "Track " + juce::String(t + 1) + " Recording Source: " +
-                    (effStereo
-                         ? ("Inputs " + juce::String(effCh + 1) + "+" + juce::String(effCh + 2) + " (Stereo)")
-                         : ("Input " + juce::String(effCh + 1) + " (Mono)")) +
-                    " - click to choose a different source (does not arm the track)");
+                if (track.isMidi())
+                {
+                    c.inputButton->setMidiInputState(track.midiInputChannel, track.armed);
+                    c.inputButton->setTooltip(
+                        "Track " + juce::String(t + 1) + " MIDI Input: " +
+                        (track.midiInputChannel == 0 ? "All Channels (Omni)" : ("Channel " + juce::String(track.midiInputChannel))) +
+                        (track.midiMonitor ? " (Monitor Thru On)" : " (Monitor Thru Off)") +
+                        " - click to choose MIDI channel");
+                }
+                else
+                {
+                    const int availCh = inputChannelNamesProvider_ ? inputChannelNamesProvider_().size() : 2;
+                    const bool effStereo = track.inputStereo && (availCh != 1);
+                    const int effCh = (availCh == 1) ? 0 : track.inputChannel;
+                    c.inputButton->setInputState(effCh, effStereo, track.armed);
+                    c.inputButton->setTooltip(
+                        "Track " + juce::String(t + 1) + " Recording Source: " +
+                        (effStereo
+                             ? ("Inputs " + juce::String(effCh + 1) + "+" + juce::String(effCh + 2) + " (Stereo)")
+                             : ("Input " + juce::String(effCh + 1) + " (Mono)")) +
+                        " - click to choose a different source (does not arm the track)");
+                }
             }
 
             if (c.fxButton != nullptr)
@@ -824,39 +869,68 @@ void TrackHeaderList::updateFromModel()
                                        ") - Right-click or Alt+click to bypass all");
             }
 
-            const SampleKind kind = song_.patternTrackKind(patternId_, t);
-            if (kind == SampleKind::Loop)
+            if (track.isMidi())
             {
-                c.typeButton->setButtonText("LOOP");
-                c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xfff59e0b).withAlpha(0.28f));
-                c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffffca28));
-                c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Loop (Time-Stretched to tempo). Click to cycle to 1-Shot / Disk.");
-            }
-            else if (kind == SampleKind::OneShot)
-            {
-                c.typeButton->setButtonText("1-SHOT");
-                c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
-                c.typeButton->setColour(juce::TextButton::textColourOffId, Palette::textDim.brighter(0.2f));
-                c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": One-Shot (Natural pitch/duration). Click to cycle to Disk / Loop.");
+                if (track.instrument.has_value())
+                {
+                    juce::String instName = juce::String::fromUTF8(track.instrument->name.c_str());
+                    if (instName.length() > 7)
+                        instName = instName.substring(0, 6) + ".";
+                    c.typeButton->setButtonText(instName.isNotEmpty() ? instName : "INST");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8b5cf6).withAlpha(0.35f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffc4b5fd));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + " Instrument: " +
+                                             juce::String::fromUTF8(track.instrument->name.c_str()) +
+                                             " - Click to open GUI, Shift+click to pick another instrument");
+                }
+                else
+                {
+                    c.typeButton->setButtonText("INST");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffa78bfa));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + " (MIDI): Click to choose a VST3/AU instrument");
+                }
+                c.typeButton->onClick = [this, t]() {
+                    if (onTrackInstrument_)
+                        onTrackInstrument_(t, juce::ModifierKeys::currentModifiers.isShiftDown());
+                };
             }
             else
             {
-                c.typeButton->setButtonText("DISK");
-                c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff10b981).withAlpha(0.28f));
-                c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff34d399));
-                c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Disk-Based (Streams long audio files). Click to cycle to Loop.");
-            }
-            c.typeButton->onClick = [this, t, kind]() {
-                SampleKind newKind = SampleKind::Loop;
+                const SampleKind kind = song_.patternTrackKind(patternId_, t);
                 if (kind == SampleKind::Loop)
-                    newKind = SampleKind::OneShot;
+                {
+                    c.typeButton->setButtonText("LOOP");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xfff59e0b).withAlpha(0.28f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffffca28));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Loop (Time-Stretched to tempo). Click to cycle to 1-Shot / Disk.");
+                }
                 else if (kind == SampleKind::OneShot)
-                    newKind = SampleKind::DiskStream;
+                {
+                    c.typeButton->setButtonText("1-SHOT");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, Palette::textDim.brighter(0.2f));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": One-Shot (Natural pitch/duration). Click to cycle to Disk / Loop.");
+                }
                 else
-                    newKind = SampleKind::Loop;
-                if (onTrackTypeChanged_)
-                    onTrackTypeChanged_(t, newKind);
-            };
+                {
+                    c.typeButton->setButtonText("DISK");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff10b981).withAlpha(0.28f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff34d399));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Disk-Based (Streams long audio files). Click to cycle to Loop.");
+                }
+                c.typeButton->onClick = [this, t, kind]() {
+                    SampleKind newKind = SampleKind::Loop;
+                    if (kind == SampleKind::Loop)
+                        newKind = SampleKind::OneShot;
+                    else if (kind == SampleKind::OneShot)
+                        newKind = SampleKind::DiskStream;
+                    else
+                        newKind = SampleKind::Loop;
+                    if (onTrackTypeChanged_)
+                        onTrackTypeChanged_(t, newKind);
+                };
+            }
 
             SampleId sid = track.sampleId;
             if (!sid.isValid() && !track.clips.empty())
@@ -1204,20 +1278,33 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
     {
         const TrackEnvelopeType visEnv = track.visibleEnvelope;
+        const bool isMidiTrack = track.isMidi();
         const bool hasTrackFx = !track.fxChain.empty();
         const bool allTrackFxBypassed = hasTrackFx && std::all_of(track.fxChain.begin(), track.fxChain.end(),
                                                                   [](const PluginSlot& s) { return s.bypassed; });
         juce::PopupMenu m;
+        if (isMidiTrack)
+        {
+            const juce::String instTitle = track.instrument.has_value()
+                ? ("Change Instrument (" + juce::String::fromUTF8(track.instrument->name.c_str()) + ")...")
+                : "Select Instrument (VST3 / AU)...";
+            m.addItem(23, instTitle);
+            m.addItem(24, "Open Instrument GUI", track.instrument.has_value());
+            m.addSeparator();
+        }
         m.addItem(21, "Track FX Chain (VST3 / AU)...");
         m.addItem(22, "Bypass All Track FX", hasTrackFx, allTrackFxBypassed);
-        m.addItem(20, "Track Properties (Stretch / Key / Summary)...");
+        m.addItem(20, isMidiTrack ? "Track Properties (MIDI / Instrument)..." : "Track Properties (Stretch / Key / Summary)...");
         m.addItem(1, "Rename Track...");
         m.addSeparator();
-        m.addItem(2, "Track Type: Loop (Time-Stretched)", true, kind == SampleKind::Loop);
-        m.addItem(3, "Track Type: One-Shot (Natural Speed)", true, kind == SampleKind::OneShot);
-        m.addItem(6, "Track Type: Disk-Based (Stream Long Audio)", true, kind == SampleKind::DiskStream);
-        m.addSeparator();
-        m.addItem(40, "Recording Source...");
+        if (!isMidiTrack)
+        {
+            m.addItem(2, "Track Type: Loop (Time-Stretched)", true, kind == SampleKind::Loop);
+            m.addItem(3, "Track Type: One-Shot (Natural Speed)", true, kind == SampleKind::OneShot);
+            m.addItem(6, "Track Type: Disk-Based (Stream Long Audio)", true, kind == SampleKind::DiskStream);
+            m.addSeparator();
+        }
+        m.addItem(40, isMidiTrack ? "MIDI Input Channel..." : "Recording Source...");
         m.addItem(41, "Track Color...");
         m.addSeparator();
         juce::PopupMenu envMenu;
@@ -1236,7 +1323,15 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
                             juce::Rectangle<int>(e.getScreenX(), e.getScreenY(), 1, 1)),
                         [this, t](int result) {
-                            if (result == 21 && onTrackFx_)
+                            if (result == 23 && onTrackInstrument_)
+                            {
+                                onTrackInstrument_(t, true);
+                            }
+                            else if (result == 24 && onTrackInstrument_)
+                            {
+                                onTrackInstrument_(t, false);
+                            }
+                            else if (result == 21 && onTrackFx_)
                             {
                                 onTrackFx_(t);
                             }

@@ -103,24 +103,44 @@ std::vector<EnvelopePoint> deserializeEnvelope(const juce::var& v)
     return pts;
 }
 
+juce::var serializePluginSlot(const PluginSlot& s)
+{
+    juce::DynamicObject::Ptr obj = new juce::DynamicObject();
+    obj->setProperty("name", juce::String(s.name));
+    obj->setProperty("format", juce::String(s.format));
+    obj->setProperty("fileOrIdentifier", juce::String(s.fileOrIdentifier));
+    obj->setProperty("identifierString", juce::String(s.identifierString));
+    if (s.bypassed)
+        obj->setProperty("bypassed", true);
+    if (s.latencySamples > 0)
+        obj->setProperty("latencySamples", s.latencySamples);
+    if (!s.stateBase64.empty())
+        obj->setProperty("stateBase64", juce::String(s.stateBase64));
+    return obj.get();
+}
+
+std::optional<PluginSlot> deserializePluginSlot(const juce::var& item)
+{
+    if (!item.isObject())
+        return std::nullopt;
+    PluginSlot s;
+    s.name = item.getProperty("name", "").toString().toStdString();
+    s.format = item.getProperty("format", "").toString().toStdString();
+    s.fileOrIdentifier = item.getProperty("fileOrIdentifier", "").toString().toStdString();
+    s.identifierString = item.getProperty("identifierString", "").toString().toStdString();
+    s.bypassed = static_cast<bool>(item.getProperty("bypassed", false));
+    s.latencySamples = std::max(0, static_cast<int>(item.getProperty("latencySamples", 0)));
+    s.stateBase64 = item.getProperty("stateBase64", "").toString().toStdString();
+    if (!s.identifierString.empty() || !s.fileOrIdentifier.empty())
+        return s;
+    return std::nullopt;
+}
+
 juce::Array<juce::var> serializeFxChain(const std::vector<PluginSlot>& chain)
 {
     juce::Array<juce::var> arr;
     for (const auto& s : chain)
-    {
-        juce::DynamicObject::Ptr obj = new juce::DynamicObject();
-        obj->setProperty("name", juce::String(s.name));
-        obj->setProperty("format", juce::String(s.format));
-        obj->setProperty("fileOrIdentifier", juce::String(s.fileOrIdentifier));
-        obj->setProperty("identifierString", juce::String(s.identifierString));
-        if (s.bypassed)
-            obj->setProperty("bypassed", true);
-        if (s.latencySamples > 0)
-            obj->setProperty("latencySamples", s.latencySamples);
-        if (!s.stateBase64.empty())
-            obj->setProperty("stateBase64", juce::String(s.stateBase64));
-        arr.add(obj.get());
-    }
+        arr.add(serializePluginSlot(s));
     return arr;
 }
 
@@ -131,19 +151,81 @@ std::vector<PluginSlot> deserializeFxChain(const juce::var& v)
     {
         for (const auto& item : *arr)
         {
-            PluginSlot s;
-            s.name = item.getProperty("name", "").toString().toStdString();
-            s.format = item.getProperty("format", "").toString().toStdString();
-            s.fileOrIdentifier = item.getProperty("fileOrIdentifier", "").toString().toStdString();
-            s.identifierString = item.getProperty("identifierString", "").toString().toStdString();
-            s.bypassed = static_cast<bool>(item.getProperty("bypassed", false));
-            s.latencySamples = std::max(0, static_cast<int>(item.getProperty("latencySamples", 0)));
-            s.stateBase64 = item.getProperty("stateBase64", "").toString().toStdString();
-            if (!s.identifierString.empty() || !s.fileOrIdentifier.empty())
-                chain.push_back(std::move(s));
+            if (auto s = deserializePluginSlot(item))
+                chain.push_back(std::move(*s));
         }
     }
     return chain;
+}
+
+juce::Array<juce::var> serializeMidiNotes(const std::vector<MidiNote>& notes)
+{
+    juce::Array<juce::var> arr;
+    for (const auto& n : notes)
+    {
+        juce::DynamicObject::Ptr obj = new juce::DynamicObject();
+        obj->setProperty("n", static_cast<int>(n.note));
+        obj->setProperty("v", static_cast<int>(n.velocity));
+        if (n.channel != 1)
+            obj->setProperty("ch", static_cast<int>(n.channel));
+        obj->setProperty("s", n.startStep);
+        obj->setProperty("l", n.lengthSteps);
+        arr.add(obj.get());
+    }
+    return arr;
+}
+
+std::vector<MidiNote> deserializeMidiNotes(const juce::var& v)
+{
+    std::vector<MidiNote> notes;
+    if (const auto* arr = v.getArray())
+    {
+        for (const auto& item : *arr)
+        {
+            MidiNote n;
+            n.note = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("n", 60)), 0, 127));
+            n.velocity = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("v", 100)), 1, 127));
+            n.channel = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("ch", 1)), 1, 16));
+            n.startStep = std::max(0.0, static_cast<double>(item.getProperty("s", 0.0)));
+            n.lengthSteps = std::max(0.0625, static_cast<double>(item.getProperty("l", 1.0)));
+            notes.push_back(n);
+        }
+    }
+    return notes;
+}
+
+juce::Array<juce::var> serializeMidiCC(const std::vector<MidiCCEvent>& cc)
+{
+    juce::Array<juce::var> arr;
+    for (const auto& e : cc)
+    {
+        juce::DynamicObject::Ptr obj = new juce::DynamicObject();
+        obj->setProperty("cc", static_cast<int>(e.controller));
+        obj->setProperty("v", static_cast<int>(e.value));
+        if (e.channel != 1)
+            obj->setProperty("ch", static_cast<int>(e.channel));
+        obj->setProperty("s", e.step);
+        arr.add(obj.get());
+    }
+    return arr;
+}
+
+std::vector<MidiCCEvent> deserializeMidiCC(const juce::var& v)
+{
+    std::vector<MidiCCEvent> cc;
+    if (const auto* arr = v.getArray())
+    {
+        for (const auto& item : *arr)
+        {
+            MidiCCEvent e;
+            e.controller = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("cc", 1)), 0, 127));
+            e.value = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("v", 0)), 0, 127));
+            e.channel = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("ch", 1)), 1, 16));
+            e.step = std::max(0.0, static_cast<double>(item.getProperty("s", 0.0)));
+            cc.push_back(e);
+        }
+    }
+    return cc;
 }
 } // namespace
 
@@ -250,6 +332,8 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
             juce::DynamicObject::Ptr trackObj = new juce::DynamicObject();
             if (!t.name.empty())
                 trackObj->setProperty("name", juce::String(t.name));
+            if (t.isMidi())
+                trackObj->setProperty("trackType", "midi");
             trackObj->setProperty("volume", t.mix.volume);
             trackObj->setProperty("pan", t.mix.pan);
             trackObj->setProperty("muted", t.muted);
@@ -260,6 +344,14 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
                 trackObj->setProperty("inputChannel", t.inputChannel);
             if (!t.inputStereo)
                 trackObj->setProperty("inputStereo", false);
+            if (!t.midiInputDeviceId.empty())
+                trackObj->setProperty("midiInputDeviceId", juce::String(t.midiInputDeviceId));
+            if (t.midiInputChannel != 0)
+                trackObj->setProperty("midiInputChannel", t.midiInputChannel);
+            if (!t.midiMonitor)
+                trackObj->setProperty("midiMonitor", false);
+            if (t.instrument.has_value())
+                trackObj->setProperty("instrument", serializePluginSlot(*t.instrument));
             if (t.fxSend > 0.0f)
                 trackObj->setProperty("fxSend", t.fxSend);
             if (t.visibleEnvelope != TrackEnvelopeType::None)
@@ -308,6 +400,10 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
                     clipObj->setProperty("panEnvelope", serializeEnvelope(c.panEnvelope));
                 if (!c.fxChain.empty())
                     clipObj->setProperty("fxChain", serializeFxChain(c.fxChain));
+                if (!c.midiNotes.empty())
+                    clipObj->setProperty("midiNotes", serializeMidiNotes(c.midiNotes));
+                if (!c.midiCC.empty())
+                    clipObj->setProperty("midiCC", serializeMidiCC(c.midiCC));
                 clipList.add(clipObj.get());
             }
             trackObj->setProperty("clips", clipList);
@@ -587,6 +683,8 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                         auto& trk = pat->tracks[static_cast<std::size_t>(trackIdx)];
                         if (tVar.hasProperty("name"))
                             trk.name = tVar["name"].toString().toStdString();
+                        if (tVar.getProperty("trackType", "audio").toString() == "midi")
+                            trk.type = TrackType::Midi;
                         trk.mix.volume = static_cast<float>(tVar.getProperty("volume", 1.0f));
                         trk.mix.pan = static_cast<float>(tVar.getProperty("pan", 0.0f));
                         trk.muted = tVar.getProperty("muted", false);
@@ -596,6 +694,14 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                             trk.inputChannel = std::clamp(static_cast<int>(tVar.getProperty("inputChannel", 0)), 0, 31);
                         if (tVar.hasProperty("inputStereo"))
                             trk.inputStereo = static_cast<bool>(tVar.getProperty("inputStereo", true));
+                        if (tVar.hasProperty("midiInputDeviceId"))
+                            trk.midiInputDeviceId = tVar["midiInputDeviceId"].toString().toStdString();
+                        if (tVar.hasProperty("midiInputChannel"))
+                            trk.midiInputChannel = std::clamp(static_cast<int>(tVar.getProperty("midiInputChannel", 0)), 0, 16);
+                        if (tVar.hasProperty("midiMonitor"))
+                            trk.midiMonitor = static_cast<bool>(tVar.getProperty("midiMonitor", true));
+                        if (tVar.hasProperty("instrument"))
+                            trk.instrument = deserializePluginSlot(tVar["instrument"]);
                         trk.fxSend = static_cast<float>(tVar.getProperty("fxSend", 0.0f));
                         if (tVar.hasProperty("visibleEnvelope"))
                         {
@@ -636,7 +742,27 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                             const double lengthSteps = static_cast<double>(cVar.getProperty("lengthSteps", 0.0));
                             const double offsetSteps = static_cast<double>(cVar.getProperty("offsetSteps", 0.0));
 
-                            if (sampleIdMap.contains(oldSampleId))
+                            const bool isMidiTrack = (song.findPattern(newPatId) != nullptr &&
+                                                      trackIdx < static_cast<int>(song.findPattern(newPatId)->tracks.size()) &&
+                                                      song.findPattern(newPatId)->tracks[static_cast<std::size_t>(trackIdx)].isMidi());
+
+                            if (isMidiTrack)
+                            {
+                                if (auto placedClipId = song.placeMidiClip(newPatId, trackIdx, startStep, lengthSteps))
+                                {
+                                    if (offsetSteps > 0.0)
+                                        song.resizeClip(newPatId, *placedClipId, startStep,
+                                                        lengthSteps > 0.0 ? lengthSteps : static_cast<double>(song.stepsPerBar()),
+                                                        offsetSteps);
+                                    if (cVar.hasProperty("midiNotes"))
+                                        song.setClipMidiNotes(newPatId, *placedClipId, deserializeMidiNotes(cVar["midiNotes"]));
+                                    if (cVar.hasProperty("midiCC"))
+                                        song.setClipMidiCC(newPatId, *placedClipId, deserializeMidiCC(cVar["midiCC"]));
+                                    if (cVar.hasProperty("fxChain"))
+                                        song.setClipFxChain(newPatId, *placedClipId, deserializeFxChain(cVar["fxChain"]));
+                                }
+                            }
+                            else if (sampleIdMap.contains(oldSampleId))
                             {
                                 if (auto placedClipId = song.placeClip(newPatId, trackIdx, sampleIdMap[oldSampleId], startStep, lengthSteps, offsetSteps))
                                 {

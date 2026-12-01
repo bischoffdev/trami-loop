@@ -632,7 +632,17 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     // Play
     playButton_.onClick = [this]() {
         auto& seq = engine_.sequencer();
-        seq.requestPlaying(!seq.isPlaying());
+        const bool wasRecording = (engine_.recorder().state() != RecordState::Idle);
+        if (seq.isPlaying() || wasRecording)
+        {
+            if (wasRecording)
+                engine_.recorder().stop();
+            seq.requestPlaying(false);
+        }
+        else
+        {
+            seq.requestPlaying(true);
+        }
     };
     addAndMakeVisible(playButton_);
 

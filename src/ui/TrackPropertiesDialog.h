@@ -39,7 +39,9 @@ private:
     void loadFromModel();
     void applyGeneralChanges();
     void applySummaryChanges();
+    void updateVisibilityForTrackType();
     bool hasValidTrack() const;
+    bool currentTrackIsMidi() const;
 
     Song& song_;
     StretchCache& stretchCache_;
@@ -48,6 +50,7 @@ private:
     SampleId sampleId_;
     PropertiesChangedCallback onChanged_;
     bool isLoading_ = false;
+    bool isMidiTrack_ = false;
 
     // Header: Track selector + File info summary
     juce::Label trackSelectLabel_{"trkSel", "Track:"};
@@ -82,6 +85,16 @@ private:
     juce::TextEditor copyrightEditor_;
     juce::Label commentsLabel_{"comm", "Comments:"};
     juce::TextEditor commentsEditor_;
+
+    // MIDI-only controls (shown when selected track is TrackType::Midi)
+    juce::Label midiChannelLabel_{"midiCh", "MIDI Input Channel:"};
+    juce::ComboBox midiChannelCombo_;
+    juce::Label midiMonitorLabel_{"midiMon", "Live Monitor Thru:"};
+    juce::ToggleButton midiMonitorToggle_{"Play instrument from MIDI keyboard when armed"};
+    juce::Label midiInstrumentLabel_{"midiInst", "Instrument:"};
+    juce::Label midiInstrumentValue_;
+    juce::Label midiClipsLabel_{"midiClips", "MIDI Content:"};
+    juce::Label midiClipsValue_;
 };
 
 } // namespace trami

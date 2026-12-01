@@ -85,23 +85,27 @@ void PluginHost::prepareToPlay(double sampleRate, int maxBlockSize)
     maxBlockSize_ = std::clamp(maxBlockSize, 64, 4096);
     if (scratchBuffer_.getNumChannels() < 16 || scratchBuffer_.getNumSamples() < maxBlockSize_)
         scratchBuffer_.setSize(std::max(16, scratchBuffer_.getNumChannels()), std::max(4096, maxBlockSize_), false, true, false);
+    liveMidi_.ensureSize(4096);
 
+    auto prepSlot = [&](HostedSlot& s) {
+        if (s.instance != nullptr)
+        {
+            s.instance->setRateAndBufferSizeDetails(sampleRate_, maxBlockSize_);
+            s.instance->prepareToPlay(sampleRate_, maxBlockSize_);
+            s.latencySamples = std::max(0, s.instance->getLatencySamples());
+        }
+    };
     auto prepChain = [&](std::vector<HostedSlot>& chain) {
         for (auto& s : chain)
-        {
-            if (s.instance != nullptr)
-            {
-                s.instance->setRateAndBufferSizeDetails(sampleRate_, maxBlockSize_);
-                s.instance->prepareToPlay(sampleRate_, maxBlockSize_);
-                s.latencySamples = std::max(0, s.instance->getLatencySamples());
-            }
-        }
+            prepSlot(s);
     };
 
     for (auto& [id, ch] : clipChains_)
         prepChain(ch);
     for (auto& [t, ch] : trackChains_)
         prepChain(ch);
+    for (auto& [t, inst] : trackInstruments_)
+        prepSlot(inst);
     prepChain(masterChain_);
 }
 
@@ -117,6 +121,9 @@ void PluginHost::releaseResources()
         relChain(ch);
     for (auto& [t, ch] : trackChains_)
         relChain(ch);
+    for (auto& [t, inst] : trackInstruments_)
+        if (inst.instance != nullptr)
+            inst.instance->releaseResources();
     relChain(masterChain_);
 }
 
@@ -143,12 +150,33 @@ bool PluginHost::isAudioEffectPlugin(const juce::PluginDescription& desc) noexce
     return true;
 }
 
+bool PluginHost::isInstrumentPlugin(const juce::PluginDescription& desc) noexcept
+{
+    if (desc.numOutputChannels <= 0)
+        return false;
+    if (desc.isInstrument)
+        return true;
+    const auto cat = desc.category.trim().toLowerCase();
+    return cat.contains("instrument") || cat.contains("synth") || cat.contains("music device");
+}
+
 juce::Array<juce::PluginDescription> PluginHost::availableEffectPlugins() const
 {
     juce::Array<juce::PluginDescription> result;
     for (const auto& desc : knownPlugins_.getTypes())
     {
         if (isAudioEffectPlugin(desc))
+            result.add(desc);
+    }
+    return result;
+}
+
+juce::Array<juce::PluginDescription> PluginHost::availableInstrumentPlugins() const
+{
+    juce::Array<juce::PluginDescription> result;
+    for (const auto& desc : knownPlugins_.getTypes())
+    {
+        if (isInstrumentPlugin(desc))
             result.add(desc);
     }
     return result;
@@ -574,12 +602,73 @@ void PluginHost::syncClipChain(std::uint32_t clipId, const std::vector<PluginSlo
     closeEditorsForChain(retired);
 }
 
+void PluginHost::syncTrackInstrument(int trackIndex, const std::optional<PluginSlot>& modelInst)
+{
+    if (!modelInst.has_value())
+    {
+        std::vector<HostedSlot> retired;
+        {
+            const juce::SpinLock::ScopedLockType lock(audioLock_);
+            auto it = trackInstruments_.find(trackIndex);
+            if (it != trackInstruments_.end())
+            {
+                retired.push_back(std::move(it->second));
+                trackInstruments_.erase(it);
+            }
+        }
+        closeEditorsForChain(retired);
+        return;
+    }
+
+    const auto& mSlot = *modelInst;
+    const std::string key = !mSlot.identifierString.empty()
+                                ? mSlot.identifierString
+                                : (mSlot.format + ":" + mSlot.fileOrIdentifier + ":" + mSlot.name);
+
+    bool alreadyMatches = false;
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        auto it = trackInstruments_.find(trackIndex);
+        if (it != trackInstruments_.end() && it->second.instance != nullptr && it->second.identifierString == key)
+        {
+            it->second.bypassed = mSlot.bypassed;
+            alreadyMatches = true;
+        }
+    }
+    if (alreadyMatches)
+        return;
+
+    HostedSlot nextSlot;
+    nextSlot.identifierString = key;
+    nextSlot.bypassed = mSlot.bypassed;
+    nextSlot.latencySamples = std::max(0, mSlot.latencySamples);
+    nextSlot.instance = instantiateSlot(mSlot);
+    if (nextSlot.instance != nullptr)
+        nextSlot.latencySamples = std::max(0, nextSlot.instance->getLatencySamples());
+
+    std::vector<HostedSlot> retired;
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        auto it = trackInstruments_.find(trackIndex);
+        if (it != trackInstruments_.end())
+        {
+            retired.push_back(std::move(it->second));
+            it->second = std::move(nextSlot);
+        }
+        else
+        {
+            trackInstruments_.emplace(trackIndex, std::move(nextSlot));
+        }
+    }
+    closeEditorsForChain(retired);
+}
+
 void PluginHost::syncFromPattern(const Pattern& pattern)
 {
     // 1. Master chain
     syncMasterChain(pattern.masterFxChain);
 
-    // 2. Track chains (sync active tracks + prune any removed higher-index tracks)
+    // 2. Track chains & instruments (sync active tracks + prune any removed higher-index tracks)
     const int numTracks = static_cast<int>(pattern.tracks.size());
     std::vector<int> staleTracks;
     for (const auto& [t, ch] : trackChains_)
@@ -588,8 +677,18 @@ void PluginHost::syncFromPattern(const Pattern& pattern)
     for (int t : staleTracks)
         syncTrackChain(t, {});
 
+    std::vector<int> staleInstTracks;
+    for (const auto& [t, inst] : trackInstruments_)
+        if (t < 0 || t >= numTracks)
+            staleInstTracks.push_back(t);
+    for (int t : staleInstTracks)
+        syncTrackInstrument(t, std::nullopt);
+
     for (int t = 0; t < numTracks; ++t)
+    {
         syncTrackChain(t, pattern.tracks[static_cast<std::size_t>(t)].fxChain);
+        syncTrackInstrument(t, pattern.tracks[static_cast<std::size_t>(t)].instrument);
+    }
 
     // 3. Clip chains
     std::unordered_map<std::uint32_t, const std::vector<PluginSlot>*> activeClips;
@@ -646,6 +745,11 @@ void PluginHost::syncLatenciesIntoPattern(Pattern& pattern) const
     syncChainLatencies(masterChain_, pattern.masterFxChain);
     for (std::size_t t = 0; t < pattern.tracks.size(); ++t)
     {
+        if (auto it = trackInstruments_.find(static_cast<int>(t));
+            it != trackInstruments_.end() && it->second.instance != nullptr && pattern.tracks[t].instrument.has_value())
+        {
+            pattern.tracks[t].instrument->latencySamples = std::max(0, it->second.instance->getLatencySamples());
+        }
         if (auto it = trackChains_.find(static_cast<int>(t)); it != trackChains_.end())
             syncChainLatencies(it->second, pattern.tracks[t].fxChain);
         for (auto& c : pattern.tracks[t].clips)
@@ -661,6 +765,14 @@ void PluginHost::captureStatesIntoPattern(Pattern& pattern)
     captureChainStates(masterChain_, pattern.masterFxChain);
     for (std::size_t t = 0; t < pattern.tracks.size(); ++t)
     {
+        if (auto it = trackInstruments_.find(static_cast<int>(t));
+            it != trackInstruments_.end() && it->second.instance != nullptr && pattern.tracks[t].instrument.has_value())
+        {
+            juce::MemoryBlock stateBlock;
+            it->second.instance->getStateInformation(stateBlock);
+            pattern.tracks[t].instrument->stateBase64 = stateBlock.toBase64Encoding().toStdString();
+            pattern.tracks[t].instrument->latencySamples = std::max(0, it->second.instance->getLatencySamples());
+        }
         if (auto it = trackChains_.find(static_cast<int>(t)); it != trackChains_.end())
             captureChainStates(it->second, pattern.tracks[t].fxChain);
         for (auto& c : pattern.tracks[t].clips)
@@ -669,6 +781,51 @@ void PluginHost::captureStatesIntoPattern(Pattern& pattern)
                 captureChainStates(it->second, c.fxChain);
         }
     }
+}
+
+bool PluginHost::openInstanceEditor(juce::AudioPluginInstance* instance, bool toggleIfOpen)
+{
+    if (instance == nullptr)
+        return false;
+
+    for (auto it = openEditors_.begin(); it != openEditors_.end(); ++it)
+    {
+        if (*it != nullptr && (*it)->ownerInstance() == instance)
+        {
+            if (toggleIfOpen)
+                openEditors_.erase(it);
+            else
+                (*it)->toFront(true);
+            return true;
+        }
+    }
+
+    closeAllEditors();
+
+    juce::AudioProcessorEditor* editor = instance->createEditorIfNeeded();
+    if (editor == nullptr)
+        editor = new juce::GenericAudioProcessorEditor(*instance);
+
+    auto win = std::make_unique<EditorWindow>(
+        instance->getName(),
+        editor,
+        instance,
+        [this](EditorWindow* toClose) {
+            openEditors_.erase(
+                std::remove_if(openEditors_.begin(), openEditors_.end(),
+                               [toClose](const std::unique_ptr<EditorWindow>& w) { return w.get() == toClose; }),
+                openEditors_.end());
+        });
+    openEditors_.push_back(std::move(win));
+    return true;
+}
+
+bool PluginHost::openInstrumentEditor(int trackIndex, bool toggleIfOpen)
+{
+    auto it = trackInstruments_.find(trackIndex);
+    if (it == trackInstruments_.end() || it->second.instance == nullptr)
+        return false;
+    return openInstanceEditor(it->second.instance.get(), toggleIfOpen);
 }
 
 bool PluginHost::openPluginEditor(TargetKind kind, std::uint32_t targetId, int slotIndex, bool toggleIfOpen)
@@ -692,42 +849,7 @@ bool PluginHost::openPluginEditor(TargetKind kind, std::uint32_t targetId, int s
     if (chain == nullptr || slotIndex < 0 || slotIndex >= static_cast<int>(chain->size()))
         return false;
 
-    auto* instance = (*chain)[static_cast<std::size_t>(slotIndex)].instance.get();
-    if (instance == nullptr)
-        return false;
-
-    // If already open: close it (toggle) or bring it to front
-    for (auto it = openEditors_.begin(); it != openEditors_.end(); ++it)
-    {
-        if (*it != nullptr && (*it)->ownerInstance() == instance)
-        {
-            if (toggleIfOpen)
-                openEditors_.erase(it);
-            else
-                (*it)->toFront(true);
-            return true;
-        }
-    }
-
-    // Only keep one effect UI open at a time
-    closeAllEditors();
-
-    juce::AudioProcessorEditor* editor = instance->createEditorIfNeeded();
-    if (editor == nullptr)
-        editor = new juce::GenericAudioProcessorEditor(*instance);
-
-    auto win = std::make_unique<EditorWindow>(
-        instance->getName(),
-        editor,
-        instance,
-        [this](EditorWindow* toClose) {
-            openEditors_.erase(
-                std::remove_if(openEditors_.begin(), openEditors_.end(),
-                               [toClose](const std::unique_ptr<EditorWindow>& w) { return w.get() == toClose; }),
-                openEditors_.end());
-        });
-    openEditors_.push_back(std::move(win));
-    return true;
+    return openInstanceEditor((*chain)[static_cast<std::size_t>(slotIndex)].instance.get(), toggleIfOpen);
 }
 
 void PluginHost::closeAllEditors()
@@ -741,6 +863,7 @@ void PluginHost::clearAllChains()
     const juce::SpinLock::ScopedLockType lock(audioLock_);
     clipChains_.clear();
     trackChains_.clear();
+    trackInstruments_.clear();
     masterChain_.clear();
 }
 
@@ -812,6 +935,64 @@ void PluginHost::processTrack(int trackIndex, float* left, float* right, int num
         processChain(it->second, left, right, numSamples);
 }
 
+void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, int numEvents,
+                                  float* left, float* right, int numSamples) noexcept
+{
+    if (numSamples <= 0)
+        return;
+
+    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
+    if (!tryLock.isLocked())
+        return;
+
+    auto instIt = trackInstruments_.find(trackIndex);
+    if (instIt == trackInstruments_.end() || instIt->second.bypassed || instIt->second.instance == nullptr)
+        return;
+
+    auto& instSlot = instIt->second;
+    const int n = std::min(numSamples, scratchBuffer_.getNumSamples());
+    if (n <= 0 || scratchBuffer_.getNumChannels() < 2)
+        return;
+
+    const int inCh = instSlot.instance->getTotalNumInputChannels();
+    const int outCh = instSlot.instance->getTotalNumOutputChannels();
+    const int reqCh = std::max({2, inCh, outCh});
+    if (reqCh > scratchBuffer_.getNumChannels())
+        return;
+
+    for (int ch = 0; ch < reqCh; ++ch)
+        std::memset(scratchBuffer_.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
+
+    liveMidi_.clear();
+    if (events != nullptr && numEvents > 0)
+    {
+        for (int i = 0; i < numEvents; ++i)
+        {
+            const auto& e = events[i];
+            const int offset = std::clamp(e.sampleOffset, 0, n - 1);
+            const std::uint8_t msgType = e.status & 0xF0;
+            const int numBytes = (msgType == 0xC0 || msgType == 0xD0) ? 2 : 3;
+            const std::uint8_t raw[3] = {e.status, e.data1, e.data2};
+            liveMidi_.addEvent(raw, numBytes, offset);
+        }
+    }
+
+    juce::AudioBuffer<float> view(scratchBuffer_.getArrayOfWritePointers(), reqCh, n);
+    instSlot.instance->processBlock(view, liveMidi_);
+    instSlot.latencySamples = std::max(0, instSlot.instance->getLatencySamples());
+
+    if (outCh == 1)
+        std::memcpy(scratchBuffer_.getWritePointer(1), scratchBuffer_.getReadPointer(0),
+                    static_cast<std::size_t>(n) * sizeof(float));
+
+    std::memcpy(left, scratchBuffer_.getReadPointer(0), static_cast<std::size_t>(n) * sizeof(float));
+    std::memcpy(right, scratchBuffer_.getReadPointer(1), static_cast<std::size_t>(n) * sizeof(float));
+
+    auto fxIt = trackChains_.find(trackIndex);
+    if (fxIt != trackChains_.end() && !fxIt->second.empty())
+        processChain(fxIt->second, left, right, n);
+}
+
 void PluginHost::processMaster(float* left, float* right, int numSamples) noexcept
 {
     const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
@@ -850,8 +1031,16 @@ int PluginHost::trackLatencySamples(int trackIndex) const noexcept
     const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
     if (!tryLock.isLocked())
         return 0;
-    auto it = trackChains_.find(trackIndex);
-    return (it != trackChains_.end()) ? computeChainLatency(it->second) : 0;
+    int total = 0;
+    if (auto instIt = trackInstruments_.find(trackIndex); instIt != trackInstruments_.end() && !instIt->second.bypassed)
+    {
+        total += (instIt->second.instance != nullptr)
+            ? std::max(0, instIt->second.instance->getLatencySamples())
+            : std::max(0, instIt->second.latencySamples);
+    }
+    if (auto it = trackChains_.find(trackIndex); it != trackChains_.end())
+        total += computeChainLatency(it->second);
+    return total;
 }
 
 int PluginHost::masterLatencySamples() const noexcept

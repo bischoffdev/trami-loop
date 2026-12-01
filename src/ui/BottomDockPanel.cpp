@@ -71,6 +71,10 @@ BottomDockPanel::BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& 
     waveTab_->onClick = [this]() { setActiveTab(Tab::Wave); };
     addAndMakeVisible(waveTab_.get());
 
+    midiTab_ = std::make_unique<DockTabButton>("MIDI", "Piano Roll editor for MIDI clips & note velocities");
+    midiTab_->onClick = [this]() { setActiveTab(Tab::Midi); };
+    addAndMakeVisible(midiTab_.get());
+
     mixerTab_ = std::make_unique<DockTabButton>("Mixer", "Side-by-side track channel strips & Master mixer");
     mixerTab_->onClick = [this]() { setActiveTab(Tab::Mixer); };
     addAndMakeVisible(mixerTab_.get());
@@ -105,11 +109,15 @@ BottomDockPanel::BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& 
     waveEditor_ = std::make_unique<WaveEditorPanel>(song_, engine, stretchCache, patternId_, onProps);
     addChildComponent(waveEditor_.get());
 
-    // 4. Mixer
+    // 4. MIDI Piano Roll
+    pianoRoll_ = std::make_unique<PianoRollPanel>(song_, engine, patternId_, onProps);
+    addChildComponent(pianoRoll_.get());
+
+    // 5. Mixer
     mixer_ = std::make_unique<MixerPanel>(song_, engine, patternId_);
     addChildComponent(mixer_.get());
 
-    // 5. FX Rack
+    // 6. FX Rack
     fxRack_ = std::make_unique<FxRackPanel>(song_, engine, patternId_);
     addChildComponent(fxRack_.get());
 
@@ -124,6 +132,7 @@ void BottomDockPanel::setActiveTab(Tab tab)
     explorer_->setVisible(tab == Tab::Explorer);
     properties_->setVisible(tab == Tab::Properties);
     waveEditor_->setVisible(tab == Tab::Wave);
+    pianoRoll_->setVisible(tab == Tab::Midi);
     mixer_->setVisible(tab == Tab::Mixer);
     fxRack_->setVisible(tab == Tab::Fx);
 
@@ -133,6 +142,11 @@ void BottomDockPanel::setActiveTab(Tab tab)
     {
         waveEditor_->refreshFromModel();
         waveEditor_->grabKeyboardFocus();
+    }
+    else if (tab == Tab::Midi)
+    {
+        pianoRoll_->refreshFromModel();
+        pianoRoll_->grabKeyboardFocus();
     }
     else if (tab == Tab::Mixer)
         mixer_->refreshFromModel();
@@ -151,6 +165,7 @@ void BottomDockPanel::setPattern(PatternId patternId)
     selectedTrack_ = 0;
     properties_->setTrack(patternId_, 0);
     waveEditor_->setPattern(patternId_);
+    pianoRoll_->setPattern(patternId_);
     mixer_->setPattern(patternId_);
     fxRack_->setPattern(patternId_);
     updateContextLabel();
@@ -160,6 +175,7 @@ void BottomDockPanel::refreshFromModel()
 {
     properties_->refreshFromModel();
     waveEditor_->refreshFromModel();
+    pianoRoll_->refreshFromModel();
     mixer_->refreshFromModel();
     fxRack_->refreshFromModel();
     updateContextLabel();
@@ -219,6 +235,18 @@ void BottomDockPanel::showWaveEditorForClip(ClipId clipId, int trackIndex)
     setActiveTab(Tab::Wave);
 }
 
+void BottomDockPanel::showPianoRollForClip(ClipId clipId, int trackIndex)
+{
+    if (trackIndex >= 0)
+    {
+        selectedTrack_ = trackIndex;
+        properties_->setTrack(patternId_, trackIndex);
+        mixer_->setSelectedTrack(trackIndex);
+    }
+    pianoRoll_->setClip(clipId, trackIndex);
+    setActiveTab(Tab::Midi);
+}
+
 void BottomDockPanel::showTrackFx(int trackIndex)
 {
     selectedTrack_ = trackIndex;
@@ -250,6 +278,7 @@ void BottomDockPanel::updateTabStyles()
     explorerTab_->setActive(activeTab_ == Tab::Explorer);
     propertiesTab_->setActive(activeTab_ == Tab::Properties);
     waveTab_->setActive(activeTab_ == Tab::Wave);
+    midiTab_->setActive(activeTab_ == Tab::Midi);
     mixerTab_->setActive(activeTab_ == Tab::Mixer);
     fxTab_->setActive(activeTab_ == Tab::Fx);
 }
@@ -277,6 +306,10 @@ void BottomDockPanel::updateContextLabel()
     else if (activeTab_ == Tab::Wave)
     {
         contextLabel_.setText(waveEditor_->currentSummaryText(), juce::dontSendNotification);
+    }
+    else if (activeTab_ == Tab::Midi)
+    {
+        contextLabel_.setText("Double-click grid to add/delete notes · Drag right edge to resize", juce::dontSendNotification);
     }
     else if (activeTab_ == Tab::Mixer)
     {
@@ -312,10 +345,11 @@ void BottomDockPanel::resized()
 {
     auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTabBarHeight);
 
-    constexpr int kTabW = 88;
+    constexpr int kTabW = 84;
     explorerTab_->setBounds(topBar.removeFromLeft(kTabW));
     propertiesTab_->setBounds(topBar.removeFromLeft(kTabW));
     waveTab_->setBounds(topBar.removeFromLeft(kTabW));
+    midiTab_->setBounds(topBar.removeFromLeft(kTabW));
     mixerTab_->setBounds(topBar.removeFromLeft(kTabW));
     fxTab_->setBounds(topBar.removeFromLeft(kTabW));
 
@@ -327,6 +361,7 @@ void BottomDockPanel::resized()
     explorer_->setBounds(content);
     properties_->setBounds(content);
     waveEditor_->setBounds(content);
+    pianoRoll_->setBounds(content);
     mixer_->setBounds(content);
     fxRack_->setBounds(content);
 }

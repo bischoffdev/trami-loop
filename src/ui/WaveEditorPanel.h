@@ -168,10 +168,14 @@ private:
     bool pushedUndoForMarkerDrag_ = false;
     int hoveredMarkerIdx_ = -1;
 
-    // Scrollbar drag
+    // Scrollbar & ruler zoom drag
     bool draggingScroll_ = false;
     int scrollDragStartX_ = 0;
     double scrollDragStartNorm_ = 0.0;
+    bool draggingRulerZoom_ = false;
+    int rulerDragStartY_ = 0;
+    double rulerDragStartZoom_ = 1.0;
+    double rulerDragAnchorNorm_ = 0.0;
 };
 
 } // namespace trami

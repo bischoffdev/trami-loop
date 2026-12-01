@@ -1296,7 +1296,9 @@ void WaveEditorPanel::mouseMove(const juce::MouseEvent& e)
     hoveredMarkerIdx_ = markerIdx;
     hoveredInsideSel_ = insideSel;
 
-    if (selEdge >= 0 || markerIdx >= 0)
+    if (waveformRect_.contains(pt) && pt.y <= waveformRect_.getY() + 15)
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    else if (selEdge >= 0 || markerIdx >= 0)
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
     else if (insideSel)
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
@@ -1352,11 +1354,15 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 0. Click in the top ruler strip (top 15 px of waveform) sets & scrubs the wave playhead
+    // 0. Click in the top ruler strip (top 15 px of waveform) sets playhead; vertical drag zooms anchored at cursor
     if (e.y <= waveformRect_.getY() + 15)
     {
         draggingPlayhead_ = true;
-        playheadNorm_ = xToNorm(e.x);
+        draggingRulerZoom_ = false;
+        rulerDragStartY_ = e.y;
+        rulerDragStartZoom_ = zoom_;
+        rulerDragAnchorNorm_ = xToNorm(e.x);
+        playheadNorm_ = rulerDragAnchorNorm_;
         if (isPreviewing_)
             startPreviewFrom(playheadNorm_);
         else
@@ -1413,6 +1419,25 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
 
     if (draggingPlayhead_)
     {
+        if (!draggingRulerZoom_ && std::abs(e.y - rulerDragStartY_) > 3)
+            draggingRulerZoom_ = true;
+
+        if (draggingRulerZoom_)
+        {
+            const double dy = static_cast<double>(e.y - rulerDragStartY_);
+            const double factor = std::pow(2.0, dy / 65.0);
+            const double newZoom = std::clamp(rulerDragStartZoom_ * factor, 1.0, 64.0);
+            zoom_ = newZoom;
+            zoomLabel_.setText(juce::String(zoom_, 1) + "x", juce::dontSendNotification);
+            const double vis = 1.0 / std::max(1.0, zoom_);
+            const double fracInView = std::clamp(
+                static_cast<double>(e.x - waveformRect_.getX()) / static_cast<double>(std::max(1, waveformRect_.getWidth())),
+                0.0, 1.0);
+            scrollNorm_ = std::clamp(rulerDragAnchorNorm_ - fracInView * vis, 0.0, std::max(0.0, 1.0 - vis));
+            repaint();
+            return;
+        }
+
         playheadNorm_ = xToNorm(e.x);
         if (isPreviewing_)
             startPreviewFrom(playheadNorm_);
@@ -1476,6 +1501,7 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
 {
     draggingScroll_ = false;
     draggingPlayhead_ = false;
+    draggingRulerZoom_ = false;
     if (draggingSelEdge_ >= 0)
     {
         draggingSelEdge_ = -1;
