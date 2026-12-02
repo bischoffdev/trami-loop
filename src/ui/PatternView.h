@@ -99,6 +99,11 @@ public:
     void setOnSaveProjectAs(std::function<void()> cb) { onSaveProjectAs_ = std::move(cb); }
     bool isDockVisible() const noexcept { return showBrowser_; }
     void setDockVisible(bool visible);
+    int dockHeight() const noexcept { return browserHeight_; }
+    void setDockHeight(int h);
+    BottomDockPanel* dockPanel() noexcept { return dockPanel_.get(); }
+    const BottomDockPanel* dockPanel() const noexcept { return dockPanel_.get(); }
+    void setOnDockStateChanged(std::function<void()> cb) { onDockStateChanged_ = std::move(cb); }
     bool isFollowPlayheadEnabled() const noexcept { return followPlayhead_; }
     void setOnShowToast(std::function<void(const juce::String&)> cb) { onShowToast_ = std::move(cb); }
     void setOnSongRenamed(std::function<void(const juce::String&)> cb) { onSongRenamed_ = std::move(cb); }
@@ -275,6 +280,7 @@ private:
     std::function<void(const juce::String&)> onShowToast_;
     std::function<void(const juce::String&)> onSongRenamed_;
     std::function<void()> onOpenAudioSettings_;
+    std::function<void()> onDockStateChanged_;
     std::unique_ptr<BottomDockPanel> dockPanel_;
     std::unique_ptr<ResizeSplitter> headerSplitter_;
     std::unique_ptr<ResizeSplitter> browserSplitter_;

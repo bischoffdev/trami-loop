@@ -8,6 +8,7 @@
 #include "model/Song.h"
 #include "model/UndoManager.h"
 #include "ui/IconButton.h"
+#include "ui/LayoutManager.h"
 #include "ui/PatternView.h"
 #include "ui/ToastOverlay.h"
 #include "ui/TransportBar.h"
@@ -40,10 +41,17 @@ public:
     void promptNewProjectLocation();
     void saveProjectDialog(bool promptForNewLocation = false);
     void openProjectDialog();
+    void openProjectFile(const std::filesystem::path& chosen);
     void showExportDialog();
     void showSettingsDialog();
     void showMidiSettingsDialog();
     void toggleVirtualMidiKeyboard();
+
+    ViewLayout captureCurrentLayout(const juce::String& name = {}) const;
+    void applyLayout(const ViewLayout& layout, bool applyMainWindowBounds = true);
+    void saveCurrentLayoutAsDialog();
+    void restoreLastSessionLayout();
+    void saveLastSessionLayout();
 
     void showToast(const juce::String& message, bool isError = false);
 
@@ -88,6 +96,13 @@ private:
         kMenuViewDock = 3001,
         kMenuViewFollow,
         kMenuViewVirtualKeyboard,
+        kMenuViewPanelBase = 3100,
+        kMenuViewDockAllPanels = 3150,
+        kMenuViewLayoutPresetBase = 3200,
+        kMenuViewLayoutUserBase = 3300,
+        kMenuViewLayoutSaveAs = 3400,
+        kMenuViewLayoutUpdate = 3401,
+        kMenuViewLayoutDeleteBase = 3500,
         kMenuSettingsAudio = 4001,
         kMenuSettingsMidi
     };
@@ -96,6 +111,7 @@ private:
     std::unique_ptr<juce::MenuBarComponent> menuBar_;
 #endif
 
+    LayoutManager layoutManager_;
     std::unique_ptr<PatternView> patternView_;
     std::unique_ptr<TransportBar> transportBar_;
     std::unique_ptr<VirtualMidiKeyboardWindow> virtualKeyboardWindow_;

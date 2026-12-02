@@ -225,7 +225,7 @@ double PatternGrid::clipSpan(const Clip& clip, int trackIndex) const
 
     const Sample* sample = song_.findSample(clip.sampleId);
     if (sample == nullptr)
-        return static_cast<double>(rasterSteps_);
+        return (clip.lengthSteps > 0.0) ? clip.lengthSteps : 2.0;
 
     SampleKind kind = sample->kind;
     if (trackIndex >= 0)
@@ -269,7 +269,7 @@ double PatternGrid::clipSpan(const Clip& clip, int trackIndex) const
 
     const double stepSec = 60.0 / song_.bpm() / kStepsPerBeat;
     const double naturalSteps = sample->durationSeconds / stepSec;
-    return std::max(static_cast<double>(rasterSteps_), naturalSteps);
+    return std::max(1.0, naturalSteps);
 }
 
 int PatternGrid::stepToX(double step) const

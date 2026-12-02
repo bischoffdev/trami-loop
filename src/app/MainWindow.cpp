@@ -27,6 +27,21 @@ MainWindow::MainWindow(const juce::String& name, AudioEngine& engine, Song& song
     getContentComponent()->grabKeyboardFocus();
 }
 
+void MainWindow::openProjectFile(const std::filesystem::path& path)
+{
+    if (auto* container = dynamic_cast<MainContainer*>(getContentComponent()))
+    {
+        container->openProjectFile(path);
+        toFront(true);
+    }
+}
+
+void MainWindow::restoreLastSessionLayout()
+{
+    if (auto* container = dynamic_cast<MainContainer*>(getContentComponent()))
+        container->restoreLastSessionLayout();
+}
+
 void MainWindow::closeButtonPressed()
 {
     juce::JUCEApplication::getInstance()->systemRequestedQuit();

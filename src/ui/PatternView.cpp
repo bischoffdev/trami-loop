@@ -1481,11 +1481,20 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     });
     dockPanel_->onCollapseRequested = [this]()
     {
-        showBrowser_ = false;
-        browserToggle_.setToggleState(false, juce::dontSendNotification);
-        if (dockPanel_ != nullptr)
-            dockPanel_->setVisible(false);
-        resized();
+        setDockVisible(false);
+    };
+    dockPanel_->onRevealRequested = [this]()
+    {
+        setDockVisible(true);
+    };
+    dockPanel_->onAllTabsDetached = [this]()
+    {
+        setDockVisible(false);
+    };
+    dockPanel_->onDockStateChanged = [this]()
+    {
+        if (onDockStateChanged_)
+            onDockStateChanged_();
     };
     dockPanel_->mixer().onTrackMixChanged = [this](int track)
     {
@@ -2245,6 +2254,14 @@ void PatternView::setDockVisible(bool visible)
     browserToggle_.setToggleState(showBrowser_, juce::dontSendNotification);
     if (dockPanel_ != nullptr)
         dockPanel_->setVisible(showBrowser_);
+    resized();
+    if (onDockStateChanged_)
+        onDockStateChanged_();
+}
+
+void PatternView::setDockHeight(int h)
+{
+    browserHeight_ = std::clamp(h, 140, 900);
     resized();
 }
 

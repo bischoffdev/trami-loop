@@ -31,7 +31,15 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
         updateWindowTitle();
     });
     patternView_->setOnOpenAudioSettings([this]() { showSettingsDialog(); });
+    patternView_->setOnDockStateChanged([this]() { menuItemsChanged(); });
+    if (auto* dock = patternView_->dockPanel())
+    {
+        dock->onForwardedKeyPressed = [this](const juce::KeyPress& k) { return keyPressed(k); };
+        dock->onForwardedKeyStateChanged = [this](bool isKeyDown) { return keyStateChanged(isKeyDown); };
+    }
     addAndMakeVisible(patternView_.get());
+
+    layoutManager_.load();
 
     // Bottom Transport Bar
     transportBar_ = std::make_unique<TransportBar>(
@@ -91,6 +99,9 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
 
 MainContainer::~MainContainer()
 {
+    saveLastSessionLayout();
+    if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
+        patternView_->dockPanel()->closeAllFloatingWindowsForShutdown();
     virtualKeyboardWindow_.reset();
 #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu(nullptr);
@@ -141,6 +152,60 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addItem(kMenuViewFollow, "Follow Playhead\tF", true, followOn);
         menu.addSeparator();
         menu.addItem(kMenuViewVirtualKeyboard, "Virtual MIDI Keyboard\t" + mod + "K", true, vkbOpen);
+
+        // Detachable Panels submenu
+        juce::PopupMenu panelsMenu;
+        auto* dock = (patternView_ != nullptr) ? patternView_->dockPanel() : nullptr;
+        for (int i = 0; i < BottomDockPanel::kTabCount; ++i)
+        {
+            const auto tab = static_cast<BottomDockPanel::Tab>(i);
+            const bool detached = (dock != nullptr && dock->isTabDetached(tab));
+            const juce::String label = detached
+                ? ("Dock " + BottomDockPanel::tabTitle(tab))
+                : ("Detach " + BottomDockPanel::tabTitle(tab));
+            panelsMenu.addItem(kMenuViewPanelBase + i, label, dock != nullptr, detached);
+        }
+        panelsMenu.addSeparator();
+        panelsMenu.addItem(kMenuViewDockAllPanels, "Dock All Panels",
+                           dock != nullptr && dock->hasAnyDetachedTabs());
+        menu.addSubMenu("Panels", panelsMenu);
+
+        // Stored View Layouts submenu
+        menu.addSeparator();
+        juce::PopupMenu layoutsMenu;
+        const auto presets = LayoutManager::builtInPresets();
+        const auto activeName = layoutManager_.activeLayoutName();
+        for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+        {
+            const bool isActive = activeName.equalsIgnoreCase(presets[static_cast<std::size_t>(i)].name);
+            layoutsMenu.addItem(kMenuViewLayoutPresetBase + i, presets[static_cast<std::size_t>(i)].name, true, isActive);
+        }
+
+        const auto& userLayouts = layoutManager_.userLayouts();
+        if (!userLayouts.empty())
+        {
+            layoutsMenu.addSeparator();
+            for (int i = 0; i < static_cast<int>(userLayouts.size()) && i < 90; ++i)
+            {
+                const bool isActive = activeName.equalsIgnoreCase(userLayouts[static_cast<std::size_t>(i)].name);
+                layoutsMenu.addItem(kMenuViewLayoutUserBase + i, userLayouts[static_cast<std::size_t>(i)].name, true, isActive);
+            }
+        }
+
+        layoutsMenu.addSeparator();
+        layoutsMenu.addItem(kMenuViewLayoutSaveAs, "Save Current Layout As...");
+        if (layoutManager_.isUserLayout(activeName))
+            layoutsMenu.addItem(kMenuViewLayoutUpdate, "Update \"" + activeName + "\"");
+
+        if (!userLayouts.empty())
+        {
+            juce::PopupMenu deleteMenu;
+            for (int i = 0; i < static_cast<int>(userLayouts.size()) && i < 90; ++i)
+                deleteMenu.addItem(kMenuViewLayoutDeleteBase + i, userLayouts[static_cast<std::size_t>(i)].name);
+            layoutsMenu.addSubMenu("Delete Layout", deleteMenu);
+        }
+
+        menu.addSubMenu("Layouts", layoutsMenu);
     }
     else if (topLevelMenuIndex == 3) // Settings
     {
@@ -183,10 +248,234 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuViewVirtualKeyboard:
             toggleVirtualMidiKeyboard();
             break;
+        case kMenuViewDockAllPanels:
+            if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
+                patternView_->dockPanel()->reattachAllTabs();
+            menuItemsChanged();
+            break;
+        case kMenuViewLayoutSaveAs:
+            saveCurrentLayoutAsDialog();
+            break;
+        case kMenuViewLayoutUpdate:
+        {
+            const auto activeName = layoutManager_.activeLayoutName();
+            if (layoutManager_.isUserLayout(activeName))
+            {
+                layoutManager_.saveUserLayout(captureCurrentLayout(activeName));
+                showToast("Updated layout: " + activeName);
+                menuItemsChanged();
+            }
+            break;
+        }
         case kMenuSettingsAudio: showSettingsDialog(); break;
         case kMenuSettingsMidi:  showMidiSettingsDialog(); break;
-        default: break;
+        default:
+        {
+            if (menuItemID >= kMenuViewPanelBase && menuItemID < kMenuViewPanelBase + BottomDockPanel::kTabCount)
+            {
+                const auto tab = static_cast<BottomDockPanel::Tab>(menuItemID - kMenuViewPanelBase);
+                if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
+                {
+                    auto* dock = patternView_->dockPanel();
+                    if (dock->isTabDetached(tab))
+                        dock->reattachTab(tab, true);
+                    else
+                        dock->detachTab(tab);
+                    menuItemsChanged();
+                }
+            }
+            else if (menuItemID >= kMenuViewLayoutPresetBase && menuItemID < kMenuViewLayoutPresetBase + 50)
+            {
+                const auto presets = LayoutManager::builtInPresets();
+                const int idx = menuItemID - kMenuViewLayoutPresetBase;
+                if (idx >= 0 && idx < static_cast<int>(presets.size()))
+                {
+                    const auto& preset = presets[static_cast<std::size_t>(idx)];
+                    applyLayout(preset, false);
+                    layoutManager_.setActiveLayoutName(preset.name);
+                    layoutManager_.save();
+                    showToast("Layout: " + preset.name);
+                    menuItemsChanged();
+                }
+            }
+            else if (menuItemID >= kMenuViewLayoutUserBase && menuItemID < kMenuViewLayoutUserBase + 90)
+            {
+                const auto& userLayouts = layoutManager_.userLayouts();
+                const int idx = menuItemID - kMenuViewLayoutUserBase;
+                if (idx >= 0 && idx < static_cast<int>(userLayouts.size()))
+                {
+                    const auto layout = userLayouts[static_cast<std::size_t>(idx)];
+                    applyLayout(layout, true);
+                    layoutManager_.setActiveLayoutName(layout.name);
+                    layoutManager_.save();
+                    showToast("Layout: " + layout.name);
+                    menuItemsChanged();
+                }
+            }
+            else if (menuItemID >= kMenuViewLayoutDeleteBase && menuItemID < kMenuViewLayoutDeleteBase + 90)
+            {
+                const auto& userLayouts = layoutManager_.userLayouts();
+                const int idx = menuItemID - kMenuViewLayoutDeleteBase;
+                if (idx >= 0 && idx < static_cast<int>(userLayouts.size()))
+                {
+                    const auto name = userLayouts[static_cast<std::size_t>(idx)].name;
+                    if (layoutManager_.deleteUserLayout(name))
+                    {
+                        showToast("Deleted layout: " + name);
+                        menuItemsChanged();
+                    }
+                }
+            }
+            break;
+        }
     }
+}
+
+ViewLayout MainContainer::captureCurrentLayout(const juce::String& name) const
+{
+    ViewLayout layout;
+    layout.name = name;
+
+    if (auto* topWin = findParentComponentOfClass<juce::DocumentWindow>())
+        layout.mainWindowBounds = topWin->getBounds();
+
+    if (patternView_ != nullptr)
+    {
+        layout.dockVisible = patternView_->isDockVisible();
+        layout.dockHeight = patternView_->dockHeight();
+        if (const auto* dock = patternView_->dockPanel())
+        {
+            layout.activeDockTab = BottomDockPanel::tabKey(dock->activeTab());
+            for (int i = 0; i < BottomDockPanel::kTabCount; ++i)
+            {
+                const auto tab = static_cast<BottomDockPanel::Tab>(i);
+                PanelLayoutState st;
+                st.detached = dock->isTabDetached(tab);
+                st.floatingBounds = dock->floatingBoundsForTab(tab);
+                layout.panels[BottomDockPanel::tabKey(tab)] = st;
+            }
+        }
+    }
+
+    if (virtualKeyboardWindow_ != nullptr)
+    {
+        layout.virtualKeyboardVisible = virtualKeyboardWindow_->isVisible();
+        layout.virtualKeyboardBounds = virtualKeyboardWindow_->getBounds();
+    }
+
+    return layout;
+}
+
+void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBounds)
+{
+    if (applyMainWindowBounds && !layout.mainWindowBounds.isEmpty())
+    {
+        if (auto* topWin = findParentComponentOfClass<juce::DocumentWindow>())
+        {
+            const auto clamped = BottomDockPanel::clampBoundsToDisplays(layout.mainWindowBounds, {1200, 720});
+            topWin->setBounds(clamped);
+        }
+    }
+
+    if (patternView_ != nullptr)
+    {
+        patternView_->setDockHeight(layout.dockHeight);
+
+        if (auto* dock = patternView_->dockPanel())
+        {
+            // First apply docked/floating state for every panel
+            for (int i = 0; i < BottomDockPanel::kTabCount; ++i)
+            {
+                const auto tab = static_cast<BottomDockPanel::Tab>(i);
+                const auto key = BottomDockPanel::tabKey(tab);
+                const auto it = layout.panels.find(key);
+                const bool wantDetached = (it != layout.panels.end() && it->second.detached);
+                const juce::Rectangle<int> savedBounds =
+                    (it != layout.panels.end()) ? it->second.floatingBounds : juce::Rectangle<int>{};
+
+                if (!savedBounds.isEmpty())
+                    dock->setLastFloatingBoundsForTab(tab, savedBounds);
+
+                if (wantDetached)
+                {
+                    std::optional<juce::Rectangle<int>> optBounds;
+                    if (!savedBounds.isEmpty())
+                        optBounds = savedBounds;
+                    dock->detachTab(tab, optBounds);
+                }
+                else
+                {
+                    dock->reattachTab(tab, false);
+                }
+            }
+
+            if (auto tab = BottomDockPanel::tabFromKey(layout.activeDockTab))
+            {
+                if (!dock->isTabDetached(*tab))
+                    dock->setActiveTab(*tab);
+            }
+        }
+
+        const bool allDetached = (patternView_->dockPanel() != nullptr &&
+                                  patternView_->dockPanel()->areAllTabsDetached());
+        patternView_->setDockVisible(layout.dockVisible && !allDetached);
+    }
+
+    if (layout.virtualKeyboardVisible)
+    {
+        if (virtualKeyboardWindow_ == nullptr || !virtualKeyboardWindow_->isVisible())
+            toggleVirtualMidiKeyboard();
+        if (virtualKeyboardWindow_ != nullptr && !layout.virtualKeyboardBounds.isEmpty())
+        {
+            const auto clamped = BottomDockPanel::clampBoundsToDisplays(layout.virtualKeyboardBounds, {640, 150});
+            virtualKeyboardWindow_->setBounds(clamped);
+        }
+    }
+    else if (virtualKeyboardWindow_ != nullptr && virtualKeyboardWindow_->isVisible())
+    {
+        virtualKeyboardWindow_->setVisible(false);
+    }
+
+    menuItemsChanged();
+}
+
+void MainContainer::saveCurrentLayoutAsDialog()
+{
+    auto* alert = new juce::AlertWindow("Save View Layout",
+                                        "Enter a name for this window and panel layout:",
+                                        juce::MessageBoxIconType::NoIcon, this);
+    const auto defaultName = layoutManager_.isUserLayout(layoutManager_.activeLayoutName())
+                                 ? layoutManager_.activeLayoutName()
+                                 : juce::String("My Layout");
+    alert->addTextEditor("layoutName", defaultName, "Layout Name:");
+    alert->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<MainContainer> safeThis(this);
+    alert->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, alert](int result)
+    {
+        if (result == 1 && safeThis != nullptr)
+        {
+            const auto name = alert->getTextEditorContents("layoutName").trim();
+            if (name.isNotEmpty())
+            {
+                safeThis->layoutManager_.saveUserLayout(safeThis->captureCurrentLayout(name));
+                safeThis->showToast("Saved layout: " + name);
+                safeThis->menuItemsChanged();
+            }
+        }
+    }), true);
+}
+
+void MainContainer::restoreLastSessionLayout()
+{
+    if (const auto& last = layoutManager_.lastSession(); last.has_value())
+        applyLayout(*last, true);
+}
+
+void MainContainer::saveLastSessionLayout()
+{
+    layoutManager_.saveLastSession(captureCurrentLayout("lastSession"));
 }
 
 void MainContainer::parentHierarchyChanged()
@@ -463,112 +752,116 @@ void MainContainer::openProjectDialog()
         [this](const juce::FileChooser& fc) {
             const auto result = fc.getResult();
             if (result != juce::File{})
+                openProjectFile(std::filesystem::path(result.getFullPathName().toStdString()));
+        });
+}
+
+void MainContainer::openProjectFile(const std::filesystem::path& chosen)
+{
+    if (chosen.empty())
+        return;
+
+    // Check if chosen file is an ACID project (.acd or .acd-zip)
+    if (AcidProjectReader::isAcidProject(chosen))
+    {
+        if (engine_.recorder().state() != RecordState::Idle)
+            engine_.recorder().stop();
+        engine_.sequencer().requestPlaying(false);
+        engine_.sequencer().requestRewind();
+        engine_.sequencer().stopPreview();
+
+        std::filesystem::path extractedDir;
+        if (auto loaded = AcidProjectReader::loadProject(chosen, stretchCache_, importer_, engine_.sampleRate(), &extractedDir))
+        {
+            song_ = std::move(*loaded);
+            currentProjectDir_ = chosen.parent_path();
+            currentProjectName_ = juce::String::fromUTF8(chosen.stem().string().c_str());
+            currentProjectIsAcidImport_ = true;
+            history_.clear();
+            undoAudioStack_.clear();
+            redoAudioStack_.clear();
+            engine_.pluginHost().clearAllChains();
+            engine_.sequencer().resetTrackMix();
+            engine_.sequencer().setMasterVolume(song_.masterVolume());
+            if (patternView_ != nullptr && !song_.patterns().empty())
+                patternView_->setPattern(song_.patterns().front().id, true);
+            updateAllViews();
+            updateWindowTitle();
+            if (patternView_ != nullptr)
+                patternView_->fitZoomToProject(8, 32);
+            int missingAudio = 0;
+            if (!song_.patterns().empty())
             {
-                const std::filesystem::path chosen(result.getFullPathName().toStdString());
-
-                // Check if chosen file is an ACID project (.acd or .acd-zip)
-                if (AcidProjectReader::isAcidProject(chosen))
+                const auto& pat = song_.patterns().front();
+                for (const auto& trk : pat.tracks)
                 {
-                    if (engine_.recorder().state() != RecordState::Idle)
-                        engine_.recorder().stop();
-                    engine_.sequencer().requestPlaying(false);
-                    engine_.sequencer().requestRewind();
-                    engine_.sequencer().stopPreview();
-
-                    std::filesystem::path extractedDir;
-                    if (auto loaded = AcidProjectReader::loadProject(chosen, stretchCache_, importer_, engine_.sampleRate(), &extractedDir))
+                    if (const auto* s = song_.findSample(trk.sampleId))
                     {
-                        song_ = std::move(*loaded);
-                        currentProjectDir_ = chosen.parent_path();
-                        currentProjectName_ = juce::String::fromUTF8(chosen.stem().string().c_str());
-                        currentProjectIsAcidImport_ = true;
-                        history_.clear();
-    undoAudioStack_.clear();
-    redoAudioStack_.clear();
-                        engine_.pluginHost().clearAllChains();
-                        engine_.sequencer().resetTrackMix();
-                        engine_.sequencer().setMasterVolume(song_.masterVolume());
-                        if (patternView_ != nullptr && !song_.patterns().empty())
-                            patternView_->setPattern(song_.patterns().front().id, true);
-                        updateAllViews();
-                        updateWindowTitle();
-                        if (patternView_ != nullptr)
-                            patternView_->fitZoomToProject(8, 32);
-                        int missingAudio = 0;
-                        if (!song_.patterns().empty())
-                        {
-                            const auto& pat = song_.patterns().front();
-                            for (const auto& trk : pat.tracks)
-                            {
-                                if (const auto* s = song_.findSample(trk.sampleId))
-                                {
-                                    if (s->missing || s->durationSeconds <= 0.0)
-                                        missingAudio++;
-                                }
-                            }
-                        }
-                        if (missingAudio > 0)
-                            showToast("Opened project: " + juce::String(chosen.stem().string()) + " (" + juce::String(missingAudio) + " missing samples)");
-                        else
-                            showToast("Opened project: " + juce::String(chosen.stem().string()));
-                        return;
+                        if (s->missing || s->durationSeconds <= 0.0)
+                            missingAudio++;
                     }
-                    else
-                    {
-                        showToast("Failed to open project", true);
-                        return;
-                    }
-                }
-
-                std::filesystem::path projectPath;
-                if (std::filesystem::is_directory(chosen))
-                {
-                    projectPath = chosen;
-                }
-                else if (chosen.filename() == "project.trami")
-                {
-                    projectPath = chosen.parent_path();
-                }
-                else
-                {
-                    projectPath = chosen;
-                }
-
-                if (engine_.recorder().state() != RecordState::Idle)
-                    engine_.recorder().stop();
-                engine_.sequencer().requestPlaying(false);
-                engine_.sequencer().requestRewind();
-                engine_.sequencer().stopPreview();
-
-                if (auto loaded = ProjectSerializer::loadProject(projectPath, stretchCache_, importer_, engine_.sampleRate()))
-                {
-                    song_ = std::move(*loaded);
-                    currentProjectDir_ = std::filesystem::is_directory(projectPath) ? projectPath : projectPath.parent_path();
-                    const auto projStem = (chosen.filename() == "project.trami")
-                                              ? chosen.parent_path().filename().string()
-                                              : chosen.stem().string();
-                    currentProjectName_ = juce::String::fromUTF8(projStem.c_str());
-                    currentProjectIsAcidImport_ = false;
-                    history_.clear();
-    undoAudioStack_.clear();
-    redoAudioStack_.clear();
-                    engine_.pluginHost().clearAllChains();
-                    engine_.sequencer().resetTrackMix();
-                    engine_.sequencer().setMasterVolume(song_.masterVolume());
-                    if (patternView_ != nullptr && !song_.patterns().empty())
-                        patternView_->setPattern(song_.patterns().front().id, true);
-                    updateAllViews();
-                    updateWindowTitle();
-                    if (patternView_ != nullptr)
-                        patternView_->fitZoomToProject(8, 32);
-                    showToast("Project loaded: " + juce::String(chosen.stem().string()));
-                }
-                else
-                {
-                    showToast("Failed to open project", true);
                 }
             }
-        });
+            if (missingAudio > 0)
+                showToast("Opened project: " + juce::String(chosen.stem().string()) + " (" + juce::String(missingAudio) + " missing samples)");
+            else
+                showToast("Opened project: " + juce::String(chosen.stem().string()));
+            return;
+        }
+        else
+        {
+            showToast("Failed to open project", true);
+            return;
+        }
+    }
+
+    std::filesystem::path projectPath;
+    if (std::filesystem::is_directory(chosen))
+    {
+        projectPath = chosen;
+    }
+    else if (chosen.filename() == "project.trami")
+    {
+        projectPath = chosen.parent_path();
+    }
+    else
+    {
+        projectPath = chosen;
+    }
+
+    if (engine_.recorder().state() != RecordState::Idle)
+        engine_.recorder().stop();
+    engine_.sequencer().requestPlaying(false);
+    engine_.sequencer().requestRewind();
+    engine_.sequencer().stopPreview();
+
+    if (auto loaded = ProjectSerializer::loadProject(projectPath, stretchCache_, importer_, engine_.sampleRate()))
+    {
+        song_ = std::move(*loaded);
+        currentProjectDir_ = std::filesystem::is_directory(projectPath) ? projectPath : projectPath.parent_path();
+        const auto projStem = (chosen.filename() == "project.trami")
+                                  ? chosen.parent_path().filename().string()
+                                  : chosen.stem().string();
+        currentProjectName_ = juce::String::fromUTF8(projStem.c_str());
+        currentProjectIsAcidImport_ = false;
+        history_.clear();
+        undoAudioStack_.clear();
+        redoAudioStack_.clear();
+        engine_.pluginHost().clearAllChains();
+        engine_.sequencer().resetTrackMix();
+        engine_.sequencer().setMasterVolume(song_.masterVolume());
+        if (patternView_ != nullptr && !song_.patterns().empty())
+            patternView_->setPattern(song_.patterns().front().id, true);
+        updateAllViews();
+        updateWindowTitle();
+        if (patternView_ != nullptr)
+            patternView_->fitZoomToProject(8, 32);
+        showToast("Project loaded: " + juce::String::fromUTF8(projStem.c_str()));
+    }
+    else
+    {
+        showToast("Failed to open project", true);
+    }
 }
 
 void MainContainer::showSettingsDialog()

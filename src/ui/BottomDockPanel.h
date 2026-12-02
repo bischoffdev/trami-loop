@@ -13,8 +13,10 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace trami
 {
@@ -33,6 +35,13 @@ public:
         Mixer = 4,
         Fx = 5
     };
+    static constexpr int kTabCount = 6;
+
+    static juce::String tabKey(Tab tab);
+    static juce::String tabTitle(Tab tab);
+    static std::optional<Tab> tabFromKey(const juce::String& key);
+    static juce::Rectangle<int> clampBoundsToDisplays(const juce::Rectangle<int>& bounds,
+                                                      juce::Point<int> fallbackSize);
 
     BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& stretchCache, PatternId patternId,
                     SampleBrowserPanel::SampleImportedCallback onSampleImported,
@@ -41,6 +50,16 @@ public:
 
     void setActiveTab(Tab tab);
     Tab activeTab() const noexcept { return activeTab_; }
+
+    bool isTabDetached(Tab tab) const noexcept;
+    bool hasAnyDetachedTabs() const noexcept;
+    bool areAllTabsDetached() const noexcept;
+    void detachTab(Tab tab, std::optional<juce::Rectangle<int>> customBounds = std::nullopt);
+    void reattachTab(Tab tab, bool makeActive = true);
+    void reattachAllTabs();
+    juce::Rectangle<int> floatingBoundsForTab(Tab tab) const;
+    void setLastFloatingBoundsForTab(Tab tab, const juce::Rectangle<int>& bounds);
+    void closeAllFloatingWindowsForShutdown();
 
     void setPattern(PatternId patternId);
     void refreshFromModel();
@@ -66,13 +85,23 @@ public:
     FxRackPanel& fxRack() noexcept { return *fxRack_; }
 
     std::function<void()> onCollapseRequested;
+    std::function<void()> onRevealRequested;
+    std::function<void()> onAllTabsDetached;
+    std::function<void()> onDockStateChanged;
+    std::function<bool(const juce::KeyPress&)> onForwardedKeyPressed;
+    std::function<bool(bool)> onForwardedKeyStateChanged;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
 
 private:
     class DockTabButton;
+    class FloatingPanelWindow;
 
+    juce::Component* panelForTab(Tab tab) const noexcept;
+    DockTabButton* tabButtonForTab(Tab tab) const noexcept;
+    juce::Point<int> defaultFloatingSizeForTab(Tab tab) const noexcept;
+    void showTabContextMenu(Tab tab, juce::Point<int> screenPos);
     void updateTabStyles();
     void updateContextLabel();
 
@@ -90,6 +119,7 @@ private:
     std::unique_ptr<DockTabButton> mixerTab_;
     std::unique_ptr<DockTabButton> fxTab_;
     juce::Label contextLabel_;
+    juce::TextButton detachButton_{};
     juce::TextButton collapseButton_{"v"};
 
     std::unique_ptr<SampleBrowserPanel> explorer_;
@@ -98,6 +128,9 @@ private:
     std::unique_ptr<PianoRollPanel> pianoRoll_;
     std::unique_ptr<MixerPanel> mixer_;
     std::unique_ptr<FxRackPanel> fxRack_;
+
+    std::array<std::unique_ptr<FloatingPanelWindow>, kTabCount> floatingWindows_{};
+    std::array<juce::Rectangle<int>, kTabCount> lastFloatingBounds_{};
 };
 
 } // namespace trami

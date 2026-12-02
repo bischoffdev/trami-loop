@@ -730,12 +730,12 @@ void TrackHeaderList::updateFromModel()
             };
             addAndMakeVisible(c.panLabel.get());
 
-            c.panSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
+            c.panSlider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox);
             c.panSlider->setScrollWheelEnabled(false);
             c.panSlider->setRange(-1.0, 1.0, 0.01);
             c.panSlider->setDoubleClickReturnValue(true, 0.0);
             c.panSlider->setValue(0.0, juce::dontSendNotification);
-            c.panSlider->setTooltip("Track " + juce::String(t + 1) + " Pan (Double-click to center; adjusts selected tracks relatively)");
+            c.panSlider->setTooltip("Track " + juce::String(t + 1) + " Pan (Drag up/down or left/right; double-click to center)");
             c.panSlider->onDragStart = [this, t]() {
                 dragStartPans_.clear();
                 if (const auto* p = song_.findPattern(patternId_))
@@ -1216,14 +1216,13 @@ void TrackHeaderList::resized()
         c.volLabel->setVisible(true);
 
         constexpr int volReadoutW = 42;
+        constexpr int panKnobSize = 24;
         constexpr int panReadoutW = 30;
-        constexpr int gap = 3;
+        constexpr int gap = 4;
 
-        if (availW >= 160)
+        if (availW >= 145)
         {
-            const int totalSlidersW = availW - volReadoutW - panReadoutW - gap * 3;
-            const int panW = std::clamp(totalSlidersW * 40 / 100, 42, 120);
-            const int volW = std::max(44, totalSlidersW - panW);
+            const int volW = std::max(44, availW - volReadoutW - panKnobSize - panReadoutW - gap * 3);
 
             int curX = slidersX;
             c.volumeSlider->setBounds(curX, btnY, volW, btnH);
@@ -1233,8 +1232,8 @@ void TrackHeaderList::resized()
 
             c.panSlider->setVisible(true);
             c.panLabel->setVisible(true);
-            c.panSlider->setBounds(curX, btnY, panW, btnH);
-            curX += panW + gap;
+            c.panSlider->setBounds(curX, btnY + (btnH - panKnobSize) / 2, panKnobSize, panKnobSize);
+            curX += panKnobSize + 3;
             c.panLabel->setBounds(curX, btnY + 1, panReadoutW, btnH - 2);
         }
         else
