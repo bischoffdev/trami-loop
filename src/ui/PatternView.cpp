@@ -4977,11 +4977,46 @@ void PatternView::timerCallback()
                         midiRecHasPlayed_ = true;
                         midiRecLastStep_ = std::max(midiRecLastStep_, currentStep);
                     }
+                    const double liveSpan = std::max(0.25, midiRecLastStep_ - recordStartStep_);
                     PatternGrid::LiveRecordingPreview preview;
                     preview.active = true;
                     preview.trackIndex = recordTargetTrack_;
                     preview.startStep = recordStartStep_;
-                    preview.lengthSteps = std::max(0.25, midiRecLastStep_ - recordStartStep_);
+                    preview.lengthSteps = liveSpan;
+
+                    // Convert currently captured MIDI events into live notes (including still-held notes stretched to playhead)
+                    const auto liveEvents = engine_.sequencer().peekRecordedMidiEvents();
+                    struct PendingLiveNote { std::uint8_t note; std::uint8_t vel; std::uint8_t ch; double startStep; };
+                    std::vector<PendingLiveNote> held;
+                    for (const auto& ev : liveEvents)
+                    {
+                        const double relStep = std::max(0.0, static_cast<double>(ev.samplePosition) / samplesPerStep - recordStartStep_);
+                        const std::uint8_t type = ev.status & 0xF0;
+                        const std::uint8_t ch = static_cast<std::uint8_t>((ev.status & 0x0F) + 1);
+                        if (type == 0x90 && ev.data2 > 0)
+                        {
+                            held.push_back({ev.data1, ev.data2, ch, relStep});
+                        }
+                        else if (type == 0x80 || (type == 0x90 && ev.data2 == 0))
+                        {
+                            for (auto it = held.begin(); it != held.end(); ++it)
+                            {
+                                if (it->note == ev.data1 && it->ch == ch)
+                                {
+                                    preview.midiNotes.push_back({it->note, it->vel, it->ch, it->startStep,
+                                                                 std::max(0.25, relStep - it->startStep)});
+                                    held.erase(it);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    for (const auto& h : held)
+                    {
+                        preview.midiNotes.push_back({h.note, h.vel, h.ch, h.startStep,
+                                                     std::max(0.25, liveSpan - h.startStep)});
+                    }
+
                     grid_->setLiveRecordingPreview(std::move(preview));
                 }
                 else

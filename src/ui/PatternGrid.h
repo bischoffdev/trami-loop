@@ -140,6 +140,7 @@ class PatternGrid : public juce::Component,
         double startStep = 0.0;
         double lengthSteps = 0.0;
         std::vector<float> peaks;
+        std::vector<MidiNote> midiNotes;
     };
     void setLiveRecordingPreview(LiveRecordingPreview preview);
     void clearLiveRecordingPreview();

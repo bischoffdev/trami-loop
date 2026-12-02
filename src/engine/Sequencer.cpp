@@ -1360,6 +1360,19 @@ void Sequencer::startMidiRecording(int targetTrack) noexcept
     midiRecordingActive_.store(true, std::memory_order_release);
 }
 
+std::vector<RecordedMidiEvent> Sequencer::peekRecordedMidiEvents() const
+{
+    std::vector<RecordedMidiEvent> out;
+    std::size_t r = recordedMidiRead_.load(std::memory_order_acquire);
+    const std::size_t w = recordedMidiWrite_.load(std::memory_order_acquire);
+    while (r != w)
+    {
+        out.push_back(recordedMidiRing_[r]);
+        r = (r + 1) & kRecordedMidiMask;
+    }
+    return out;
+}
+
 std::vector<RecordedMidiEvent> Sequencer::stopMidiRecording()
 {
     midiRecordingActive_.store(false, std::memory_order_release);

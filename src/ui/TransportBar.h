@@ -144,6 +144,10 @@ private:
     // Real-time System / Audio Performance indicator (CPU & Voice/Disk load bars)
     class PerformanceIndicator;
     std::unique_ptr<PerformanceIndicator> performanceIndicator_;
+
+    // Real-time MIDI Input activity indicator (next to Performance)
+    class MidiIndicator;
+    std::unique_ptr<MidiIndicator> midiIndicator_;
 };
 
 } // namespace trami

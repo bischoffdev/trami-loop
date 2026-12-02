@@ -93,6 +93,25 @@ void PianoRollPanel::setClip(ClipId clipId, int trackIndex)
     trackIndex_ = trackIndex;
     selectedIndices_.clear();
     scrollXSteps_ = 0.0;
+
+    if (const Clip* c = activeClip(); c != nullptr && !c->midiNotes.empty())
+    {
+        int minN = 127;
+        int maxN = 0;
+        for (const auto& n : c->midiNotes)
+        {
+            minN = std::min(minN, static_cast<int>(n.note));
+            maxN = std::max(maxN, static_cast<int>(n.note));
+        }
+        const float visibleRows = std::max(10.0f, static_cast<float>(gridArea().getHeight()) / rowHeight_);
+        const float midNote = 0.5f * static_cast<float>(minN + maxN);
+        scrollTopNote_ = std::clamp(midNote + visibleRows * 0.5f, 12.0f, 127.0f);
+    }
+    else
+    {
+        scrollTopNote_ = 72.0f; // Center around C4 when empty
+    }
+
     refreshFromModel();
 }
 
@@ -628,7 +647,7 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
                 selectedIndices_.insert(hit);
                 repaint();
             }
-            showContextMenu(pt);
+            showContextMenu(pt, hit);
             return;
         }
 
@@ -1044,12 +1063,32 @@ void PianoRollPanel::applyCurrentQuantize()
         quantizeNotes(gridDivisionSteps_, false, 1.0);
 }
 
-void PianoRollPanel::showContextMenu(juce::Point<int> pt)
+void PianoRollPanel::selectAllWithPitch(std::uint8_t midiNote)
 {
+    const Clip* c = activeClip();
+    if (c == nullptr)
+        return;
+
+    selectedIndices_.clear();
+    for (int i = 0; i < static_cast<int>(c->midiNotes.size()); ++i)
+    {
+        if (c->midiNotes[static_cast<std::size_t>(i)].note == midiNote)
+            selectedIndices_.insert(i);
+    }
+    repaint();
+}
+
+void PianoRollPanel::showContextMenu(juce::Point<int> pt, int hitNoteIdx)
+{
+    const Clip* c = activeClip();
     const bool hasSelection = !selectedIndices_.empty();
     const bool hasClipboard = !noteClipboard_.empty();
-    const bool hasNotes = activeClip() != nullptr && !activeClip()->midiNotes.empty();
+    const bool hasNotes = c != nullptr && !c->midiNotes.empty();
     const double pasteStep = snapStep(xToStep(static_cast<float>(pt.x)));
+
+    int samePitch = -1;
+    if (c != nullptr && hitNoteIdx >= 0 && hitNoteIdx < static_cast<int>(c->midiNotes.size()))
+        samePitch = c->midiNotes[static_cast<std::size_t>(hitNoteIdx)].note;
 
 #if JUCE_MAC
     const juce::String mod = "Cmd+";
@@ -1066,22 +1105,27 @@ void PianoRollPanel::showContextMenu(juce::Point<int> pt)
     m.addItem(7, "Quantize Starts (" + gridCombo_.getText() + ")\tQ", hasNotes);
     m.addItem(8, "Quantize Starts + Lengths (" + gridCombo_.getText() + ")", hasNotes);
     m.addSeparator();
+    if (samePitch >= 0)
+        m.addItem(9, "Select all on note " + noteName(samePitch), hasNotes);
     m.addItem(5, "Select All\t" + mod + "A", hasNotes);
     m.addItem(6, "Delete", hasSelection);
 
-    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [this, pasteStep](int res) {
+    const auto screenPt = localPointToGlobal(pt);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(juce::Rectangle<int>(screenPt.x, screenPt.y, 1, 1)),
+                    [this, pasteStep, samePitch](int res) {
         if (res == 1) copySelectedNotes();
         else if (res == 2) cutSelectedNotes();
         else if (res == 3) pasteNotesAt(pasteStep);
         else if (res == 4) duplicateSelectedNotes();
         else if (res == 7) quantizeNotes(gridDivisionSteps_, false, 1.0);
         else if (res == 8) quantizeNotes(gridDivisionSteps_, true, 1.0);
+        else if (res == 9 && samePitch >= 0) selectAllWithPitch(static_cast<std::uint8_t>(samePitch));
         else if (res == 5)
         {
-            if (const Clip* c = activeClip())
+            if (const Clip* clip = activeClip())
             {
                 selectedIndices_.clear();
-                for (int i = 0; i < static_cast<int>(c->midiNotes.size()); ++i)
+                for (int i = 0; i < static_cast<int>(clip->midiNotes.size()); ++i)
                     selectedIndices_.insert(i);
                 repaint();
             }

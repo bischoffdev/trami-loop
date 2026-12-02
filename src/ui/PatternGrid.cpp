@@ -1854,6 +1854,48 @@ void PatternGrid::paint(juce::Graphics& g)
             g.setColour(juce::Colour(0xff7f1d1d).withAlpha(0.78f));
             g.fillRoundedRectangle(rf, 6.0f);
 
+            // Live MIDI notes drawn in real time while recording a MIDI track
+            if (!liveRecording_.midiNotes.empty() && liveRecording_.lengthSteps > 1e-6)
+            {
+                const auto noteBounds = rBounds.reduced(3, 5);
+                int minN = 127;
+                int maxN = 0;
+                for (const auto& mn : liveRecording_.midiNotes)
+                {
+                    minN = std::min(minN, static_cast<int>(mn.note));
+                    maxN = std::max(maxN, static_cast<int>(mn.note));
+                }
+                if (maxN - minN < 12)
+                {
+                    const int mid = (minN + maxN) / 2;
+                    minN = std::max(0, mid - 6);
+                    maxN = std::min(127, mid + 6);
+                }
+                const float pitchSpan = static_cast<float>(std::max(1, maxN - minN + 1));
+                const float noteH = std::clamp(static_cast<float>(noteBounds.getHeight()) / pitchSpan, 2.5f, 6.0f);
+                const float innerW = static_cast<float>(std::max(1, noteBounds.getWidth()));
+                const float innerX = static_cast<float>(noteBounds.getX());
+                const float botY = static_cast<float>(noteBounds.getBottom());
+                const float availH = std::max(1.0f, static_cast<float>(noteBounds.getHeight()) - noteH);
+
+                g.saveState();
+                g.reduceClipRegion(noteBounds);
+                g.setColour(juce::Colours::white.withAlpha(0.92f));
+                for (const auto& mn : liveRecording_.midiNotes)
+                {
+                    const double rel0 = mn.startStep;
+                    const double rel1 = rel0 + std::max(0.125, mn.lengthSteps);
+                    if (rel1 <= 0.0 || rel0 >= liveRecording_.lengthSteps)
+                        continue;
+                    const float x0 = innerX + static_cast<float>(std::clamp(rel0 / liveRecording_.lengthSteps, 0.0, 1.0)) * innerW;
+                    const float x1 = innerX + static_cast<float>(std::clamp(rel1 / liveRecording_.lengthSteps, 0.0, 1.0)) * innerW;
+                    const float normPitch = static_cast<float>(mn.note - minN) / pitchSpan;
+                    const float ny = botY - normPitch * availH - noteH;
+                    g.fillRoundedRectangle(x0, ny, std::max(2.5f, x1 - x0), noteH, 1.2f);
+                }
+                g.restoreState();
+            }
+
             // Live waveform drawn from captured peak buckets
             const auto& peaks = liveRecording_.peaks;
             if (!peaks.empty())

@@ -309,7 +309,7 @@ void BottomDockPanel::updateContextLabel()
     }
     else if (activeTab_ == Tab::Midi)
     {
-        contextLabel_.setText("Double-click grid to add/delete notes · Drag right edge to resize", juce::dontSendNotification);
+        contextLabel_.setText("Double-click grid to add/delete notes | Drag right edge to resize", juce::dontSendNotification);
     }
     else if (activeTab_ == Tab::Mixer)
     {

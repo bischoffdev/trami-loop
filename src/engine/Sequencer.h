@@ -165,6 +165,7 @@ public:
 
     // --- Live MIDI Recording (message thread control, wait-free audio capture) ---
     void startMidiRecording(int targetTrack) noexcept;
+    std::vector<RecordedMidiEvent> peekRecordedMidiEvents() const;
     std::vector<RecordedMidiEvent> stopMidiRecording();
     bool isMidiRecording() const noexcept { return midiRecordingActive_.load(std::memory_order_relaxed); }
 

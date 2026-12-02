@@ -78,7 +78,8 @@ private:
     void quantizeNotes(double divisionSteps, bool quantizeLengths, double strength = 1.0);
     void applyCurrentQuantize();
     void selectMatchingNotes(const std::vector<MidiNote>& targets);
-    void showContextMenu(juce::Point<int> pt);
+    void selectAllWithPitch(std::uint8_t midiNote);
+    void showContextMenu(juce::Point<int> pt, int hitNoteIdx);
     void zoomAroundX(float newPixelsPerStep, float mouseX);
 
     static bool isBlackKey(int midiNote) noexcept;
