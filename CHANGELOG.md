@@ -8,18 +8,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.6.0] - Unreleased
 
 ### Added
-- **Native Menu Bar (`File` | `Edit` | `View` | `Settings`)**:
-  - Added a cross-platform application menu bar (native macOS system menu bar via `setMacMainMenu`, in-window menu bar on Windows/Linux) with `File` (`New Project`, `Open Project`, `Save`, `Save As`, `Export`), `Edit` (`Undo`, `Redo`, `Add Track`), `View` (`Bottom Dock`, `Follow Playhead`), and `Settings` (`Audio Settings`, plus a placeholder for future `MIDI Settings`).
+- **MIDI Tracks, External VST3/AU Instruments & Piano Roll / Drum Editor**:
+  - Added pure-C++ MIDI track model (`TrackType::Midi`, `MidiNote`, `MidiCCEvent`, per-track `instrument` slot, MIDI input device/channel routing, and per-track `drumMode`), backwards-compatible `.trami` JSON serialization, and offline WAV export support.
+  - Added external VST3/AU instrument hosting (`PluginHost`), lock-free `MidiInputQueue`, hardware/virtual MIDI input configuration (`Settings → MIDI Settings...`), live real-time MIDI recording with live note preview on the timeline clip, and live instrument monitoring even when a MIDI track is unarmed.
+  - Added docked **MIDI Piano Roll & GM Drum Editor** (`MIDI` tab) featuring:
+    - Switchable **Piano** and **Drum** modes (remembered per MIDI track) with GM drum pad names (`Kick`, `Snare`, `Closed Hat`, etc.), track-colored notes and drum diamonds, single-click & paint-drag hit entry in Drum Mode, and multi-note velocity ramp drawing.
+    - **Scale Highlighting & Fold Mode**: Root + Scale selector (`Major`, `Minor`, `Dorian`, `Mixolydian`, `Harm. Minor`, `Pent. Maj`, `Pent. Min`, `Blues`) with in-scale shading, root markers, and row folding to scale or used notes.
+    - Absolute grid snap on move/resize (hold `Shift` to bypass), direct **Quantize** button (`Q`) + **Quantize Mode** dropdown (`Starts`, `Starts + Len`, `50% Human`), marquee group selection, `Cmd+C/X/V/D`, right-click **`Select all on note/drum`**, measure-ruler drag zoom + pinch-to-zoom, and vertical zoom (`Alt + Wheel` or scrolling on the key strip).
+  - Added always-on-top **Virtual MIDI Keyboard** (`View → Virtual MIDI Keyboard`, `Cmd+K`) with key forwarding from the main window and floating panels.
+  - Added recessed **MIDI** activity indicator LCD next to **Performance** in the Transport Bar.
+- **Multi-Zone Docking, Detachable Floating Panels & Stored View Layouts**:
+  - All 6 dock panels (`Explorer`, `Properties`, `Wave`, `MIDI`, `Mixer`, `FX`) can be docked in **Bottom**, **Left**, or **Right** zones (each with draggable resize splitters and independent open/close controls) or detached into native floating windows with global shortcut forwarding and a `Dock Back` header button.
+  - Added `LayoutManager` (`View → Layouts`) with built-in presets (*Default (All Docked)*, *Studio Layout (Side Docks)*, *Dual Screen - Mixer*, *Dual Screen - MIDI & Mixer*, *Focus Timeline*), custom saved layouts, multi-monitor bounds clamping, and automatic last-session restore.
+- **Project Safety, Recent Projects & Keyboard Shortcuts**:
+  - Added unsaved changes indicator (`*` in the window title) with **Save / Don't Save / Cancel** confirmation before quitting or opening another project.
+  - Added **`File → Open Recent`** (persisting the last 8 projects across sessions) and **`Help → Keyboard Shortcuts...`** (`Cmd+/`).
+- **Native Menu Bar (`File` | `Edit` | `View` | `Settings` | `Help`)**:
+  - Added a cross-platform application menu bar (native macOS system menu bar via `setMacMainMenu`, in-window menu bar on Windows/Linux) with `File`, `Edit`, `View` (`Panels`, `Layouts`, `Virtual MIDI Keyboard`, `Follow Playhead`), `Settings` (`Audio Settings`, `MIDI Settings`), and `Help` (`Keyboard Shortcuts`).
 - **Timeline Marker Selection & Delete Key**:
   - Clicking a timeline marker selects it (highlighted flag border) so pressing **Delete** / **Backspace** removes it directly with Undo/Redo support; right-clicking opens **Marker Properties...** and **Delete Marker**.
+- **Wave Editor Measure-Ruler Zoom**:
+  - Added click-and-drag vertical zoom in the Wave Editor's measure bar matching the Piano Roll.
+- **Master Meter Peak-Hold & Empty-Timeline Prompt**:
+  - Added ~0.8s peak-hold markers with smooth decay on the Master stereo peak meter alongside the clickable `CLIP` reset badge.
+  - Added a centered empty-state onboarding hint when a timeline has no clips yet.
 
 ### Changed
+- **Rotary Pan Knobs & Editable Pan Readouts**:
+  - Replaced horizontal pan sliders in Track Headers and Mixer channel strips with dark circular rotary pan knobs (270° outer arc, bipolar accent fill from 12 o'clock center) paired with editable pan text fields (`C`, `L50`, `R100`, etc.).
+- **Toolbar Save Button & Per-Dock Open/Close Controls**:
+  - Renamed the toolbar `Save As` button to **`Save`** (prompts for a location on first save; asks to confirm overwrite on subsequent saves).
+  - Removed the global toolbar `Dock` toggle in favor of per-dock close buttons and slim clickable edge reopen strips.
+- **Plain-English Low Latency Mode**:
+  - Reframed the FX Rack `PDC` button into **`Low Latency`** (lit amber when active for responsive live recording) with a plain-English tooltip explaining automatic delay compensation and total plugin latency in ms.
+- **Responsive Side-Docked Explorer**:
+  - Added a stacked vertical layout in `SampleBrowserPanel` when docked in narrow Left/Right sidebars (`< 460px`).
 - **Cleaner Segmented Workspace Toolbar**:
   - Removed the redundant top header bar and moved `New`, `Open`, `Save`, `Export`, and `Audio Settings` into the Menu Bar.
   - Replaced nested button boxes with calm, flat segmented troughs (`History`, icon-only `Edit Tools`, `Actions`, `Edit Modes`, and right-aligned `Grid`, `View`, and `Wave` scale) where accent color is reserved cleanly for active states.
-  - Moved **`+ Track`** next to the song title in the track header corner (fixing the duplicate `+ + Track` label) and removed the duplicate `+ Add Track` buttons from the toolbar and below the last track.
+  - Moved **`+ Track`** and **`+ MIDI`** next to the song title in the track header corner and removed duplicate `+ Add Track` buttons.
+- **MIDI Track Defaults & Context Menus**:
+  - Newly added MIDI tracks default to unarmed (`armed = false`) and present MIDI-tailored right-click menus and Track Properties.
 
 ### Fixed
+- **macOS "Open With" & CLI Project Loading**: Implemented `anotherInstanceStarted(...)`, CLI project path parsing in `initialise(...)`, and `CFBundleDocumentTypes` (`DOCUMENT_EXTENSIONS`) so opening `.trami` / `.acd` files from Finder loads the project instead of an empty song.
+- **Existing Clips Resizing on Grid Change**: Decoupled `PatternGrid::clipSpan()` from `rasterSteps_` so changing the timeline Grid resolution never resizes existing One-Shot or missing-sample clips.
+- **Desktop-Wide Tooltips**: Switched `TooltipWindow` to desktop-level parenting so tooltips appear reliably on detached floating panels, dialogs, and near window edges.
+- **MIDI Recording, Playback & Piano Roll Polish**: Fixed MIDI recording finalization and unwanted measure expansion on playback, prevented idle stopped audio blocks from cutting off live held MIDI notes (`All Notes Off` now only triggers on Stop/Seek/Rewind/Loop-Wrap), auto-centered Piano Roll pitch scroll on clip notes, auto-grew MIDI clip bounds when notes extend past the end, and anchored the Piano Roll context menu at the cursor.
+- **UI Encoding & Track Reorder Mix Sync**: Replaced remaining raw non-ASCII `·` literals with clean `|` separators across UI panels and synced audio engine track mixes after drag-to-reorder.
 - **Peak Meter Decay to Zero**: Fixed a floating-point decay deadzone across Track Headers, Master Bus, and Mixer channel/master peak meters that left volume indicators stuck at ~−40 dB instead of returning cleanly to `0` on silence or stop.
 
 ## [0.5.0] - 2026-11-26
