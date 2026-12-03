@@ -493,7 +493,7 @@ class PatternView::PatternRuler : public juce::Component, public juce::TooltipCl
 class PatternView::MasterBusLane : public juce::Component
 {
   public:
-    static constexpr int kHeight = 58;
+    static constexpr int kHeight = 64;
 
     class MasterFxButton : public juce::TextButton
     {
@@ -667,13 +667,40 @@ class PatternView::MasterBusLane : public juce::Component
 
     void setMeterLevels(float l, float r, bool clipped)
     {
-        const float nextL = std::max(l, peakL_ * 0.82f);
-        const float nextR = std::max(r, peakR_ * 0.82f);
-        const bool nextClip = clipped;
-        if (std::abs(nextL - peakL_) > 0.002f || std::abs(nextR - peakR_) > 0.002f || nextClip != clipped_)
+        float nextL = std::max(l, peakL_ * 0.82f);
+        float nextR = std::max(r, peakR_ * 0.82f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
+
+        // Peak-hold tracker (holds ~0.8s at 30Hz then gently decays)
+        auto updateHold = [](float level, float& hold, int& holdTicks) -> bool
         {
-            peakL_ = nextL < 0.001f ? 0.0f : nextL;
-            peakR_ = nextR < 0.001f ? 0.0f : nextR;
+            const float prev = hold;
+            if (level >= hold)
+            {
+                hold = level;
+                holdTicks = 24;
+            }
+            else if (holdTicks > 0)
+            {
+                --holdTicks;
+            }
+            else
+            {
+                hold *= 0.92f;
+                if (hold < 0.002f) hold = 0.0f;
+            }
+            return std::abs(hold - prev) > 1e-5f;
+        };
+        const bool holdChangedL = updateHold(nextL, holdL_, holdTicksL_);
+        const bool holdChangedR = updateHold(nextR, holdR_, holdTicksR_);
+
+        const bool nextClip = clipped;
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f ||
+            holdChangedL || holdChangedR || nextClip != clipped_)
+        {
+            peakL_ = nextL;
+            peakR_ = nextR;
             clipped_ = nextClip;
             repaint(0, 0, headerWidth_, getHeight());
         }
@@ -731,23 +758,25 @@ class PatternView::MasterBusLane : public juce::Component
 
     void resized() override
     {
+        constexpr int kStripWidth = 14;
         const int btnY = 4;
         envButton_.setBounds(headerWidth_ - 42, btnY, 34, 19);
         fxButton_.setBounds(headerWidth_ - 74, btnY, 28, 19);
 
-        constexpr int readoutW = 44;
-        constexpr int padLeft = 14;
+        constexpr int readoutW = 42;
+        constexpr int padLeft = kStripWidth + 8;
         constexpr int padRight = 8;
-        const int volY = 25;
+        const int volY = 26;
         const int volH = 19;
 
-        muteAllButton_.setBounds(padLeft, volY, 24, volH);
-        soloAllButton_.setBounds(padLeft + 24, volY, 24, volH);
+        muteAllButton_.setBounds(padLeft, volY, 22, volH);
+        soloAllButton_.setBounds(padLeft + 22, volY, 22, volH);
 
-        const int sliderX = padLeft + 54;
-        const int sliderW = std::max(40, headerWidth_ - sliderX - padRight - readoutW - 6);
+        // Align Master volume slider left edge with Track volume slider (kStripWidth + 165)
+        const int sliderX = kStripWidth + 165;
+        const int sliderW = std::max(40, headerWidth_ - sliderX - padRight - readoutW - 4);
         volumeSlider_.setBounds(sliderX, volY, sliderW, volH);
-        volLabel_.setBounds(sliderX + sliderW + 6, volY + 1, readoutW, volH - 2);
+        volLabel_.setBounds(sliderX + sliderW + 4, volY + 1, readoutW, volH - 2);
     }
 
     void paint(juce::Graphics& g) override
@@ -763,9 +792,10 @@ class PatternView::MasterBusLane : public juce::Component
             g.setGradientFill(hdrGrad);
             g.fillRect(0, 0, headerWidth_, h);
 
-            // Coral/red Master Bus accent bar
+            // Coral/red Master Bus accent bar (same 14px width as Track color bar)
+            constexpr int kStripWidth = 14;
             g.setColour(juce::Colour(0xffef4444));
-            g.fillRect(0, 0, 6, h);
+            g.fillRect(0, 0, kStripWidth, h);
 
             // Top & bottom borders
             g.setColour(juce::Colour(0xff52525b));
@@ -775,38 +805,48 @@ class PatternView::MasterBusLane : public juce::Component
 
             g.setColour(juce::Colour(0xfff4f4f8));
             g.setFont(Typography::bold(12.5f));
-            g.drawText("Master", 14, 4, std::max(40, headerWidth_ - 92), 20, juce::Justification::centredLeft, true);
+            g.drawText("Master", kStripWidth + 8, 4, std::max(40, headerWidth_ - kStripWidth - 92), 20, juce::Justification::centredLeft, true);
 
             // Live Stereo Peak Meter + Latched CLIP indicator along bottom of Master Header
             constexpr float clipW = 30.0f;
             constexpr float clipGap = 4.0f;
-            const float meterX = 14.0f;
-            const float meterW = std::max(24.0f, static_cast<float>(headerWidth_ - 22) - clipW - clipGap);
-            const float meterY = static_cast<float>(h - 13);
+            const float meterX = static_cast<float>(kStripWidth + 8);
+            const float meterW = std::max(24.0f, static_cast<float>(headerWidth_ - kStripWidth - 16) - clipW - clipGap);
+            const float meterY = static_cast<float>(h - 16);
             const float chanH = 3.5f;
             const float gapH = 1.5f;
             const float troughH = chanH * 2.0f + gapH + 2.0f;
             g.setColour(juce::Colour(0xff111115));
             g.fillRoundedRectangle(meterX, meterY - 1.0f, meterW, troughH, 2.0f);
 
-            auto drawChan = [&](float cy, float level)
+            auto drawChan = [&](float cy, float level, float hold)
             {
-                if (level <= 0.001f)
-                    return;
-                const float db = 20.0f * std::log10(std::max(1e-5f, level));
-                const float norm = std::clamp((db + 48.0f) / 51.0f, 0.0f, 1.0f);
-                const float fillW = meterW * norm;
-                if (fillW < 1.0f)
-                    return;
-                juce::ColourGradient grad(juce::Colour(0xff22c55e), meterX, cy, juce::Colour(0xffef4444),
-                                          meterX + meterW, cy, false);
-                grad.addColour(0.68, juce::Colour(0xff84cc16));
-                grad.addColour(0.84, juce::Colour(0xfff59e0b));
-                g.setGradientFill(grad);
-                g.fillRect(meterX + 1.0f, cy, std::max(1.0f, fillW - 2.0f), chanH);
+                if (level > 0.001f)
+                {
+                    const float db = 20.0f * std::log10(std::max(1e-5f, level));
+                    const float norm = std::clamp((db + 48.0f) / 51.0f, 0.0f, 1.0f);
+                    const float fillW = meterW * norm;
+                    if (fillW >= 1.0f)
+                    {
+                        juce::ColourGradient grad(juce::Colour(0xff22c55e), meterX, cy, juce::Colour(0xffef4444),
+                                                  meterX + meterW, cy, false);
+                        grad.addColour(0.68, juce::Colour(0xff84cc16));
+                        grad.addColour(0.84, juce::Colour(0xfff59e0b));
+                        g.setGradientFill(grad);
+                        g.fillRect(meterX + 1.0f, cy, std::max(1.0f, fillW - 2.0f), chanH);
+                    }
+                }
+                if (hold > 0.002f)
+                {
+                    const float hdb = 20.0f * std::log10(std::max(1e-5f, hold));
+                    const float hnorm = std::clamp((hdb + 48.0f) / 51.0f, 0.0f, 1.0f);
+                    const float hx = meterX + 1.0f + std::max(0.0f, (meterW - 3.0f) * hnorm);
+                    g.setColour(hold >= 0.99f ? juce::Colour(0xffef4444) : juce::Colours::white.withAlpha(0.85f));
+                    g.fillRect(hx, cy, 1.8f, chanH);
+                }
             };
-            drawChan(meterY, peakL_);
-            drawChan(meterY + chanH + gapH, peakR_);
+            drawChan(meterY, peakL_, holdL_);
+            drawChan(meterY + chanH + gapH, peakR_, holdR_);
 
             // Latched CLIP LED pill (click to reset)
             const auto clipRect = juce::Rectangle<float>(meterX + meterW + clipGap, meterY - 1.5f, clipW, troughH + 1.0f);
@@ -1146,6 +1186,10 @@ class PatternView::MasterBusLane : public juce::Component
     int scrollX_ = 0;
     float peakL_ = 0.0f;
     float peakR_ = 0.0f;
+    float holdL_ = 0.0f;
+    float holdR_ = 0.0f;
+    int holdTicksL_ = 0;
+    int holdTicksR_ = 0;
     bool clipped_ = false;
     int dragPointIndex_ = -1;
 };
@@ -1242,17 +1286,36 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         activeSample_ = song_.samples().front().id;
 
     // Toolbar setup
-    browserToggle_.setClickingTogglesState(true);
-    browserToggle_.setToggleState(showBrowser_, juce::dontSendNotification);
-    browserToggle_.setTooltip("Toggle Bottom Dock (Explorer / Properties / Mixer / FX) (B)");
-    browserToggle_.onClick = [this]()
+    openProjectButton_.setFlat(true);
+    openProjectButton_.setTooltip("Open Project (Cmd+O)");
+    openProjectButton_.onClick = [this]()
     {
-        showBrowser_ = browserToggle_.getToggleState();
-        if (dockPanel_ != nullptr)
-            dockPanel_->setVisible(showBrowser_);
-        resized();
+        if (onOpenProject_)
+            onOpenProject_();
     };
-    addAndMakeVisible(browserToggle_);
+    addAndMakeVisible(openProjectButton_);
+
+    saveAsButton_.setFlat(true);
+    saveAsButton_.setTooltip("Save Project (Cmd+S)");
+    saveAsButton_.onClick = [this]()
+    {
+        if (onSaveProjectAs_)
+            onSaveProjectAs_();
+    };
+    addAndMakeVisible(saveAsButton_);
+
+    // Per-dock reopen buttons (shown cleanly along the edge only when a dock has tabs and is collapsed)
+    leftDockOpenBtn_.setTooltip("Open Left Dock");
+    leftDockOpenBtn_.onClick = [this]() { showLeftDock_ = true; resized(); };
+    addChildComponent(leftDockOpenBtn_);
+
+    rightDockOpenBtn_.setTooltip("Open Right Dock");
+    rightDockOpenBtn_.onClick = [this]() { showRightDock_ = true; resized(); };
+    addChildComponent(rightDockOpenBtn_);
+
+    bottomDockOpenBtn_.setTooltip("Open Bottom Dock (B)");
+    bottomDockOpenBtn_.onClick = [this]() { setDockVisible(true); };
+    addChildComponent(bottomDockOpenBtn_);
 
     // Song Title (placed above Track Controls in HeaderCorner)
     patternTitle_.setFont(Typography::bold(14.0f));
@@ -1296,12 +1359,18 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterCombo_.setTooltip("Grid Snap Resolution (1 to 1/32)");
     addAndMakeVisible(rasterCombo_);
 
-    // Add Track Button
-    addTrackButton_.setTooltip("Add a new sample track to this song");
+    // Add Track / Add MIDI Track Buttons
+    addTrackButton_.setTooltip("Add a new audio track to this song");
     addTrackButton_.onClick = [this]() { addTrack(); };
     addAndMakeVisible(addTrackButton_);
 
+    addMidiTrackButton_.setTooltip("Add a new MIDI instrument track to this song");
+    addMidiTrackButton_.onClick = [this]() { addMidiTrack(); };
+    addAndMakeVisible(addMidiTrackButton_);
+
     // Follow Playhead Toggle
+    followToggle_.setFlat(true);
+    followToggle_.setActiveColour(juce::Colour(0xff60a5fa));
     followToggle_.setClickingTogglesState(true);
     followToggle_.setToggleState(followPlayhead_, juce::dontSendNotification);
     followToggle_.setTooltip("Toggle Playhead Follow (Auto-Scroll) (F)");
@@ -1314,6 +1383,12 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     addAndMakeVisible(followToggle_);
 
     // Edit Tool & Action buttons
+    for (auto* toolBtn : {&selectToolButton_, &paintToolButton_, &eraseToolButton_, &splitButton_})
+    {
+        toolBtn->setFlat(true);
+        toolBtn->setActiveColour(juce::Colour(0xff38bdf8));
+    }
+
     selectToolButton_.setTooltip("Select / Move Tool (V)");
     selectToolButton_.onClick = [this]() { setActiveTool(PatternGrid::EditTool::Select); };
     addAndMakeVisible(selectToolButton_);
@@ -1330,6 +1405,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     splitButton_.onClick = [this]() { setActiveTool(PatternGrid::EditTool::Split); };
     addAndMakeVisible(splitButton_);
 
+    joinButton_.setFlat(true);
     joinButton_.setTooltip("Join Selected Clips on the Same Track (J)");
     joinButton_.onClick = [this]()
     {
@@ -1338,6 +1414,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     addAndMakeVisible(joinButton_);
 
+    markerButton_.setFlat(true);
     markerButton_.setTooltip("Add Timeline Marker at Playhead (M)");
     markerButton_.onClick = [this]()
     {
@@ -1354,6 +1431,8 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     // Auto-Crossfade / Envelope Lock / Ripple Edit Toolbar Toggles
     auto setupModeToggle = [this](IconButton& btn, const juce::String& tooltip, bool initial)
     {
+        btn.setFlat(true);
+        btn.setActiveColour(juce::Colour(0xffa78bfa));
         btn.setClickingTogglesState(true);
         btn.setToggleState(initial, juce::dontSendNotification);
         btn.setTooltip(tooltip);
@@ -1433,14 +1512,53 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     dockPanel_->explorer().setOnAddToNewTrack([this](const juce::String& filePath, SampleKind kind)
                                               { importAndAssignToTrack(filePath, -1, 0, false, kind); });
+    dockPanel_->pianoRoll().setOnPushUndo([this]()
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+    });
     dockPanel_->onCollapseRequested = [this]()
     {
-        showBrowser_ = false;
-        browserToggle_.setToggleState(false, juce::dontSendNotification);
-        if (dockPanel_ != nullptr)
-            dockPanel_->setVisible(false);
+        setDockVisible(false);
+    };
+    dockPanel_->onRevealRequested = [this]()
+    {
+        setDockVisible(true);
+    };
+    dockPanel_->onLeftCollapseRequested = [this]()
+    {
+        showLeftDock_ = false;
         resized();
     };
+    dockPanel_->onLeftRevealRequested = [this]()
+    {
+        showLeftDock_ = true;
+        resized();
+    };
+    dockPanel_->onRightCollapseRequested = [this]()
+    {
+        showRightDock_ = false;
+        resized();
+    };
+    dockPanel_->onRightRevealRequested = [this]()
+    {
+        showRightDock_ = true;
+        resized();
+    };
+    dockPanel_->onAllTabsDetached = [this]()
+    {
+        setDockVisible(false);
+    };
+    dockPanel_->onDockStateChanged = [this]()
+    {
+        resized();
+        if (onDockStateChanged_)
+            onDockStateChanged_();
+    };
+    if (auto* leftDock = dockPanel_->leftDockComponent())
+        addChildComponent(leftDock);
+    if (auto* rightDock = dockPanel_->rightDockComponent())
+        addChildComponent(rightDock);
     dockPanel_->mixer().onTrackMixChanged = [this](int track)
     {
         if (const auto* pat = song_.findPattern(currentPattern_))
@@ -1616,6 +1734,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     trackHeaders_->setOnTrackFx([this](int track) { openTrackFxDialog(track); });
     trackHeaders_->setOnTrackFxBypass([this](int track) { toggleTrackFxBypass(track); });
+    trackHeaders_->setOnTrackInstrument([this](int track, bool forcePicker) { openTrackInstrumentPicker(track, forcePicker); });
     trackHeaders_->setOnTrackColorChanged(
         [this]()
         {
@@ -1650,12 +1769,14 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     trackHeaders_->setOnTracksSelected(
         [this](const std::unordered_set<int>& tracks, int primary)
         {
+            engine_.sequencer().setSelectedTrack(primary);
             if (dockPanel_ != nullptr)
                 dockPanel_->selectTracks(tracks, primary);
         });
     trackHeaders_->setOnTrackSelected(
         [this](int track, SampleId sampleId)
         {
+            engine_.sequencer().setSelectedTrack(track);
             if (dockPanel_ != nullptr && trackHeaders_ != nullptr)
                 dockPanel_->selectTracks(trackHeaders_->selectedTracks(), track);
             if (sampleId.isValid())
@@ -1851,6 +1972,41 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
 
     // Draggable vertical splitter between Track Controls and Clip Grid
     headerSplitter_ = std::make_unique<ResizeSplitter>(true);
+
+    // Draggable vertical splitters for Left and Right Dock zones
+    leftDockSplitter_ = std::make_unique<ResizeSplitter>(true);
+    {
+        auto startW = std::make_shared<int>(leftDockWidth_);
+        leftDockSplitter_->onDragStart = [this, startW]() { *startW = leftDockWidth_; };
+        leftDockSplitter_->onDragDelta = [this, startW](int dx)
+        {
+            const int maxW = std::max(220, getWidth() * 40 / 100);
+            const int nextW = std::clamp(*startW + dx, 200, maxW);
+            if (nextW != leftDockWidth_)
+            {
+                leftDockWidth_ = nextW;
+                resized();
+            }
+        };
+    }
+    addChildComponent(leftDockSplitter_.get());
+
+    rightDockSplitter_ = std::make_unique<ResizeSplitter>(true);
+    {
+        auto startW = std::make_shared<int>(rightDockWidth_);
+        rightDockSplitter_->onDragStart = [this, startW]() { *startW = rightDockWidth_; };
+        rightDockSplitter_->onDragDelta = [this, startW](int dx)
+        {
+            const int maxW = std::max(220, getWidth() * 40 / 100);
+            const int nextW = std::clamp(*startW - dx, 200, maxW);
+            if (nextW != rightDockWidth_)
+            {
+                rightDockWidth_ = nextW;
+                resized();
+            }
+        };
+    }
+    addChildComponent(rightDockSplitter_.get());
     {
         auto startWidth = std::make_shared<int>(trackHeaderWidth_);
         headerSplitter_->onDragStart = [this, startWidth]() { *startWidth = trackHeaderWidth_; };
@@ -1977,7 +2133,6 @@ void PatternView::ensureDockVisible()
     if (!showBrowser_)
     {
         showBrowser_ = true;
-        browserToggle_.setToggleState(true, juce::dontSendNotification);
         if (dockPanel_ != nullptr)
             dockPanel_->setVisible(true);
         resized();
@@ -2190,6 +2345,34 @@ void PatternView::playheadSeekRequested(int step)
         scrollToPlayheadIfNeeded(static_cast<double>(step));
 }
 
+void PatternView::setDockVisible(bool visible)
+{
+    showBrowser_ = visible;
+    if (dockPanel_ != nullptr)
+        dockPanel_->setVisible(showBrowser_);
+    resized();
+    if (onDockStateChanged_)
+        onDockStateChanged_();
+}
+
+void PatternView::setDockHeight(int h)
+{
+    browserHeight_ = std::clamp(h, 140, 900);
+    resized();
+}
+
+void PatternView::setLeftDockWidth(int w)
+{
+    leftDockWidth_ = std::clamp(w, 200, 640);
+    resized();
+}
+
+void PatternView::setRightDockWidth(int w)
+{
+    rightDockWidth_ = std::clamp(w, 200, 640);
+    resized();
+}
+
 void PatternView::setFollowPlayhead(bool enabled)
 {
     followPlayhead_ = enabled;
@@ -2261,6 +2444,137 @@ void PatternView::addTrack()
     resized();
 }
 
+void PatternView::addMidiTrack()
+{
+    if (onPushUndo_)
+        onPushUndo_();
+    const int newIdx = song_.addMidiTrackToPattern(currentPattern_);
+    trackHeaders_->updateFromModel();
+    if (newIdx >= 0)
+    {
+        trackHeaders_->setSelectedTrack(newIdx);
+        engine_.sequencer().setSelectedTrack(newIdx);
+    }
+    if (dockPanel_ != nullptr)
+        dockPanel_->refreshFromModel();
+    republish();
+    resized();
+    if (onShowToast_)
+        onShowToast_("Added MIDI track — click INST to load a VST3/AU instrument");
+}
+
+void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
+{
+    auto* pat = song_.findPattern(currentPattern_);
+    if (pat == nullptr || track < 0 || track >= static_cast<int>(pat->tracks.size()))
+        return;
+    const auto& trk = pat->tracks[static_cast<std::size_t>(track)];
+    if (!trk.isMidi())
+        return;
+
+    // If an instrument is already loaded and Shift wasn't held, open/toggle its native GUI
+    if (trk.instrument.has_value() && !forcePicker)
+    {
+        if (engine_.pluginHost().openInstrumentEditor(track, true))
+            return;
+    }
+
+    const auto instruments = engine_.pluginHost().availableInstrumentPlugins();
+    juce::PopupMenu menu;
+    menu.addSectionHeader("VST3 / AudioUnit Instruments");
+    if (instruments.isEmpty())
+    {
+        menu.addItem(1, "No instruments cached yet — Scan Plugins...", true, false);
+    }
+    else
+    {
+        for (int i = 0; i < instruments.size(); ++i)
+        {
+            const auto& desc = instruments[i];
+            const bool isCurrent = trk.instrument.has_value() &&
+                trk.instrument->identifierString == desc.createIdentifierString().toStdString();
+            menu.addItem(100 + i, desc.name + "  [" + desc.pluginFormatName + "]", true, isCurrent);
+        }
+        menu.addSeparator();
+        menu.addItem(1, "Rescan Plugins...");
+    }
+
+    if (trk.instrument.has_value())
+    {
+        menu.addSeparator();
+        menu.addItem(2, "Open Instrument GUI");
+        menu.addItem(3, trk.instrument->bypassed ? "Enable Instrument" : "Bypass Instrument");
+        menu.addItem(4, "Remove Instrument");
+    }
+
+    menu.showMenuAsync(juce::PopupMenu::Options(), [this, track, instruments](int res)
+    {
+        if (res == 0)
+            return;
+        auto* p = song_.findPattern(currentPattern_);
+        if (p == nullptr || track < 0 || track >= static_cast<int>(p->tracks.size()))
+            return;
+
+        if (res == 1)
+        {
+            if (onShowToast_)
+                onShowToast_("Scanning VST3 / AU plugins...");
+            engine_.pluginHost().scanDefaultPluginPaths();
+            if (onShowToast_)
+                onShowToast_("Plugin scan complete (" +
+                             juce::String(engine_.pluginHost().availableInstrumentPlugins().size()) + " instruments)");
+            return;
+        }
+        if (res == 2)
+        {
+            engine_.pluginHost().openInstrumentEditor(track, false);
+            return;
+        }
+        if (res == 3 && p->tracks[static_cast<std::size_t>(track)].instrument.has_value())
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+            auto inst = *p->tracks[static_cast<std::size_t>(track)].instrument;
+            inst.bypassed = !inst.bypassed;
+            song_.setTrackInstrument(currentPattern_, track, inst);
+            engine_.pluginHost().syncFromPattern(*p);
+            trackHeaders_->updateFromModel();
+            republish();
+            return;
+        }
+        if (res == 4)
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+            song_.setTrackInstrument(currentPattern_, track, std::nullopt);
+            engine_.pluginHost().syncFromPattern(*p);
+            trackHeaders_->updateFromModel();
+            republish();
+            return;
+        }
+        if (res >= 100 && res < 100 + instruments.size())
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+            const auto& desc = instruments[res - 100];
+            PluginSlot slot;
+            slot.name = desc.name.toStdString();
+            slot.format = desc.pluginFormatName.toStdString();
+            slot.fileOrIdentifier = desc.fileOrIdentifier.toStdString();
+            slot.identifierString = desc.createIdentifierString().toStdString();
+            song_.setTrackInstrument(currentPattern_, track, slot);
+            engine_.sequencer().setSelectedTrack(track);
+            engine_.pluginHost().syncFromPattern(*p);
+            engine_.pluginHost().syncLatenciesIntoPattern(*p);
+            trackHeaders_->updateFromModel();
+            republish();
+            engine_.pluginHost().openInstrumentEditor(track, false);
+            if (onShowToast_)
+                onShowToast_("Loaded instrument: " + desc.name);
+        }
+    });
+}
+
 void PatternView::duplicateTrack(int track)
 {
     if (onPushUndo_)
@@ -2303,6 +2617,7 @@ void PatternView::moveTrack(int from, int to)
         trackHeaders_->updateFromModel();
         if (dockPanel_ != nullptr)
             dockPanel_->refreshFromModel();
+        syncAllTrackMixes();
         publishSnapshotQuick();
         republish();
         resized();
@@ -2513,6 +2828,7 @@ void PatternView::toggleRecording()
         int recInputChannel = 0;
         bool recStereo = true;
         int armedTrackIdx = -1;
+        bool armedIsMidi = false;
 
         if (auto* mutPat = song_.findPattern(currentPattern_))
         {
@@ -2539,8 +2855,10 @@ void PatternView::toggleRecording()
             }
             if (armedTrackIdx >= 0 && armedTrackIdx < static_cast<int>(mutPat->tracks.size()))
             {
-                recInputChannel = mutPat->tracks[static_cast<std::size_t>(armedTrackIdx)].inputChannel;
-                recStereo = mutPat->tracks[static_cast<std::size_t>(armedTrackIdx)].inputStereo;
+                const auto& armedTrk = mutPat->tracks[static_cast<std::size_t>(armedTrackIdx)];
+                armedIsMidi = armedTrk.isMidi();
+                recInputChannel = armedTrk.inputChannel;
+                recStereo = armedTrk.inputStereo;
                 if (engine_.numInputChannels() == 1)
                 {
                     recInputChannel = 0;
@@ -2550,44 +2868,190 @@ void PatternView::toggleRecording()
         }
 
         recordTargetTrack_ = armedTrackIdx;
+        isRecordingMidi_ = armedIsMidi;
 
         // Pre-count is independent of the metronome: keep the playhead parked until pre-count finishes.
         if (usePreCount)
             seq.requestPlaying(false);
 
-        rec.start(countInSamples, engine_.recordingLatencySamples(),
-                  [this](AudioData recorded)
-                  {
-                      juce::MessageManager::callAsync([this, audio = std::move(recorded)]() mutable
-                                                      { onRecordFinished(std::move(audio)); });
-                  },
-                  recInputChannel, recStereo, usePreCount ? beatSamples : 0);
+        if (isRecordingMidi_)
+        {
+            midiRecLastStep_ = recordStartStep_;
+            midiRecHasPlayed_ = false;
+            publishSnapshotQuick();
+            seq.startMidiRecording(armedTrackIdx);
+            // Reuse AudioRecorder state machine for pre-count clicks and TransportBar REC indicator;
+            // finishMidiRecording() is driven reliably by stop / timerCallback (works even with 0 audio inputs).
+            rec.start(countInSamples, 0, nullptr, 0, false, usePreCount ? beatSamples : 0);
+        }
+        else
+        {
+            rec.start(countInSamples, engine_.recordingLatencySamples(),
+                      [this](AudioData recorded)
+                      {
+                          juce::MessageManager::callAsync([this, audio = std::move(recorded)]() mutable
+                                                          { onRecordFinished(std::move(audio)); });
+                      },
+                      recInputChannel, recStereo, usePreCount ? beatSamples : 0);
+        }
 
         if (!usePreCount)
             seq.requestPlaying(true);
 
         if (onShowToast_)
         {
-            const juce::String modeStr = recStereo
-                ? ("In " + juce::String(recInputChannel + 1) + "+" + juce::String(recInputChannel + 2) + " Stereo")
-                : ("In " + juce::String(recInputChannel + 1) + " Mono");
             const juce::String preStr = usePreCount
                 ? (", " + juce::String(beatsInBar) + "-beat pre-count")
                 : juce::String();
-            onShowToast_("Recording Track " + juce::String(std::max(0, armedTrackIdx) + 1) +
-                         " (" + modeStr + preStr + ")...");
+            if (isRecordingMidi_)
+            {
+                onShowToast_("Recording MIDI on Track " + juce::String(std::max(0, armedTrackIdx) + 1) + preStr + "...");
+            }
+            else
+            {
+                const juce::String modeStr = recStereo
+                    ? ("In " + juce::String(recInputChannel + 1) + "+" + juce::String(recInputChannel + 2) + " Stereo")
+                    : ("In " + juce::String(recInputChannel + 1) + " Mono");
+                onShowToast_("Recording Track " + juce::String(std::max(0, armedTrackIdx) + 1) +
+                             " (" + modeStr + preStr + ")...");
+            }
         }
     }
     else
     {
+        const bool wasMidi = isRecordingMidi_;
         rec.stop();
         seq.requestPlaying(false);
+        if (wasMidi)
+            finishMidiRecording();
         recordTargetTrack_ = -1;
         if (grid_ != nullptr)
             grid_->clearLiveRecordingPreview();
-        if (onShowToast_)
+        if (onShowToast_ && !wasMidi)
             onShowToast_("Recording stopped");
     }
+}
+
+void PatternView::finishMidiRecording()
+{
+    if (!isRecordingMidi_)
+        return;
+    isRecordingMidi_ = false;
+
+    const int targetTrack = recordTargetTrack_;
+    recordTargetTrack_ = -1;
+    auto events = engine_.sequencer().stopMidiRecording();
+    if (grid_ != nullptr)
+        grid_->clearLiveRecordingPreview();
+
+    const auto* pat = song_.findPattern(currentPattern_);
+    if (pat == nullptr || targetTrack < 0 || targetTrack >= static_cast<int>(pat->tracks.size()) ||
+        !pat->tracks[static_cast<std::size_t>(targetTrack)].isMidi())
+        return;
+
+    if (events.empty())
+    {
+        if (onShowToast_)
+            onShowToast_("MIDI recording stopped (no notes recorded)");
+        return;
+    }
+
+    const Timing timing(song_.bpm(), std::max(8000.0, engine_.sampleRate()), song_.swing());
+    const double samplesPerStep = std::max(1.0, timing.samplesPerStep());
+    const double seqStep = static_cast<double>(engine_.sequencer().position()) / samplesPerStep;
+    const double endStepGlobal = std::max({recordStartStep_ + 0.25, midiRecLastStep_, seqStep});
+
+    std::vector<MidiNote> notes;
+    std::vector<MidiCCEvent> ccs;
+    struct PendingNote { int note; int channel; std::uint8_t vel; double startStep; };
+    std::vector<PendingNote> held;
+
+    double maxRelEnd = 0.0;
+    for (const auto& ev : events)
+    {
+        const double absStep = static_cast<double>(ev.samplePosition) / samplesPerStep;
+        const double relStep = std::max(0.0, absStep - recordStartStep_);
+        const std::uint8_t type = ev.status & 0xF0;
+        const int ch = (ev.status & 0x0F) + 1;
+
+        if (type == 0x90 && ev.data2 > 0)
+        {
+            held.push_back({ev.data1, ch, ev.data2, relStep});
+        }
+        else if (type == 0x80 || (type == 0x90 && ev.data2 == 0))
+        {
+            for (auto it = held.begin(); it != held.end(); ++it)
+            {
+                if (it->note == ev.data1 && it->channel == ch)
+                {
+                    const double dur = std::max(0.25, relStep - it->startStep);
+                    notes.push_back({static_cast<std::uint8_t>(it->note), it->vel,
+                                     static_cast<std::uint8_t>(it->channel), it->startStep, dur});
+                    maxRelEnd = std::max(maxRelEnd, it->startStep + dur);
+                    held.erase(it);
+                    break;
+                }
+            }
+        }
+        else if (type == 0xB0)
+        {
+            ccs.push_back({ev.data1, ev.data2, static_cast<std::uint8_t>(ch), relStep});
+            maxRelEnd = std::max(maxRelEnd, relStep + 0.25);
+        }
+    }
+
+    // Close any notes still held when recording stopped
+    const double relStopStep = std::max(maxRelEnd, endStepGlobal - recordStartStep_);
+    for (const auto& h : held)
+    {
+        const double dur = std::max(0.25, relStopStep - h.startStep);
+        notes.push_back({static_cast<std::uint8_t>(h.note), h.vel,
+                         static_cast<std::uint8_t>(h.channel), h.startStep, dur});
+        maxRelEnd = std::max(maxRelEnd, h.startStep + dur);
+    }
+
+    if (notes.empty() && ccs.empty())
+    {
+        if (onShowToast_)
+            onShowToast_("MIDI recording stopped (no notes recorded)");
+        return;
+    }
+
+    const int spb = std::max(1, song_.stepsPerBar());
+    const double clipLenSteps = std::max(static_cast<double>(spb),
+                                         std::ceil(maxRelEnd / static_cast<double>(spb)) * static_cast<double>(spb));
+    const double clipEndStep = recordStartStep_ + clipLenSteps;
+    if (clipEndStep > static_cast<double>(pat->lengthSteps()))
+    {
+        const int neededBars = std::max(pat->lengthBars + 1,
+                                        static_cast<int>(std::ceil(clipEndStep / static_cast<double>(spb))));
+        patternLengthExtensionRequested(neededBars);
+    }
+
+    if (onPushUndo_)
+        onPushUndo_();
+
+    if (auto newClipId = song_.placeMidiClip(currentPattern_, targetTrack, recordStartStep_, clipLenSteps))
+    {
+        song_.setClipMidiNotes(currentPattern_, *newClipId, std::move(notes));
+        if (!ccs.empty())
+            song_.setClipMidiCC(currentPattern_, *newClipId, std::move(ccs));
+        if (grid_ != nullptr)
+        {
+            grid_->setSelectedClip(*newClipId);
+            grid_->repaint();
+        }
+        if (dockPanel_ != nullptr)
+            dockPanel_->showPianoRollForClip(*newClipId, targetTrack);
+    }
+
+    if (trackHeaders_ != nullptr)
+        trackHeaders_->updateFromModel();
+    autoAdjustPatternLength();
+    publishSnapshotQuick();
+    republish();
+    if (onShowToast_)
+        onShowToast_("Recorded MIDI clip on Track " + juce::String(targetTrack + 1));
 }
 
 void PatternView::onRecordFinished(AudioData recorded)
@@ -2612,7 +3076,7 @@ void PatternView::onRecordFinished(AudioData recorded)
     {
         for (std::size_t t = 0; t < pat->tracks.size(); ++t)
         {
-            if (pat->tracks[t].armed)
+            if (pat->tracks[t].armed && !pat->tracks[t].isMidi())
             {
                 targetTrackIdx = static_cast<int>(t);
                 break;
@@ -2688,6 +3152,7 @@ void PatternView::clipDoubleClicked(ClipId clipId)
         return;
 
     int trackIdx = -1;
+    bool isMidiClip = false;
     if (const auto* pat = song_.findPattern(currentPattern_))
     {
         for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
@@ -2697,6 +3162,7 @@ void PatternView::clipDoubleClicked(ClipId clipId)
                 if (c.id == clipId)
                 {
                     trackIdx = t;
+                    isMidiClip = c.isMidi();
                     break;
                 }
             }
@@ -2706,7 +3172,12 @@ void PatternView::clipDoubleClicked(ClipId clipId)
     }
     ensureDockVisible();
     if (dockPanel_ != nullptr)
-        dockPanel_->showWaveEditorForClip(clipId, trackIdx);
+    {
+        if (isMidiClip)
+            dockPanel_->showPianoRollForClip(clipId, trackIdx);
+        else
+            dockPanel_->showWaveEditorForClip(clipId, trackIdx);
+    }
 }
 
 void PatternView::clipMoved(ClipId clipId, int newTrack, double newStep)
@@ -4184,6 +4655,31 @@ void PatternView::gridCellDoubleClicked(int track, int step)
     if (!pat || track < 0 || track >= static_cast<int>(pat->tracks.size()))
         return;
 
+    if (pat->tracks[static_cast<std::size_t>(track)].isMidi())
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+        const int spb = song_.stepsPerBar();
+        const double snappedBarStart = static_cast<double>((step / spb) * spb);
+        if (auto newClipId = song_.placeMidiClip(currentPattern_, track, snappedBarStart, static_cast<double>(spb)))
+        {
+            if (grid_ != nullptr)
+            {
+                grid_->setSelectedClip(*newClipId);
+                grid_->clearCursor();
+            }
+            autoAdjustPatternLength();
+            publishSnapshotQuick();
+            republish();
+            if (grid_ != nullptr)
+                grid_->repaint();
+            ensureDockVisible();
+            if (dockPanel_ != nullptr)
+                dockPanel_->showPianoRollForClip(*newClipId, track);
+        }
+        return;
+    }
+
     SampleId sid = pat->tracks[static_cast<std::size_t>(track)].sampleId;
     if (!sid.isValid())
         sid = activeSample_;
@@ -4558,9 +5054,10 @@ void PatternView::timerCallback()
             const std::int64_t pos = engine_.sequencer().position();
             const double currentStep = static_cast<double>(pos) / samplesPerStep;
 
-            // While recording, automatically append a new measure before the playhead hits the end of the song
+            // While actively recording (with looping off), automatically append a new measure before the playhead hits the end
             if (pat != nullptr && engine_.sequencer().isPlaying() &&
-                engine_.recorder().state() != RecordState::Idle)
+                engine_.recorder().state() == RecordState::Recording &&
+                !engine_.sequencer().isLoopingEnabled())
             {
                 const double leadSteps = static_cast<double>(std::max(2, song_.stepsPerBeat()));
                 const bool loopCoversFullSong = !engine_.sequencer().isLoopingEnabled() || (loopEndStep_ >= totalSteps);
@@ -4589,16 +5086,76 @@ void PatternView::timerCallback()
             const double phStep = std::fmod(currentStep, static_cast<double>(std::max(1, totalSteps)));
             grid_->setPlayheadStep(phStep);
 
-            if (engine_.recorder().isRecording() && recordTargetTrack_ >= 0)
+            if (isRecordingMidi_ &&
+                (engine_.recorder().state() == RecordState::Idle ||
+                 (midiRecHasPlayed_ && !engine_.sequencer().isPlaying())))
             {
-                const double durSteps = static_cast<double>(engine_.recorder().recordedFrames()) / samplesPerStep;
-                PatternGrid::LiveRecordingPreview preview;
-                preview.active = true;
-                preview.trackIndex = recordTargetTrack_;
-                preview.startStep = recordStartStep_;
-                preview.lengthSteps = std::max(0.25, durSteps);
-                preview.peaks = engine_.recorder().copyLiveWaveformPeaks();
-                grid_->setLiveRecordingPreview(std::move(preview));
+                if (engine_.recorder().state() != RecordState::Idle)
+                    engine_.recorder().stop();
+                finishMidiRecording();
+            }
+            else if (engine_.recorder().isRecording() && recordTargetTrack_ >= 0)
+            {
+                if (isRecordingMidi_)
+                {
+                    if (engine_.sequencer().isPlaying())
+                    {
+                        midiRecHasPlayed_ = true;
+                        midiRecLastStep_ = std::max(midiRecLastStep_, currentStep);
+                    }
+                    const double liveSpan = std::max(0.25, midiRecLastStep_ - recordStartStep_);
+                    PatternGrid::LiveRecordingPreview preview;
+                    preview.active = true;
+                    preview.trackIndex = recordTargetTrack_;
+                    preview.startStep = recordStartStep_;
+                    preview.lengthSteps = liveSpan;
+
+                    // Convert currently captured MIDI events into live notes (including still-held notes stretched to playhead)
+                    const auto liveEvents = engine_.sequencer().peekRecordedMidiEvents();
+                    struct PendingLiveNote { std::uint8_t note; std::uint8_t vel; std::uint8_t ch; double startStep; };
+                    std::vector<PendingLiveNote> held;
+                    for (const auto& ev : liveEvents)
+                    {
+                        const double relStep = std::max(0.0, static_cast<double>(ev.samplePosition) / samplesPerStep - recordStartStep_);
+                        const std::uint8_t type = ev.status & 0xF0;
+                        const std::uint8_t ch = static_cast<std::uint8_t>((ev.status & 0x0F) + 1);
+                        if (type == 0x90 && ev.data2 > 0)
+                        {
+                            held.push_back({ev.data1, ev.data2, ch, relStep});
+                        }
+                        else if (type == 0x80 || (type == 0x90 && ev.data2 == 0))
+                        {
+                            for (auto it = held.begin(); it != held.end(); ++it)
+                            {
+                                if (it->note == ev.data1 && it->ch == ch)
+                                {
+                                    preview.midiNotes.push_back({it->note, it->vel, it->ch, it->startStep,
+                                                                 std::max(0.25, relStep - it->startStep)});
+                                    held.erase(it);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    for (const auto& h : held)
+                    {
+                        preview.midiNotes.push_back({h.note, h.vel, h.ch, h.startStep,
+                                                     std::max(0.25, liveSpan - h.startStep)});
+                    }
+
+                    grid_->setLiveRecordingPreview(std::move(preview));
+                }
+                else
+                {
+                    const double durSteps = static_cast<double>(engine_.recorder().recordedFrames()) / samplesPerStep;
+                    PatternGrid::LiveRecordingPreview preview;
+                    preview.active = true;
+                    preview.trackIndex = recordTargetTrack_;
+                    preview.startStep = recordStartStep_;
+                    preview.lengthSteps = std::max(0.25, durSteps);
+                    preview.peaks = engine_.recorder().copyLiveWaveformPeaks();
+                    grid_->setLiveRecordingPreview(std::move(preview));
+                }
             }
             else
             {
@@ -4637,7 +5194,19 @@ bool PatternView::keyPressed(const juce::KeyPress& key)
             return true;
         }
         auto& seq = engine_.sequencer();
-        seq.requestPlaying(!seq.isPlaying());
+        const bool wasRecording = (engine_.recorder().state() != RecordState::Idle);
+        if (seq.isPlaying() || wasRecording)
+        {
+            if (wasRecording)
+                engine_.recorder().stop();
+            seq.requestPlaying(false);
+            if (isRecordingMidi_)
+                finishMidiRecording();
+        }
+        else
+        {
+            seq.requestPlaying(true);
+        }
         return true;
     }
 
@@ -4670,6 +5239,13 @@ bool PatternView::keyPressed(const juce::KeyPress& key)
 
     if (key.getKeyCode() == juce::KeyPress::deleteKey || key.getKeyCode() == juce::KeyPress::backspaceKey)
     {
+        if (grid_ != nullptr && grid_->selectedMarkerId() >= 0)
+        {
+            const int mkId = grid_->selectedMarkerId();
+            grid_->clearSelectedMarker();
+            markerDeleteRequested(mkId);
+            return true;
+        }
         if (grid_ != nullptr && !grid_->selectedClips().empty())
         {
             clipsDeleteRequested(grid_->selectedClips());
@@ -4817,7 +5393,7 @@ void PatternView::paint(juce::Graphics& g)
     g.fillAll(Palette::background);
 
     constexpr int kToolbarHeight = 42;
-    // Sleek dark brushed-metal sub-toolbar matching Screenshot 2
+    // Sleek dark brushed-metal unified workspace toolbar
     juce::ColourGradient barGrad(juce::Colour(0xff38383f), 0.0f, 0.0f, juce::Colour(0xff232328), 0.0f,
                                  static_cast<float>(kToolbarHeight), false);
     g.setGradientFill(barGrad);
@@ -4827,55 +5403,100 @@ void PatternView::paint(juce::Graphics& g)
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
     g.setColour(juce::Colour(0xff141418));
     g.drawHorizontalLine(kToolbarHeight - 1, 0.0f, static_cast<float>(getWidth()));
+
+    // Calm recessed segmented troughs (no nested button borders or loud outlines)
+    for (const auto& pill : toolbarGroupRects_)
+    {
+        if (pill.bounds.isEmpty())
+            continue;
+        const auto rf = pill.bounds.toFloat();
+        g.setColour(juce::Colours::black.withAlpha(0.28f));
+        g.fillRoundedRectangle(rf, 5.5f);
+        g.setColour(juce::Colours::white.withAlpha(0.07f));
+        g.drawRoundedRectangle(rf.reduced(0.5f), 5.5f, 1.0f);
+
+        g.setColour(juce::Colours::white.withAlpha(0.07f));
+        for (int dx : pill.dividerXs)
+            g.drawVerticalLine(dx, rf.getY() + 5.0f, rf.getBottom() - 5.0f);
+    }
+
+    // Subtle vertical separators on the right side
+    g.setColour(juce::Colours::white.withAlpha(0.10f));
+    for (int sx : toolbarSepXs_)
+        g.drawVerticalLine(sx, 10.0f, static_cast<float>(kToolbarHeight - 10));
 }
 
 void PatternView::resized()
 {
     constexpr int kToolbarHeight = 42;
-    auto toolbar = juce::Rectangle<int>(0, 0, getWidth(), kToolbarHeight).reduced(10, 6);
+    auto toolbar = juce::Rectangle<int>(0, 0, getWidth(), kToolbarHeight).reduced(10, 5);
+    toolbarGroupRects_.clear();
+    toolbarSepXs_.clear();
 
-    browserToggle_.setBounds(toolbar.removeFromLeft(80));
-    toolbar.removeFromLeft(10);
+    auto makeTrough = [&](int innerWidth) -> juce::Rectangle<int>
+    {
+        auto pill = toolbar.removeFromLeft(innerWidth + 6);
+        toolbarGroupRects_.push_back({pill, {}});
+        toolbar.removeFromLeft(10);
+        return pill.reduced(3, 2);
+    };
 
-    // Grid / Raster
-    rasterLabel_.setBounds(toolbar.removeFromLeft(36));
-    toolbar.removeFromLeft(2);
-    rasterCombo_.setBounds(toolbar.removeFromLeft(66));
-    toolbar.removeFromLeft(10);
+    // Group 1: Project File (Open / Save As)
+    {
+        auto g = makeTrough(62 + 1 + 76);
+        openProjectButton_.setBounds(g.removeFromLeft(62));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        saveAsButton_.setBounds(g.removeFromLeft(64));
+    }
 
-    addTrackButton_.setBounds(toolbar.removeFromLeft(82));
-    toolbar.removeFromLeft(6);
-    followToggle_.setBounds(toolbar.removeFromLeft(76));
-    toolbar.removeFromLeft(12);
+    // Group 2: Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
+    {
+        auto g = makeTrough(68 + 1 + 64 + 1 + 64 + 1 + 60);
+        selectToolButton_.setBounds(g.removeFromLeft(68));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        paintToolButton_.setBounds(g.removeFromLeft(64));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        eraseToolButton_.setBounds(g.removeFromLeft(64));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        splitButton_.setBounds(g.removeFromLeft(60));
+    }
 
-    selectToolButton_.setBounds(toolbar.removeFromLeft(72));
-    toolbar.removeFromLeft(4);
-    paintToolButton_.setBounds(toolbar.removeFromLeft(68));
-    toolbar.removeFromLeft(4);
-    eraseToolButton_.setBounds(toolbar.removeFromLeft(68));
-    toolbar.removeFromLeft(10);
-    splitButton_.setBounds(toolbar.removeFromLeft(66));
-    toolbar.removeFromLeft(4);
-    joinButton_.setBounds(toolbar.removeFromLeft(64));
-    toolbar.removeFromLeft(4);
-    markerButton_.setBounds(toolbar.removeFromLeft(74));
-    toolbar.removeFromLeft(12);
+    // Group 3: Actions (Join / Marker)
+    {
+        auto g = makeTrough(58 + 1 + 68);
+        joinButton_.setBounds(g.removeFromLeft(58));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        markerButton_.setBounds(g.removeFromLeft(68));
+    }
 
-    // Auto-Crossfade / Envelope Lock / Ripple Edit Toggles
-    autoCrossfadeToggle_.setBounds(toolbar.removeFromLeft(72));
-    toolbar.removeFromLeft(4);
-    envLockToggle_.setBounds(toolbar.removeFromLeft(80));
-    toolbar.removeFromLeft(4);
-    rippleEditToggle_.setBounds(toolbar.removeFromLeft(68));
+    // Group 4: Edit Modes (X-Fade / Env Lock / Ripple — Soft Violet active)
+    {
+        auto g = makeTrough(68 + 1 + 80 + 1 + 64);
+        autoCrossfadeToggle_.setBounds(g.removeFromLeft(68));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        envLockToggle_.setBounds(g.removeFromLeft(80));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        rippleEditToggle_.setBounds(g.removeFromLeft(64));
+    }
 
-    // Waveform Display Size slider on the right of the toolbar
-    if (toolbar.getWidth() >= 110)
+    // Right side (clean, borderless controls with subtle hairlines)
+    if (toolbar.getWidth() >= 380)
     {
         waveScaleSlider_.setVisible(true);
         waveScaleLabel_.setVisible(true);
-        waveScaleSlider_.setBounds(toolbar.removeFromRight(std::min(96, toolbar.getWidth() - 42)));
+        waveScaleSlider_.setBounds(toolbar.removeFromRight(76));
         toolbar.removeFromRight(2);
-        waveScaleLabel_.setBounds(toolbar.removeFromRight(40));
+        waveScaleLabel_.setBounds(toolbar.removeFromRight(36));
+        toolbar.removeFromRight(8);
+        toolbarSepXs_.push_back(toolbar.getRight());
+        toolbar.removeFromRight(8);
     }
     else
     {
@@ -4883,15 +5504,118 @@ void PatternView::resized()
         waveScaleLabel_.setVisible(false);
     }
 
+    // View toggle (Follow — Soft Blue active)
+    {
+        auto pill = toolbar.removeFromRight(68 + 6);
+        toolbarGroupRects_.push_back({pill, {}});
+        auto g = pill.reduced(3, 2);
+        followToggle_.setBounds(g.removeFromLeft(68));
+    }
+
+    toolbar.removeFromRight(8);
+    toolbarSepXs_.push_back(toolbar.getRight());
+    toolbar.removeFromRight(8);
+
+    // Grid / Snap (clean borderless dropdown)
+    rasterCombo_.setBounds(toolbar.removeFromRight(64).reduced(0, 2));
+    toolbar.removeFromRight(3);
+    rasterLabel_.setBounds(toolbar.removeFromRight(32));
+
     // Content area below toolbar
     const int contentY = kToolbarHeight;
     const int totalH = std::max(0, getHeight() - contentY);
-    constexpr int kBrowserSplitterH = 6;
+    constexpr int kBrowserSplitterH = 7;
     constexpr int kHeaderSplitterW = 5;
+    constexpr int kSideSplitterW = 6;
+
+    // Optional Left and Right Dock zones (each with its own open/close button)
+    constexpr int kEdgeOpenStripW = 20;
+    constexpr int kBottomOpenStripH = 20;
+    int centerX = 0;
+    int rightEdge = getWidth();
+
+    const bool hasLeftDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Left));
+    if (hasLeftDock && showLeftDock_)
+    {
+        leftDockOpenBtn_.setVisible(false);
+        const int maxLeftW = std::max(200, getWidth() * 38 / 100);
+        const int lw = std::clamp(leftDockWidth_, 200, maxLeftW);
+        if (auto* leftDock = dockPanel_->leftDockComponent())
+        {
+            leftDock->setVisible(true);
+            leftDock->setBounds(0, contentY, lw, totalH);
+        }
+        if (leftDockSplitter_ != nullptr)
+        {
+            leftDockSplitter_->setVisible(true);
+            leftDockSplitter_->setBounds(lw, contentY, kSideSplitterW, totalH);
+        }
+        centerX = lw + kSideSplitterW;
+    }
+    else if (hasLeftDock && !showLeftDock_)
+    {
+        if (dockPanel_->leftDockComponent() != nullptr)
+            dockPanel_->leftDockComponent()->setVisible(false);
+        if (leftDockSplitter_ != nullptr)
+            leftDockSplitter_->setVisible(false);
+        leftDockOpenBtn_.setVisible(true);
+        leftDockOpenBtn_.setBounds(0, contentY, kEdgeOpenStripW, totalH);
+        centerX = kEdgeOpenStripW;
+    }
+    else
+    {
+        leftDockOpenBtn_.setVisible(false);
+        if (dockPanel_ != nullptr && dockPanel_->leftDockComponent() != nullptr)
+            dockPanel_->leftDockComponent()->setVisible(false);
+        if (leftDockSplitter_ != nullptr)
+            leftDockSplitter_->setVisible(false);
+    }
+
+    const bool hasRightDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Right));
+    if (hasRightDock && showRightDock_)
+    {
+        rightDockOpenBtn_.setVisible(false);
+        const int availForRight = std::max(200, (rightEdge - centerX) * 42 / 100);
+        const int rw = std::clamp(rightDockWidth_, 200, availForRight);
+        if (auto* rightDock = dockPanel_->rightDockComponent())
+        {
+            rightDock->setVisible(true);
+            rightDock->setBounds(rightEdge - rw, contentY, rw, totalH);
+        }
+        if (rightDockSplitter_ != nullptr)
+        {
+            rightDockSplitter_->setVisible(true);
+            rightDockSplitter_->setBounds(rightEdge - rw - kSideSplitterW, contentY, kSideSplitterW, totalH);
+        }
+        rightEdge -= (rw + kSideSplitterW);
+    }
+    else if (hasRightDock && !showRightDock_)
+    {
+        if (dockPanel_->rightDockComponent() != nullptr)
+            dockPanel_->rightDockComponent()->setVisible(false);
+        if (rightDockSplitter_ != nullptr)
+            rightDockSplitter_->setVisible(false);
+        rightDockOpenBtn_.setVisible(true);
+        rightDockOpenBtn_.setBounds(rightEdge - kEdgeOpenStripW, contentY, kEdgeOpenStripW, totalH);
+        rightEdge -= kEdgeOpenStripW;
+    }
+    else
+    {
+        rightDockOpenBtn_.setVisible(false);
+        if (dockPanel_ != nullptr && dockPanel_->rightDockComponent() != nullptr)
+            dockPanel_->rightDockComponent()->setVisible(false);
+        if (rightDockSplitter_ != nullptr)
+            rightDockSplitter_->setVisible(false);
+    }
+
+    const int centerW = std::max(280, rightEdge - centerX);
 
     int timelineH = totalH;
-    if (showBrowser_ && dockPanel_ != nullptr)
+    const bool hasBottomTabs = (dockPanel_ != nullptr &&
+                                dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Bottom));
+    if (hasBottomTabs && showBrowser_)
     {
+        bottomDockOpenBtn_.setVisible(false);
         const int maxBrowserH = std::max(140, totalH * 65 / 100);
         const int clampedBrowserH = std::clamp(browserHeight_, 140, maxBrowserH);
         timelineH = std::max(100, totalH - clampedBrowserH - kBrowserSplitterH);
@@ -4899,14 +5623,24 @@ void PatternView::resized()
         if (browserSplitter_ != nullptr)
         {
             browserSplitter_->setVisible(true);
-            browserSplitter_->setBounds(0, contentY + timelineH, getWidth(), kBrowserSplitterH);
+            browserSplitter_->setBounds(centerX, contentY + timelineH, centerW, kBrowserSplitterH);
         }
         dockPanel_->setVisible(true);
-        dockPanel_->setBounds(0, contentY + timelineH + kBrowserSplitterH, getWidth(),
+        dockPanel_->setBounds(centerX, contentY + timelineH + kBrowserSplitterH, centerW,
                               std::max(0, totalH - timelineH - kBrowserSplitterH));
+    }
+    else if (hasBottomTabs && !showBrowser_)
+    {
+        if (browserSplitter_ != nullptr)
+            browserSplitter_->setVisible(false);
+        dockPanel_->setVisible(false);
+        timelineH = std::max(100, totalH - kBottomOpenStripH);
+        bottomDockOpenBtn_.setVisible(true);
+        bottomDockOpenBtn_.setBounds(centerX, contentY + timelineH, centerW, kBottomOpenStripH);
     }
     else
     {
+        bottomDockOpenBtn_.setVisible(false);
         if (browserSplitter_ != nullptr)
             browserSplitter_->setVisible(false);
         if (dockPanel_ != nullptr)
@@ -4914,38 +5648,46 @@ void PatternView::resized()
     }
 
     const int masterLaneH =
-        (masterBusLane_ != nullptr && timelineH > MasterBusLane::kHeight + 60) ? MasterBusLane::kHeight : 0;
-    const int tracksTimelineH = std::max(40, timelineH - masterLaneH);
+        (masterBusLane_ != nullptr && timelineH >= MasterBusLane::kHeight + 60) ? MasterBusLane::kHeight : 0;
+    const int tracksTimelineH = std::max(0, timelineH - masterLaneH);
 
     const int maxHeaderW =
-        std::min(TrackHeaderList::kMaxHeaderWidth, std::max(TrackHeaderList::kMinHeaderWidth, getWidth() - 220));
+        std::min(TrackHeaderList::kMaxHeaderWidth, std::max(TrackHeaderList::kMinHeaderWidth, centerW - 180));
     const int headerW = std::clamp(trackHeaderWidth_, TrackHeaderList::kMinHeaderWidth, maxHeaderW);
-    trackHeadersViewport_->setBounds(0, contentY, headerW, tracksTimelineH);
+    trackHeadersViewport_->setBounds(centerX, contentY, headerW, tracksTimelineH);
 
     if (headerSplitter_ != nullptr)
     {
         headerSplitter_->setVisible(true);
-        headerSplitter_->setBounds(headerW, contentY, kHeaderSplitterW, tracksTimelineH);
+        headerSplitter_->setBounds(centerX + headerW, contentY, kHeaderSplitterW, tracksTimelineH);
     }
 
-    const int gridX = headerW + kHeaderSplitterW;
-    const int gridW = std::max(0, getWidth() - gridX);
+    const int gridX = centerX + headerW + kHeaderSplitterW;
+    const int gridW = std::max(0, centerX + centerW - gridX);
     gridViewport_->setBounds(gridX, contentY, gridW, tracksTimelineH);
 
     if (masterBusLane_ != nullptr)
     {
         masterBusLane_->setVisible(masterLaneH > 0);
         masterBusLane_->setLayoutMetrics(headerW, kHeaderSplitterW);
-        masterBusLane_->setBounds(0, contentY + tracksTimelineH, getWidth(), masterLaneH);
+        masterBusLane_->setBounds(centerX, contentY + tracksTimelineH, centerW, masterLaneH);
         masterBusLane_->setScrollX(gridViewport_->getViewPositionX());
         masterBusLane_->repaint();
     }
 
     if (headerCorner_ != nullptr)
     {
-        headerCorner_->setBounds(0, contentY, headerW, PatternGrid::kRulerHeight);
-        patternTitle_.setBounds(10, contentY + 4, std::max(40, headerW - 20), PatternGrid::kRulerHeight - 8);
+        headerCorner_->setBounds(centerX, contentY, headerW, PatternGrid::kRulerHeight);
+        constexpr int kAddTrackW = 70;
+        constexpr int kAddMidiW = 58;
+        constexpr int kBtnGap = 4;
+        const int rightBtnsW = kAddTrackW + kBtnGap + kAddMidiW;
+        patternTitle_.setBounds(centerX + 10, contentY + 4, std::max(40, headerW - rightBtnsW - 22), PatternGrid::kRulerHeight - 8);
         patternTitle_.toFront(false);
+        addMidiTrackButton_.setBounds(centerX + headerW - kAddMidiW - 6, contentY + 5, kAddMidiW, PatternGrid::kRulerHeight - 10);
+        addMidiTrackButton_.toFront(false);
+        addTrackButton_.setBounds(centerX + headerW - rightBtnsW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
+        addTrackButton_.toFront(false);
     }
 
     if (ruler_ != nullptr)

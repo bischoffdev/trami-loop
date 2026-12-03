@@ -32,6 +32,7 @@ juce_add_gui_app(TramiLoop
     VERSION      "${PROJECT_VERSION}"
     ICON_BIG     "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icon-512.png"
     ICON_SMALL   "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icon-128.png"
+    DOCUMENT_EXTENSIONS "trami" "acd" "acd-zip" "acp" "acp-zip"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "TramiLoop uses audio input to record tracks."
     HARDENED_RUNTIME_ENABLED TRUE
@@ -59,9 +60,12 @@ target_sources(TramiLoop PRIVATE
     ui/PluginRackDialog.cpp
     ui/SampleBrowserPanel.cpp
     ui/WaveEditorPanel.cpp
+    ui/PianoRollPanel.cpp
+    ui/VirtualMidiKeyboardWindow.cpp
     ui/MixerPanel.cpp
     ui/FxRackPanel.cpp
     ui/BottomDockPanel.cpp
+    ui/LayoutManager.cpp
     ui/PatternView.cpp
     ui/ArrangerGrid.cpp
     ui/ArrangerTrackHeader.cpp

@@ -81,6 +81,10 @@ public:
     // --- Clips ---------------------------------------------------------------
     std::optional<ClipId> placeClip(PatternId pattern, int track, SampleId sample, double startStep,
                                     double lengthSteps = 0.0, double offsetSteps = 0.0);
+    std::optional<ClipId> placeMidiClip(PatternId pattern, int track, double startStep,
+                                        double lengthSteps = static_cast<double>(kStepsPerBar));
+    bool setClipMidiNotes(PatternId pattern, ClipId clip, std::vector<MidiNote> notes);
+    bool setClipMidiCC(PatternId pattern, ClipId clip, std::vector<MidiCCEvent> cc);
     bool resizeClip(PatternId pattern, ClipId clip, double newStartStep, double newLengthSteps, double newOffsetSteps);
     bool setClipEnvelope(PatternId pattern, ClipId clip, float gain, float fadeInSteps, float fadeOutSteps);
     bool setClipVolumeEnvelope(PatternId pattern, ClipId clip, std::vector<EnvelopePoint> points);
@@ -101,7 +105,10 @@ public:
     bool setMasterAutomation(PatternId pattern, std::vector<EnvelopePoint> points);
     bool setClipFxChain(PatternId pattern, ClipId clip, std::vector<PluginSlot> chain);
     bool setTrackFxChain(PatternId pattern, int trackIndex, std::vector<PluginSlot> chain);
+    bool setTrackInstrument(PatternId pattern, int trackIndex, std::optional<PluginSlot> instrument);
     bool setPatternTrackColor(PatternId pattern, int trackIndex, std::uint32_t colorArgb);
+    bool setPatternTrackDrumMode(PatternId pattern, int trackIndex, bool drumMode);
+    bool patternTrackDrumMode(PatternId pattern, int trackIndex) const noexcept;
     bool setMasterFxChain(PatternId pattern, std::vector<PluginSlot> chain);
     int addMarker(PatternId pattern, double step, std::string name);
     bool moveMarker(PatternId pattern, int markerId, double newStep);
@@ -111,6 +118,7 @@ public:
     bool replaceTrackSample(PatternId pattern, int track, SampleId newSampleId);
     SampleId patternTrackSample(PatternId pattern, int track) const noexcept;
     int addTrackToPattern(PatternId pattern, SampleId sample = {});
+    int addMidiTrackToPattern(PatternId pattern, std::string name = {});
     bool removeTrackFromPattern(PatternId pattern, int trackIndex);
     int duplicateTrackInPattern(PatternId pattern, int trackIndex);
     bool movePatternTrack(PatternId pattern, int fromIndex, int toIndex);
@@ -121,6 +129,7 @@ public:
     bool setPatternTrackInput(PatternId pattern, int trackIndex, int inputChannel, bool stereo);
     int patternTrackInputChannel(PatternId pattern, int trackIndex) const noexcept;
     bool patternTrackInputStereo(PatternId pattern, int trackIndex) const noexcept;
+    bool setPatternTrackMidiInput(PatternId pattern, int trackIndex, std::string deviceId, int channel, bool monitor);
 
     // --- Arrangement ---------------------------------------------------------
     std::optional<BlockId> placeBlock(int arrangerTrack, PatternId pattern, int startBar);

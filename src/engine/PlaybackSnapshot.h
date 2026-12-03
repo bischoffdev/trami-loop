@@ -75,6 +75,16 @@ struct PlaybackEvent
     int panEnvCount = 0;
 };
 
+/// One resolved MIDI message scheduled at an exact sample position on the playback timeline.
+struct PlaybackMidiEvent
+{
+    std::int64_t samplePosition = 0;
+    int track = 0;
+    std::uint8_t status = 0; ///< e.g. 0x90|ch NoteOn, 0x80|ch NoteOff, 0xB0|ch CC
+    std::uint8_t data1 = 0;  ///< Note number or CC number
+    std::uint8_t data2 = 0;  ///< Velocity or CC value
+};
+
 struct TrackMixSnapshot
 {
     float volume = 1.0f;
@@ -82,15 +92,20 @@ struct TrackMixSnapshot
     bool muted = false;
     bool solo = false;
     int manualLatencySamples = 0;  ///< Per-channel manual latency offset in samples
-    int fxLatencySamples = 0;      ///< Active track FX chain latency in samples
+    int fxLatencySamples = 0;      ///< Active track FX + instrument latency in samples
     int maxClipLatencySamples = 0; ///< Max active clip FX latency among clips on this track
+    bool isMidi = false;           ///< True for TrackType::Midi tracks
+    bool midiArmed = false;        ///< True when MIDI track is armed for recording
+    bool midiMonitor = true;       ///< True when MIDI track monitors live MIDI input
+    int midiInputChannel = 0;      ///< 0 = Omni, 1..16 = channel filter
 };
 
 /// Immutable, fully resolved description of what the audio thread plays.
 /// Built on the message thread from the Song; the audio thread only reads it.
 struct PlaybackSnapshot
 {
-    std::vector<PlaybackEvent> events; ///< Sorted by startSample.
+    std::vector<PlaybackEvent> events;         ///< Audio events sorted by startSample.
+    std::vector<PlaybackMidiEvent> midiEvents; ///< MIDI events sorted by samplePosition (NoteOff before NoteOn on ties).
     std::int64_t lengthSamples = 0;
     std::int64_t loopStartSample = 0;
     std::int64_t loopEndSample = 0;

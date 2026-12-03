@@ -369,6 +369,62 @@ void TramiLookAndFeel::drawScrollbar(juce::Graphics& g, juce::ScrollBar& /*scrol
     }
 }
 
+void TramiLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
+                                        float sliderPosProportional, float rotaryStartAngle, float rotaryEndAngle,
+                                        juce::Slider& slider)
+{
+    const float size = static_cast<float>(std::min(width, height));
+    if (size < 6.0f)
+        return;
+
+    const float cx = static_cast<float>(x) + static_cast<float>(width) * 0.5f;
+    const float cy = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
+    const float outerR = size * 0.5f - 1.5f;
+    const float trackThickness = std::clamp(size * 0.14f, 2.2f, 4.0f);
+    const float trackR = outerR - trackThickness * 0.5f;
+
+    const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
+    const bool isBipolar = (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0);
+    const float centerAngle = rotaryStartAngle + 0.5f * (rotaryEndAngle - rotaryStartAngle);
+
+    // 1. Outer recessed arc track
+    juce::Path bgArc;
+    bgArc.addCentredArc(cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+    g.setColour(juce::Colour(0xff4a4f59));
+    g.strokePath(bgArc, juce::PathStrokeType(trackThickness, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+
+    // 2. Active value arc (bipolar from 12 o'clock center for Pan, or from start for unipolar)
+    const float arcFrom = isBipolar ? std::min(centerAngle, angle) : rotaryStartAngle;
+    const float arcTo = isBipolar ? std::max(centerAngle, angle) : angle;
+    if (std::abs(arcTo - arcFrom) > 0.015f)
+    {
+        juce::Path valArc;
+        valArc.addCentredArc(cx, cy, trackR, trackR, 0.0f, arcFrom, arcTo, true);
+        g.setColour(Palette::accent);
+        g.strokePath(valArc, juce::PathStrokeType(trackThickness, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+    }
+
+    // 3. Inner dark circular knob body with crisp light-grey rim
+    const float innerR = std::max(2.0f, trackR - trackThickness * 0.65f);
+    const bool isHover = slider.isMouseOverOrDragging();
+    g.setColour(isHover ? juce::Colour(0xff383c46) : juce::Colour(0xff2e3139));
+    g.fillEllipse(cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
+
+    const float rimStroke = std::clamp(size * 0.065f, 1.1f, 2.0f);
+    g.setColour(isHover ? juce::Colour(0xffb8bec9) : juce::Colour(0xff969ca6));
+    g.drawEllipse(cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, rimStroke);
+
+    // 4. Crisp white radial indicator tick (points straight up at 12 o'clock when centered)
+    const float tickW = std::clamp(size * 0.095f, 1.6f, 2.6f);
+    const float tickLen = innerR * 0.56f;
+    const float tickTopOffset = innerR * 0.22f;
+    juce::Path tick;
+    tick.addRoundedRectangle(-tickW * 0.5f, -innerR + tickTopOffset, tickW, tickLen, tickW * 0.35f);
+    tick.applyTransform(juce::AffineTransform::rotation(angle).translated(cx, cy));
+    g.setColour(juce::Colours::white);
+    g.fillPath(tick);
+}
+
 void TramiLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height)
 {
     const auto r = juce::Rectangle<float>(0.5f, 0.5f, static_cast<float>(width) - 1.0f, static_cast<float>(height) - 1.0f);

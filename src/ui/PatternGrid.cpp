@@ -3,6 +3,7 @@
 #include "model/Timing.h"
 #include "ui/DAWTrackControls.h"
 #include "ui/TramiLookAndFeel.h"
+#include "ui/VirtualMidiKeyboardWindow.h"
 
 #include <algorithm>
 #include <cmath>
@@ -219,9 +220,12 @@ juce::Colour PatternGrid::sampleColour(SampleId id) const
 
 double PatternGrid::clipSpan(const Clip& clip, int trackIndex) const
 {
+    if (clip.isMidi())
+        return (clip.lengthSteps > 0.0) ? clip.lengthSteps : static_cast<double>(song_.stepsPerBar());
+
     const Sample* sample = song_.findSample(clip.sampleId);
     if (sample == nullptr)
-        return static_cast<double>(rasterSteps_);
+        return (clip.lengthSteps > 0.0) ? clip.lengthSteps : 2.0;
 
     SampleKind kind = sample->kind;
     if (trackIndex >= 0)
@@ -265,7 +269,7 @@ double PatternGrid::clipSpan(const Clip& clip, int trackIndex) const
 
     const double stepSec = 60.0 / song_.bpm() / kStepsPerBeat;
     const double naturalSteps = sample->durationSeconds / stepSec;
-    return std::max(static_cast<double>(rasterSteps_), naturalSteps);
+    return std::max(1.0, naturalSteps);
 }
 
 int PatternGrid::stepToX(double step) const
@@ -759,12 +763,13 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
             const juce::String mText = juce::String(m.id) + ": " + juce::String(m.name);
             const int flagW = std::clamp(static_cast<int>(mText.length()) * 6 + 14, 34, 110);
 
-            g.setColour(juce::Colour(0xfff59e0b));
+            const bool isSelected = (m.id == selectedMarkerId_);
+            g.setColour(isSelected ? juce::Colour(0xfffbbf24) : juce::Colour(0xfff59e0b));
             g.drawVerticalLine(mx, 14.0f, static_cast<float>(kRulerHeight));
             const auto flagRect = juce::Rectangle<float>(static_cast<float>(mx + 1), 16.0f, static_cast<float>(flagW), 16.0f);
             g.fillRoundedRectangle(flagRect, 3.5f);
-            g.setColour(juce::Colours::white.withAlpha(0.75f));
-            g.drawRoundedRectangle(flagRect, 3.5f, 1.0f);
+            g.setColour(isSelected ? juce::Colours::white : juce::Colours::white.withAlpha(0.75f));
+            g.drawRoundedRectangle(flagRect, 3.5f, isSelected ? 2.0f : 1.0f);
             g.setColour(juce::Colour(0xff111827));
             g.drawText(mText, flagRect.toNearestInt().reduced(4, 0), juce::Justification::centredLeft, true);
         }
@@ -1067,15 +1072,63 @@ void PatternGrid::paint(juce::Graphics& g)
                                          fBounds.getRight() - clipRadius * 0.7f);
                 }
 
-                // Waveform (deep saturated shade of the clip's own hue, above the bottom bar)
+                // Waveform or MIDI note preview (above the bottom bar)
                 const Sample* sample = song_.findSample(clip.sampleId);
-                const bool isMissingSample = (sample != nullptr && sample->missing);
+                const bool isMissingSample = (!clip.isMidi() && sample != nullptr && sample->missing);
                 const bool hasFooterBar = (!isMissingSample && bounds.getHeight() >= 30 && bounds.getWidth() >= 24);
                 const int waveTop = bounds.getY() + 3;
                 const int waveBot = bounds.getBottom() - (hasFooterBar ? (kClipFooterH + 2) : 4);
                 const int waveH = std::max(6, waveBot - waveTop);
-                auto rawAudio = stretchCache_.getRawAudio(clip.sampleId);
-                if (!isMissingSample && rawAudio != nullptr && rawAudio->numFrames() > 0 && bounds.getWidth() > 4)
+
+                if (clip.isMidi() && bounds.getWidth() > 4)
+                {
+                    g.saveState();
+                    g.reduceClipRegion(bounds.reduced(3, 2));
+                    if (!clip.midiNotes.empty() && span > 1e-6)
+                    {
+                        int minN = 127;
+                        int maxN = 0;
+                        for (const auto& mn : clip.midiNotes)
+                        {
+                            minN = std::min(minN, static_cast<int>(mn.note));
+                            maxN = std::max(maxN, static_cast<int>(mn.note));
+                        }
+                        if (maxN - minN < 12)
+                        {
+                            const int mid = (minN + maxN) / 2;
+                            minN = std::max(0, mid - 6);
+                            maxN = std::min(127, mid + 6);
+                        }
+                        const float pitchSpan = static_cast<float>(std::max(1, maxN - minN + 1));
+                        const float noteH = std::clamp(static_cast<float>(waveH) / pitchSpan, 2.0f, 6.0f);
+                        const float innerW = static_cast<float>(bounds.getWidth() - 6);
+                        const float innerX = static_cast<float>(bounds.getX() + 3);
+
+                        g.setColour(juce::Colours::white.withAlpha(0.88f));
+                        for (const auto& mn : clip.midiNotes)
+                        {
+                            const double relStart = mn.startStep - renderOffset;
+                            const double relEnd = relStart + mn.lengthSteps;
+                            if (relEnd <= 0.0 || relStart >= span)
+                                continue;
+                            const float x0 = innerX + static_cast<float>(std::clamp(relStart / span, 0.0, 1.0)) * innerW;
+                            const float x1 = innerX + static_cast<float>(std::clamp(relEnd / span, 0.0, 1.0)) * innerW;
+                            const float normPitch = static_cast<float>(mn.note - minN) / pitchSpan;
+                            const float ny = static_cast<float>(waveBot) - normPitch * static_cast<float>(waveH - noteH) - noteH;
+                            g.fillRoundedRectangle(x0, ny, std::max(2.0f, x1 - x0), noteH, 1.0f);
+                        }
+                    }
+                    else if (bounds.getWidth() >= 48)
+                    {
+                        g.setColour(juce::Colours::white.withAlpha(0.5f));
+                        g.setFont(Typography::regular(10.0f));
+                        g.drawText("MIDI (Double-click)", bounds.reduced(6, 2), juce::Justification::centred, false);
+                    }
+                    g.restoreState();
+                }
+
+                auto rawAudio = clip.isMidi() ? nullptr : stretchCache_.getRawAudio(clip.sampleId);
+                if (!clip.isMidi() && !isMissingSample && rawAudio != nullptr && rawAudio->numFrames() > 0 && bounds.getWidth() > 4)
                 {
                     double fullSampleSteps = span;
                     if (sample != nullptr)
@@ -1801,6 +1854,48 @@ void PatternGrid::paint(juce::Graphics& g)
             g.setColour(juce::Colour(0xff7f1d1d).withAlpha(0.78f));
             g.fillRoundedRectangle(rf, 6.0f);
 
+            // Live MIDI notes drawn in real time while recording a MIDI track
+            if (!liveRecording_.midiNotes.empty() && liveRecording_.lengthSteps > 1e-6)
+            {
+                const auto noteBounds = rBounds.reduced(3, 5);
+                int minN = 127;
+                int maxN = 0;
+                for (const auto& mn : liveRecording_.midiNotes)
+                {
+                    minN = std::min(minN, static_cast<int>(mn.note));
+                    maxN = std::max(maxN, static_cast<int>(mn.note));
+                }
+                if (maxN - minN < 12)
+                {
+                    const int mid = (minN + maxN) / 2;
+                    minN = std::max(0, mid - 6);
+                    maxN = std::min(127, mid + 6);
+                }
+                const float pitchSpan = static_cast<float>(std::max(1, maxN - minN + 1));
+                const float noteH = std::clamp(static_cast<float>(noteBounds.getHeight()) / pitchSpan, 2.5f, 6.0f);
+                const float innerW = static_cast<float>(std::max(1, noteBounds.getWidth()));
+                const float innerX = static_cast<float>(noteBounds.getX());
+                const float botY = static_cast<float>(noteBounds.getBottom());
+                const float availH = std::max(1.0f, static_cast<float>(noteBounds.getHeight()) - noteH);
+
+                g.saveState();
+                g.reduceClipRegion(noteBounds);
+                g.setColour(juce::Colours::white.withAlpha(0.92f));
+                for (const auto& mn : liveRecording_.midiNotes)
+                {
+                    const double rel0 = mn.startStep;
+                    const double rel1 = rel0 + std::max(0.125, mn.lengthSteps);
+                    if (rel1 <= 0.0 || rel0 >= liveRecording_.lengthSteps)
+                        continue;
+                    const float x0 = innerX + static_cast<float>(std::clamp(rel0 / liveRecording_.lengthSteps, 0.0, 1.0)) * innerW;
+                    const float x1 = innerX + static_cast<float>(std::clamp(rel1 / liveRecording_.lengthSteps, 0.0, 1.0)) * innerW;
+                    const float normPitch = static_cast<float>(mn.note - minN) / pitchSpan;
+                    const float ny = botY - normPitch * availH - noteH;
+                    g.fillRoundedRectangle(x0, ny, std::max(2.5f, x1 - x0), noteH, 1.2f);
+                }
+                g.restoreState();
+            }
+
             // Live waveform drawn from captured peak buckets
             const auto& peaks = liveRecording_.peaks;
             if (!peaks.empty())
@@ -1947,6 +2042,33 @@ void PatternGrid::paint(juce::Graphics& g)
         g.fillRect(mr);
         g.setColour(Palette::accent.withAlpha(0.9f));
         g.drawRect(mr.toFloat(), 1.0f);
+    }
+
+    // Empty-state onboarding hint when the timeline has no clips yet
+    bool hasAnyClips = false;
+    for (const auto& trk : pat->tracks)
+    {
+        if (!trk.clips.empty())
+        {
+            hasAnyClips = true;
+            break;
+        }
+    }
+    if (!hasAnyClips && !liveRecording_.active && dragHoverTrack_ < 0)
+    {
+        const auto visBounds = g.getClipBounds();
+        const int hintY = std::max(kRulerHeight + 24, visBounds.getY() + visBounds.getHeight() / 2 - 22);
+        const int hintW = std::min(500, std::max(240, visBounds.getWidth() - 40));
+        const int hintX = visBounds.getX() + (visBounds.getWidth() - hintW) / 2;
+        const juce::Rectangle<int> hintRect(hintX, hintY, hintW, 44);
+        g.setColour(Palette::surface.withAlpha(0.75f));
+        g.fillRoundedRectangle(hintRect.toFloat(), 6.0f);
+        g.setColour(Palette::gridLine.withAlpha(0.6f));
+        g.drawRoundedRectangle(hintRect.toFloat(), 6.0f, 1.0f);
+        g.setColour(Palette::textDim);
+        g.setFont(Typography::regular(12.5f));
+        g.drawText("Drop audio loops here, double-click a lane to create a clip, or click + Track / + MIDI",
+                   hintRect.reduced(12, 4), juce::Justification::centred, true);
     }
 
     // 6. Floating HUD badge when dragging envelope handles or clip
@@ -2413,8 +2535,11 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             juce::PopupMenu m;
             if (hitMarkerId >= 0)
             {
-                m.addItem(11, "Edit / Rename Marker...");
-                m.addItem(12, "Delete Marker");
+                selectedMarkerId_ = hitMarkerId;
+                selectedClips_.clear();
+                repaint();
+                m.addItem(11, "Marker Properties...");
+                m.addItem(12, "Delete Marker (Del)");
                 m.addSeparator();
             }
             m.addItem(10, "Add Timeline Marker Here (M)");
@@ -2498,6 +2623,9 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             {
                 if (mk.id == hitMarkerId)
                 {
+                    selectedMarkerId_ = mk.id;
+                    selectedClips_.clear();
+                    grabKeyboardFocus();
                     rulerDragMode_ = RulerDragMode::MoveMarker;
                     rulerDragStartScreenPos_ = e.getScreenPosition();
                     draggingMarkerId_ = mk.id;
@@ -2507,6 +2635,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
                 }
             }
         }
+        selectedMarkerId_ = -1;
 
         // Top 11px of ruler (blue loop bar): Paint loop region directly (or drag start/end edge handles)
         if (my <= 11)
@@ -2557,6 +2686,12 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             rulerDragAnchorViewportX_ = vp != nullptr ? e.getEventRelativeTo(vp).getPosition().x : e.getPosition().x;
         }
         return;
+    }
+
+    if (selectedMarkerId_ >= 0)
+    {
+        selectedMarkerId_ = -1;
+        repaint();
     }
 
     if (isNearPlayhead)
@@ -3919,9 +4054,20 @@ void PatternGrid::itemDropped(const SourceDetails& dragSourceDetails)
 
 bool PatternGrid::keyPressed(const juce::KeyPress& key)
 {
+    const auto vkbMods = key.getModifiers();
+    if (!vkbMods.isCommandDown() && !vkbMods.isCtrlDown() && !vkbMods.isAltDown())
+    {
+        if (auto* vkb = VirtualMidiKeyboardWindow::activeInstance(); vkb != nullptr && vkb->isVisible())
+        {
+            if (vkb->handleForwardedKeyPressed(key))
+                return true;
+        }
+    }
+
     if (key.getKeyCode() == juce::KeyPress::escapeKey)
     {
         selectedClips_.clear();
+        selectedMarkerId_ = -1;
         cursorTrack_ = -1;
         cursorStep_ = -1;
         repaint();
@@ -3930,6 +4076,14 @@ bool PatternGrid::keyPressed(const juce::KeyPress& key)
 
     if (key.getKeyCode() == juce::KeyPress::deleteKey || key.getKeyCode() == juce::KeyPress::backspaceKey)
     {
+        if (selectedMarkerId_ >= 0)
+        {
+            const int mkId = selectedMarkerId_;
+            selectedMarkerId_ = -1;
+            listener_.markerDeleteRequested(mkId);
+            repaint();
+            return true;
+        }
         if (!selectedClips_.empty())
         {
             const auto toDelete = selectedClips_;

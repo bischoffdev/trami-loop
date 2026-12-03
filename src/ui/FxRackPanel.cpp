@@ -281,7 +281,7 @@ public:
             if (slot_.latencySamples > 0)
             {
                 if (fmt.isNotEmpty())
-                    fmt += " · ";
+                    fmt += " | ";
                 fmt += juce::String(slot_.latencySamples) + " smp";
             }
             const float pillW = (slot_.latencySamples > 0) ? 104.0f : 50.0f;
@@ -468,17 +468,18 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
     addAndMakeVisible(switchPartnerButton_);
 
     pdcToggleButton_.setClickingTogglesState(true);
-    pdcToggleButton_.setToggleState(song_.pdcEnabled(), juce::dontSendNotification);
-    pdcToggleButton_.setColour(juce::TextButton::buttonOnColourId, Palette::accent.withAlpha(0.35f));
-    pdcToggleButton_.setColour(juce::TextButton::textColourOnId, Palette::accent);
-    pdcToggleButton_.setTooltip("Plugin Delay Compensation (PDC): Automatically time-align channels for plugin & channel latency");
+    pdcToggleButton_.setToggleState(!song_.pdcEnabled(), juce::dontSendNotification);
+    pdcToggleButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffb45309));
+    pdcToggleButton_.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+    pdcToggleButton_.setTooltip("Low-Latency Mode: Temporarily turns off automatic Plugin Delay Compensation (PDC) so live recording feels responsive.");
     pdcToggleButton_.onClick = [this]()
     {
         if (onPushUndo)
             onPushUndo();
-        const bool on = pdcToggleButton_.getToggleState();
-        song_.setPdcEnabled(on);
-        engine_.sequencer().setPdcEnabled(on);
+        const bool lowLatencyOn = pdcToggleButton_.getToggleState();
+        const bool pdcOn = !lowLatencyOn;
+        song_.setPdcEnabled(pdcOn);
+        engine_.sequencer().setPdcEnabled(pdcOn);
         rebuildRackModules();
         if (onChainModified)
             onChainModified();
@@ -845,7 +846,7 @@ void FxRackPanel::loadChainFromModel()
         }
     }
 
-    pdcToggleButton_.setToggleState(song_.pdcEnabled(), juce::dontSendNotification);
+    pdcToggleButton_.setToggleState(!song_.pdcEnabled(), juce::dontSendNotification);
     rebuildRackModules();
     updateNavigationControls();
     repaint();
@@ -1100,11 +1101,28 @@ void FxRackPanel::rebuildRackModules()
     const int projLat = song_.totalProjectLatencySamples(patternId_);
     const double sr = std::max(8000.0, engine_.sampleRate());
     const double projMs = (static_cast<double>(projLat) * 1000.0) / sr;
-    pdcToggleButton_.setButtonText(projLat > 0 ? ("PDC (" + juce::String(projLat) + " smp)") : "PDC");
-    pdcToggleButton_.setTooltip("Plugin Delay Compensation: " + juce::String(song_.pdcEnabled() ? "ON" : "OFF") +
-                                " | Chain Latency: " + juce::String(chainLat) + " smp" +
-                                " | Total Project PDC: " + juce::String(projLat) + " smp (" +
-                                juce::String(projMs, 1) + " ms)");
+    const bool lowLatencyOn = !song_.pdcEnabled();
+
+    if (lowLatencyOn)
+    {
+        pdcToggleButton_.setButtonText("Low Latency: ON");
+        pdcToggleButton_.setTooltip(
+            "Low-Latency Mode is ON (Plugin Delay Compensation is temporarily disabled for responsive live recording).\n"
+            "Click to turn OFF and re-enable automatic track delay alignment for mixing/playback.\n"
+            "This chain: " + juce::String(chainLat) + " smp  |  Uncompensated project delay: " +
+            juce::String(projLat) + " smp (" + juce::String(projMs, 1) + " ms)");
+    }
+    else
+    {
+        pdcToggleButton_.setButtonText(projLat > 0
+                                           ? ("Low Latency (" + juce::String(projMs, 1) + "ms)")
+                                           : "Low Latency");
+        pdcToggleButton_.setTooltip(
+            "Delay Compensation is ON - tracks are automatically time-aligned.\n"
+            "Click to enable Low-Latency Mode when recording live MIDI or audio to reduce monitoring lag.\n"
+            "This chain: " + juce::String(chainLat) + " smp  |  Total plugin delay: " +
+            juce::String(projLat) + " smp (" + juce::String(projMs, 1) + " ms)");
+    }
 }
 
 void FxRackPanel::layoutRackModules()
@@ -1176,7 +1194,7 @@ void FxRackPanel::resized()
 
     bypassAllButton_.setBounds(topBar.removeFromRight(84));
     topBar.removeFromRight(6);
-    pdcToggleButton_.setBounds(topBar.removeFromRight(92));
+    pdcToggleButton_.setBounds(topBar.removeFromRight(124));
     topBar.removeFromRight(6);
 
     if (switchPartnerButton_.isVisible())

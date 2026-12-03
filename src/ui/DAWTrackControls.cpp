@@ -167,10 +167,23 @@ DAWInputButton::DAWInputButton()
 void DAWInputButton::setInputState(int inputChannel, bool stereo, bool armed)
 {
     const int clampedCh = std::max(0, inputChannel);
-    if (inputChannel_ != clampedCh || stereo_ != stereo || armed_ != armed)
+    if (midiMode_ || inputChannel_ != clampedCh || stereo_ != stereo || armed_ != armed)
     {
+        midiMode_ = false;
         inputChannel_ = clampedCh;
         stereo_ = stereo;
+        armed_ = armed;
+        repaint();
+    }
+}
+
+void DAWInputButton::setMidiInputState(int midiChannel, bool armed)
+{
+    const int clampedCh = std::clamp(midiChannel, 0, 16);
+    if (!midiMode_ || midiChannel_ != clampedCh || armed_ != armed)
+    {
+        midiMode_ = true;
+        midiChannel_ = clampedCh;
         armed_ = armed;
         repaint();
     }
@@ -190,33 +203,55 @@ void DAWInputButton::paint(juce::Graphics& g)
     g.setColour(borderCol);
     g.drawRoundedRectangle(r, radius, 1.0f);
 
-    // Icon: single ring = mono source, two interlocking rings = stereo source
-    const juce::Colour iconCol = armed_
-        ? juce::Colour(0xffffb4ab)
-        : (stereo_ ? juce::Colour(0xff7dd3fc) : juce::Colour(0xfffcd34d));
-    g.setColour(iconCol);
     const float cy = r.getCentreY();
-    const float circleR = 3.4f;
-    const float iconCx = 11.0f;
-    if (!stereo_)
+    if (midiMode_)
     {
-        g.drawEllipse(iconCx - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f, 1.35f);
+        // MIDI 5-pin stylized badge
+        const juce::Colour midiCol = armed_ ? juce::Colour(0xffc084fc) : juce::Colour(0xffa78bfa);
+        g.setColour(midiCol);
+        const float iconCx = 11.0f;
+        g.drawEllipse(iconCx - 4.0f, cy - 4.0f, 8.0f, 8.0f, 1.25f);
+        g.fillEllipse(iconCx - 2.3f, cy - 0.8f, 1.6f, 1.6f);
+        g.fillEllipse(iconCx - 0.8f, cy - 2.2f, 1.6f, 1.6f);
+        g.fillEllipse(iconCx + 0.7f, cy - 0.8f, 1.6f, 1.6f);
+
+        const juce::String text = (midiChannel_ == 0)
+            ? "MIDI All"
+            : ("MIDI " + juce::String(midiChannel_));
+        g.setColour(armed_ ? juce::Colours::white : juce::Colour(0xffdcdce4));
+        g.setFont(Typography::bold(9.5f));
+        g.drawText(text, juce::Rectangle<int>(21, 0, std::max(10, getWidth() - 21 - 12), getHeight()),
+                   juce::Justification::centredLeft, false);
     }
     else
     {
-        const float offset = 2.3f;
-        g.drawEllipse(iconCx - offset - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f, 1.25f);
-        g.drawEllipse(iconCx + offset - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f, 1.25f);
-    }
+        // Icon: single ring = mono source, two interlocking rings = stereo source
+        const juce::Colour iconCol = armed_
+            ? juce::Colour(0xffffb4ab)
+            : (stereo_ ? juce::Colour(0xff7dd3fc) : juce::Colour(0xfffcd34d));
+        g.setColour(iconCol);
+        const float circleR = 3.4f;
+        const float iconCx = 11.0f;
+        if (!stereo_)
+        {
+            g.drawEllipse(iconCx - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f, 1.35f);
+        }
+        else
+        {
+            const float offset = 2.3f;
+            g.drawEllipse(iconCx - offset - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f, 1.25f);
+            g.drawEllipse(iconCx + offset - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f, 1.25f);
+        }
 
-    // Source text: "In 3" (mono) or "In 3+4" (stereo)
-    const juce::String text = stereo_
-        ? ("In " + juce::String(inputChannel_ + 1) + "+" + juce::String(inputChannel_ + 2))
-        : ("In " + juce::String(inputChannel_ + 1));
-    g.setColour(armed_ ? juce::Colours::white : juce::Colour(0xffdcdce4));
-    g.setFont(Typography::bold(9.5f));
-    g.drawText(text, juce::Rectangle<int>(21, 0, std::max(10, getWidth() - 21 - 12), getHeight()),
-               juce::Justification::centredLeft, false);
+        // Source text: "In 3" (mono) or "In 3+4" (stereo)
+        const juce::String text = stereo_
+            ? ("In " + juce::String(inputChannel_ + 1) + "+" + juce::String(inputChannel_ + 2))
+            : ("In " + juce::String(inputChannel_ + 1));
+        g.setColour(armed_ ? juce::Colours::white : juce::Colour(0xffdcdce4));
+        g.setFont(Typography::bold(9.5f));
+        g.drawText(text, juce::Rectangle<int>(21, 0, std::max(10, getWidth() - 21 - 12), getHeight()),
+                   juce::Justification::centredLeft, false);
+    }
 
     // Dropdown chevron
     const float chevX = static_cast<float>(getWidth()) - 6.0f;

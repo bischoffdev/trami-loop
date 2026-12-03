@@ -41,107 +41,143 @@ void IconButton::setActiveColour(juce::Colour colour)
 void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
     auto bounds = getLocalBounds().toFloat().reduced(0.5f);
-    constexpr float radius = 5.5f;
+    constexpr float radius = 4.5f;
     const bool isOn = getToggleState();
+    const bool enabled = isEnabled();
 
-    juce::Colour topCol;
-    juce::Colour botCol;
-    juce::Colour border;
-    juce::Colour iconCol = juce::Colour(0xffe0e0e8);
-    juce::Colour textCol = juce::Colour(0xffe8e8f0);
+    juce::Colour iconCol = juce::Colour(0xffd0d0dc);
+    juce::Colour textCol = juce::Colour(0xffdcdce6);
 
-    if (isOn)
-    {
-        topCol = activeColour_.interpolatedWith(juce::Colour(0xff2c2c34), 0.58f);
-        botCol = activeColour_.interpolatedWith(juce::Colour(0xff1d1d24), 0.70f);
-        border = activeColour_.withAlpha(0.85f);
-        iconCol = activeColour_.brighter(0.25f);
-        textCol = juce::Colours::white;
-    }
-    else if (shouldDrawButtonAsDown)
-    {
-        topCol = juce::Colour(0xff222227);
-        botCol = juce::Colour(0xff2d2d33);
-        border = juce::Colour(0xff121216);
-        iconCol = juce::Colours::white;
-        textCol = juce::Colours::white;
-    }
-    else if (shouldDrawButtonAsHighlighted)
-    {
-        topCol = juce::Colour(0xff4e4e57);
-        botCol = juce::Colour(0xff34343c);
-        border = juce::Colour(0xff686874);
-        iconCol = juce::Colours::white;
-        textCol = juce::Colours::white;
-    }
-    else
-    {
-        topCol = juce::Colour(0xff43434b);
-        botCol = juce::Colour(0xff2a2a30);
-        border = juce::Colour(0xff141418);
-    }
-
-    // Standard DAW colors for key transport icons
-    if (icon_ == Icon::Record)
+    if (flat_)
     {
         if (isOn)
         {
-            topCol = juce::Colour(0xff5a2224);
-            botCol = juce::Colour(0xff3b1517);
-            border = juce::Colour(0xffef5350);
-            iconCol = juce::Colour(0xffff5252);
+            g.setColour(activeColour_.withAlpha(0.22f));
+            g.fillRoundedRectangle(bounds, radius);
+            g.setColour(activeColour_.withAlpha(0.68f));
+            g.drawRoundedRectangle(bounds, radius, 1.0f);
+            iconCol = activeColour_.brighter(0.32f);
+            textCol = juce::Colours::white;
+        }
+        else if (shouldDrawButtonAsDown)
+        {
+            g.setColour(juce::Colours::black.withAlpha(0.24f));
+            g.fillRoundedRectangle(bounds, radius);
+            iconCol = juce::Colours::white;
+            textCol = juce::Colours::white;
+        }
+        else if (shouldDrawButtonAsHighlighted)
+        {
+            g.setColour(juce::Colours::white.withAlpha(0.09f));
+            g.fillRoundedRectangle(bounds, radius);
+            iconCol = juce::Colours::white;
+            textCol = juce::Colours::white;
+        }
+        if (!enabled)
+        {
+            iconCol = iconCol.withMultipliedAlpha(0.35f);
+            textCol = textCol.withMultipliedAlpha(0.35f);
+        }
+    }
+    else
+    {
+        juce::Colour topCol;
+        juce::Colour botCol;
+        juce::Colour border;
+
+        if (isOn)
+        {
+            topCol = activeColour_.interpolatedWith(juce::Colour(0xff2c2c34), 0.58f);
+            botCol = activeColour_.interpolatedWith(juce::Colour(0xff1d1d24), 0.70f);
+            border = activeColour_.withAlpha(0.85f);
+            iconCol = activeColour_.brighter(0.25f);
+            textCol = juce::Colours::white;
+        }
+        else if (shouldDrawButtonAsDown)
+        {
+            topCol = juce::Colour(0xff222227);
+            botCol = juce::Colour(0xff2d2d33);
+            border = juce::Colour(0xff121216);
+            iconCol = juce::Colours::white;
+            textCol = juce::Colours::white;
+        }
+        else if (shouldDrawButtonAsHighlighted)
+        {
+            topCol = juce::Colour(0xff4e4e57);
+            botCol = juce::Colour(0xff34343c);
+            border = juce::Colour(0xff686874);
+            iconCol = juce::Colours::white;
             textCol = juce::Colours::white;
         }
         else
         {
-            iconCol = juce::Colour(0xffe53935);
+            topCol = juce::Colour(0xff43434b);
+            botCol = juce::Colour(0xff2a2a30);
+            border = juce::Colour(0xff141418);
         }
-    }
-    else if (icon_ == Icon::Play && isOn)
-    {
-        topCol = juce::Colour(0xff244830);
-        botCol = juce::Colour(0xff193322);
-        border = juce::Colour(0xff66bb6a);
-        iconCol = juce::Colour(0xff66bb6a);
-        textCol = juce::Colours::white;
-    }
-    else if (icon_ == Icon::Loop && isOn)
-    {
-        topCol = juce::Colour(0xff524222);
-        botCol = juce::Colour(0xff382c16);
-        border = juce::Colour(0xffffca28);
-        iconCol = juce::Colour(0xffffca28);
-        textCol = juce::Colours::white;
-    }
-    else if (icon_ == Icon::Follow && isOn)
-    {
-        topCol = juce::Colour(0xff264354);
-        botCol = juce::Colour(0xff1a2f3d);
-        border = Palette::accent.withAlpha(0.85f);
-        iconCol = Palette::accent;
-        textCol = juce::Colours::white;
-    }
 
-    // Subtle drop shadow underneath button
-    g.setColour(juce::Colours::black.withAlpha(0.28f));
-    g.fillRoundedRectangle(bounds.translated(0.0f, 1.0f), radius);
+        // Standard DAW colors for key transport icons
+        if (icon_ == Icon::Record)
+        {
+            if (isOn)
+            {
+                topCol = juce::Colour(0xff5a2224);
+                botCol = juce::Colour(0xff3b1517);
+                border = juce::Colour(0xffef5350);
+                iconCol = juce::Colour(0xffff5252);
+                textCol = juce::Colours::white;
+            }
+            else
+            {
+                iconCol = juce::Colour(0xffe53935);
+            }
+        }
+        else if (icon_ == Icon::Play && isOn)
+        {
+            topCol = juce::Colour(0xff244830);
+            botCol = juce::Colour(0xff193322);
+            border = juce::Colour(0xff66bb6a);
+            iconCol = juce::Colour(0xff66bb6a);
+            textCol = juce::Colours::white;
+        }
+        else if (icon_ == Icon::Loop && isOn)
+        {
+            topCol = juce::Colour(0xff524222);
+            botCol = juce::Colour(0xff382c16);
+            border = juce::Colour(0xffffca28);
+            iconCol = juce::Colour(0xffffca28);
+            textCol = juce::Colours::white;
+        }
+        else if (icon_ == Icon::Follow && isOn)
+        {
+            topCol = juce::Colour(0xff264354);
+            botCol = juce::Colour(0xff1a2f3d);
+            border = Palette::accent.withAlpha(0.85f);
+            iconCol = Palette::accent;
+            textCol = juce::Colours::white;
+        }
 
-    // Brushed metallic vertical bevel fill (matching TransportBar & TramiLookAndFeel)
-    juce::ColourGradient grad(topCol, bounds.getX(), bounds.getY(),
-                              botCol, bounds.getX(), bounds.getBottom(), false);
-    g.setGradientFill(grad);
-    g.fillRoundedRectangle(bounds, radius);
+        // Subtle drop shadow underneath button
+        g.setColour(juce::Colours::black.withAlpha(0.28f));
+        g.fillRoundedRectangle(bounds.translated(0.0f, 1.0f), radius);
 
-    // Delicate inner top specular highlight
-    if (!shouldDrawButtonAsDown)
-    {
-        g.setColour(juce::Colours::white.withAlpha(shouldDrawButtonAsHighlighted ? 0.22f : 0.14f));
-        g.drawHorizontalLine(juce::roundToInt(bounds.getY() + 1.0f),
-                             bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
+        // Brushed metallic vertical bevel fill (matching TransportBar & TramiLookAndFeel)
+        juce::ColourGradient grad(topCol, bounds.getX(), bounds.getY(),
+                                  botCol, bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(bounds, radius);
+
+        // Delicate inner top specular highlight
+        if (!shouldDrawButtonAsDown)
+        {
+            g.setColour(juce::Colours::white.withAlpha(shouldDrawButtonAsHighlighted ? 0.22f : 0.14f));
+            g.drawHorizontalLine(juce::roundToInt(bounds.getY() + 1.0f),
+                                 bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
+        }
+
+        g.setColour(border);
+        g.drawRoundedRectangle(bounds, radius, isOn ? 1.3f : 1.0f);
     }
-
-    g.setColour(border);
-    g.drawRoundedRectangle(bounds, radius, isOn ? 1.3f : 1.0f);
 
     const float totalW = bounds.getWidth();
     const float totalH = bounds.getHeight();
@@ -181,7 +217,7 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
     if (!label_.isEmpty())
     {
         g.setColour(textCol);
-        float fontSz = useHorizontal ? 11.5f : (totalH >= 38.0f ? 11.0f : 10.0f);
+        float fontSz = useHorizontal ? 12.0f : (totalH >= 38.0f ? 11.5f : 10.5f);
         auto font = juce::Font(Typography::bold(fontSz));
 
         const float textW = static_cast<float>(font.getStringWidth(label_));

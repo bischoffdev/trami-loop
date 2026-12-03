@@ -613,6 +613,78 @@ private:
 };
 
 // ==============================================================================
+// MidiIndicator Implementation (matching recessed LCD box with live activity LED)
+// ==============================================================================
+class TransportBar::MidiIndicator final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    MidiIndicator()
+    {
+        setTooltip("MIDI Input Activity (Hardware & Virtual Keyboard)");
+    }
+
+    void updateActivity(std::uint64_t count)
+    {
+        if (count != lastCount_)
+        {
+            lastCount_ = count;
+            glow_ = 1.0f;
+            repaint();
+        }
+        else if (glow_ > 0.0f)
+        {
+            glow_ = std::max(0.0f, glow_ - 0.14f);
+            repaint();
+        }
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto box = getLocalBounds();
+        const auto f = box.toFloat();
+
+        juce::ColourGradient lcdGrad(juce::Colour(0xff141418), f.getX(), f.getY(),
+                                     juce::Colour(0xff1f1f25), f.getX(), f.getBottom(), false);
+        g.setGradientFill(lcdGrad);
+        g.fillRoundedRectangle(f, 5.5f);
+        g.setColour(juce::Colour(0xff0d0d10));
+        g.drawRoundedRectangle(f, 5.5f, 1.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.09f));
+        g.drawHorizontalLine(box.getBottom() - 1, f.getX() + 5.0f, f.getRight() - 5.0f);
+
+        // Glowing MIDI activity bar / LED at top
+        const float barX = 9.0f;
+        const float barW = std::max(8.0f, f.getWidth() - 18.0f);
+        const float barY = 7.0f;
+        const float barH = 6.0f;
+        const juce::Rectangle<float> ledTrack(barX, barY, barW, barH);
+
+        g.setColour(juce::Colour(0xff2a2d35));
+        g.fillRoundedRectangle(ledTrack, 2.5f);
+
+        if (glow_ > 0.01f)
+        {
+            const juce::Colour ledCol = juce::Colour(0xffa78bfa).interpolatedWith(juce::Colour(0xff38bdf8), glow_ * 0.4f);
+            g.setColour(ledCol.withAlpha(glow_ * 0.35f));
+            g.fillRoundedRectangle(ledTrack.expanded(2.0f, 1.5f), 3.5f);
+            g.setColour(ledCol.withAlpha(0.25f + 0.75f * glow_));
+            g.fillRoundedRectangle(ledTrack, 2.5f);
+        }
+
+        g.setColour(juce::Colour(0xff101115));
+        g.drawRoundedRectangle(ledTrack, 2.5f, 0.7f);
+
+        g.setFont(Typography::bold(9.5f));
+        g.setColour(glow_ > 0.15f ? juce::Colours::white : juce::Colour(0xffc8c8d4));
+        g.drawText("MIDI", 2, 17, box.getWidth() - 4, 15, juce::Justification::centred, false);
+    }
+
+private:
+    std::uint64_t lastCount_ = 0;
+    float glow_ = 0.0f;
+};
+
+// ==============================================================================
 // TransportBar Implementation
 // ==============================================================================
 TransportBar::TransportBar(Song& song, AudioEngine& engine,
@@ -632,7 +704,17 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     // Play
     playButton_.onClick = [this]() {
         auto& seq = engine_.sequencer();
-        seq.requestPlaying(!seq.isPlaying());
+        const bool wasRecording = (engine_.recorder().state() != RecordState::Idle);
+        if (seq.isPlaying() || wasRecording)
+        {
+            if (wasRecording)
+                engine_.recorder().stop();
+            seq.requestPlaying(false);
+        }
+        else
+        {
+            seq.requestPlaying(true);
+        }
     };
     addAndMakeVisible(playButton_);
 
@@ -883,6 +965,10 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     performanceIndicator_ = std::make_unique<PerformanceIndicator>();
     addAndMakeVisible(performanceIndicator_.get());
 
+    // MIDI Input Activity Indicator (next to Performance)
+    midiIndicator_ = std::make_unique<MidiIndicator>();
+    addAndMakeVisible(midiIndicator_.get());
+
     updateDisplay();
     startTimerHz(30);
 }
@@ -911,7 +997,7 @@ void TransportBar::setLoopRange(int start, int end, bool isBars)
 
 void TransportBar::mouseDown(const juce::MouseEvent& e)
 {
-    constexpr int totalW = 972;
+    constexpr int totalW = 1022;
     const int startX = (getWidth() >= totalW + 24) ? std::max(12, (getWidth() - totalW) / 2) : 8;
     constexpr int barY = 7;
     constexpr int barH = 34;
@@ -1014,7 +1100,7 @@ void TransportBar::paint(juce::Graphics& g)
     g.setColour(juce::Colours::white.withAlpha(0.14f));
     g.drawHorizontalLine(1, 0.0f, static_cast<float>(getWidth()));
 
-    constexpr int totalW = 972;
+    constexpr int totalW = 1022;
     constexpr int barY = 7;
     constexpr int barH = 34;
 
@@ -1127,7 +1213,7 @@ void TransportBar::paint(juce::Graphics& g)
 
 void TransportBar::resized()
 {
-    constexpr int totalW = 972;
+    constexpr int totalW = 1022;
     constexpr int barY = 7;
     constexpr int barH = 34;
 
@@ -1198,6 +1284,11 @@ void TransportBar::resized()
     const int perfBoxX = keyBoxX + 90 + 6;
     if (performanceIndicator_ != nullptr)
         performanceIndicator_->setBounds(perfBoxX, barY, 84, barH);
+
+    // MIDI activity indicator box
+    const int midiBoxX = perfBoxX + 84 + 6;
+    if (midiIndicator_ != nullptr)
+        midiIndicator_->setBounds(midiBoxX, barY, 44, barH);
 }
 
 void TransportBar::timerCallback()
@@ -1210,6 +1301,8 @@ void TransportBar::timerCallback()
 
     if (performanceIndicator_ != nullptr)
         performanceIndicator_->setMetrics(engine_.performanceMetrics());
+    if (midiIndicator_ != nullptr)
+        midiIndicator_->updateActivity(engine_.midiActivityCount());
 
     if (recState == RecordState::CountingIn)
     {

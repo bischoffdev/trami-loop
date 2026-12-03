@@ -32,6 +32,7 @@ public:
     using TrackPropertiesCallback = std::function<void(int track)>;
     using TrackFxCallback = std::function<void(int track)>;
     using TrackFxBypassCallback = std::function<void(int track)>;
+    using TrackInstrumentCallback = std::function<void(int track, bool forcePicker)>;
     using TrackColorChangedCallback = std::function<void()>;
     using TrackPeakProvider = std::function<std::pair<float, float>(int track)>;
     using InputChannelNamesProvider = std::function<juce::StringArray()>;
@@ -60,6 +61,7 @@ public:
     void setOnTrackProperties(TrackPropertiesCallback cb) { onTrackProperties_ = std::move(cb); }
     void setOnTrackFx(TrackFxCallback cb) { onTrackFx_ = std::move(cb); }
     void setOnTrackFxBypass(TrackFxBypassCallback cb) { onTrackFxBypass_ = std::move(cb); }
+    void setOnTrackInstrument(TrackInstrumentCallback cb) { onTrackInstrument_ = std::move(cb); }
     void setOnTrackColorChanged(TrackColorChangedCallback cb) { onTrackColorChanged_ = std::move(cb); }
     void setOnPushUndo(std::function<void()> cb) { onPushUndo_ = std::move(cb); }
     void setTrackPeakProvider(TrackPeakProvider cb);
@@ -100,8 +102,6 @@ public:
     static constexpr int kMinTrackHeight = 66;
 
 private:
-    class TrackSliderLookAndFeel;
-    std::unique_ptr<TrackSliderLookAndFeel> sliderLnf_;
     struct TrackControls
     {
         std::unique_ptr<juce::Label> nameLabel;
@@ -140,6 +140,7 @@ private:
     TrackPropertiesCallback onTrackProperties_;
     TrackFxCallback onTrackFx_;
     TrackFxBypassCallback onTrackFxBypass_;
+    TrackInstrumentCallback onTrackInstrument_;
     TrackColorChangedCallback onTrackColorChanged_;
     std::function<void()> onPushUndo_;
     TrackPeakProvider trackPeakProvider_;
@@ -159,7 +160,6 @@ private:
     bool isReorderDrag_ = false;
 
     std::vector<TrackControls> controls_;
-    std::unique_ptr<juce::TextButton> addTrackButton_;
 };
 
 } // namespace trami

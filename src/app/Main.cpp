@@ -6,6 +6,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include <filesystem>
+#include <optional>
 
 namespace trami
 {
@@ -113,6 +115,52 @@ void populateScreenshotDemoSong(Song& song, StretchCache& stretchCache)
     }
 }
 
+bool isSupportedProjectPath(const std::filesystem::path& p)
+{
+    std::error_code ec;
+    if (!std::filesystem::exists(p, ec))
+        return false;
+
+    if (std::filesystem::is_directory(p, ec))
+        return std::filesystem::exists(p / "project.trami", ec);
+
+    const auto ext = juce::String::fromUTF8(p.extension().string().c_str()).toLowerCase();
+    return ext == ".trami" || ext == ".acd" || ext == ".acd-zip" || ext == ".acp" || ext == ".acp-zip";
+}
+
+std::optional<std::filesystem::path> extractProjectPathFromCommandLine(const juce::String& commandLine)
+{
+    const auto trimmed = commandLine.trim();
+    if (trimmed.isEmpty())
+        return std::nullopt;
+
+    // First try the whole string (unquoted), in case the OS passed an unquoted path with spaces.
+    {
+        const std::filesystem::path direct(trimmed.unquoted().toRawUTF8());
+        if (isSupportedProjectPath(direct))
+            return direct;
+    }
+
+    const auto args = juce::StringArray::fromTokens(trimmed, true);
+    for (int i = 0; i < args.size(); ++i)
+    {
+        const auto token = args[i];
+        if (token == "--screenshot")
+        {
+            ++i; // Skip screenshot output path argument
+            continue;
+        }
+        if (token.startsWith("-"))
+            continue;
+
+        const std::filesystem::path candidate(token.unquoted().toRawUTF8());
+        if (isSupportedProjectPath(candidate))
+            return candidate;
+    }
+
+    return std::nullopt;
+}
+
 } // namespace
 
 class TramiApplication : public juce::JUCEApplication
@@ -132,6 +180,12 @@ public:
         {
             if (args[i] == "--screenshot")
                 screenshotPath = args[i + 1].unquoted();
+        }
+
+        if (screenshotPath.isEmpty())
+        {
+            if (auto cliProject = extractProjectPathFromCommandLine(commandLine))
+                pendingProjectPath_ = std::move(cliProject);
         }
 
         engine_ = std::make_unique<AudioEngine>();
@@ -199,6 +253,16 @@ public:
         mainWindow_ = std::make_unique<MainWindow>(
             getApplicationName() + " v" + getApplicationVersion(), *engine_, song_, stretchCache_);
 
+        if (screenshotPath.isEmpty())
+            mainWindow_->restoreLastSessionLayout();
+
+        if (pendingProjectPath_.has_value())
+        {
+            const auto pathToOpen = *pendingProjectPath_;
+            pendingProjectPath_.reset();
+            mainWindow_->openProjectFile(pathToOpen);
+        }
+
         if (screenshotPath.isNotEmpty())
         {
             juce::Timer::callAfterDelay(550, [this, screenshotPath]()
@@ -231,7 +295,24 @@ public:
         juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
     }
 
-    void systemRequestedQuit() override { quit(); }
+    void anotherInstanceStarted(const juce::String& commandLine) override
+    {
+        if (auto projectPath = extractProjectPathFromCommandLine(commandLine))
+        {
+            if (mainWindow_ != nullptr)
+                mainWindow_->openProjectFile(*projectPath);
+            else
+                pendingProjectPath_ = std::move(projectPath);
+        }
+    }
+
+    void systemRequestedQuit() override
+    {
+        if (mainWindow_ != nullptr)
+            mainWindow_->requestQuitWithConfirmation();
+        else
+            quit();
+    }
 
 private:
     TramiLookAndFeel lookAndFeel_;
@@ -239,6 +320,7 @@ private:
     StretchCache stretchCache_;
     std::unique_ptr<AudioEngine> engine_;
     std::unique_ptr<MainWindow> mainWindow_;
+    std::optional<std::filesystem::path> pendingProjectPath_;
 };
 
 } // namespace trami

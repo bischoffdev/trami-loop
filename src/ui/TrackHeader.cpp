@@ -246,145 +246,15 @@ std::optional<float> parsePanInput(const juce::String& raw)
 }
 } // namespace
 
-// ==============================================================================
-// TrackSliderLookAndFeel (GarageBand-style recessed dotted pill + silver thumb)
-// ==============================================================================
-class TrackHeaderList::TrackSliderLookAndFeel final : public juce::LookAndFeel_V4
-{
-public:
-    void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
-                          float sliderPos, float /*minSliderPos*/, float /*maxSliderPos*/,
-                          const juce::Slider::SliderStyle /*style*/, juce::Slider& slider) override
-    {
-        const bool isPan = (slider.getMinimum() < 0.0);
-        const float slotH = std::clamp(static_cast<float>(height) - 2.0f, 14.0f, 20.0f);
-        const float slotY = static_cast<float>(y) + (static_cast<float>(height) - slotH) * 0.5f;
-        const auto r = juce::Rectangle<float>(static_cast<float>(x) + 1.0f, slotY,
-                                              std::max(12.0f, static_cast<float>(width) - 2.0f), slotH);
-        const float radius = r.getHeight() * 0.5f;
-
-        // Recessed dark capsule slot
-        juce::ColourGradient slotGrad(juce::Colour(0xff0d0d10), r.getX(), r.getY(),
-                                      juce::Colour(0xff1c1c21), r.getX(), r.getBottom(), false);
-        g.setGradientFill(slotGrad);
-        g.fillRoundedRectangle(r, radius);
-
-        g.setColour(juce::Colour(0xff09090b));
-        g.drawRoundedRectangle(r, radius, 1.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.09f));
-        g.drawHorizontalLine(juce::roundToInt(r.getBottom() + 0.5f), r.getX() + radius, r.getRight() - radius);
-
-        const float thumbR = r.getHeight() * 0.45f;
-        const float minX = r.getX() + thumbR + 1.5f;
-        const float maxX = r.getRight() - thumbR - 1.5f;
-        const float norm = static_cast<float>((slider.getValue() - slider.getMinimum()) /
-                                              std::max(0.0001, slider.getMaximum() - slider.getMinimum()));
-        const float tx = minX + std::clamp(norm, 0.0f, 1.0f) * std::max(0.0f, maxX - minX);
-        const float ty = r.getCentreY();
-
-        if (!isPan)
-        {
-            // Dual horizontal rows of LED dots inside the recessed volume capsule,
-            // reflecting live audio / recording input level in real time!
-            const float padX = 7.0f;
-            const float usableW = std::max(6.0f, r.getWidth() - padX * 2.0f);
-            const int numDots = std::clamp(static_cast<int>(usableW / 6.0f), 6, 16);
-            const float stepX = (numDots > 1) ? (usableW / static_cast<float>(numDots - 1)) : 0.0f;
-            const float rowY[2] = {ty - 2.8f, ty + 2.8f};
-
-            const float peakL = static_cast<float>(slider.getProperties().getWithDefault("peakL", 0.0));
-            const float peakR = static_cast<float>(slider.getProperties().getWithDefault("peakR", 0.0));
-            const float peaks[2] = {peakL, peakR};
-
-            for (int row = 0; row < 2; ++row)
-            {
-                const float lv = peaks[row];
-                float levelNorm = 0.0f;
-                if (lv > 0.001f)
-                {
-                    const float db = 20.0f * std::log10(std::max(1e-5f, lv));
-                    levelNorm = std::clamp((db + 48.0f) / 51.0f, 0.0f, 1.0f);
-                }
-
-                for (int i = 0; i < numDots; ++i)
-                {
-                    const float dx = r.getX() + padX + static_cast<float>(i) * stepX;
-                    const float dotNorm = (numDots > 1)
-                        ? (static_cast<float>(i) / static_cast<float>(numDots - 1))
-                        : 0.0f;
-
-                    if (levelNorm > 0.001f && dotNorm <= levelNorm)
-                    {
-                        const juce::Colour litCol = (dotNorm >= 0.86f)
-                            ? juce::Colour(0xffef4444)
-                            : ((dotNorm >= 0.68f) ? juce::Colour(0xfff59e0b) : juce::Colour(0xff22c55e));
-                        g.setColour(litCol);
-                    }
-                    else
-                    {
-                        const bool active = (dx <= tx);
-                        g.setColour(active ? juce::Colour(0xff4a5562) : juce::Colour(0xff2a2a31));
-                    }
-                    g.fillEllipse(dx - 1.25f, rowY[row] - 1.25f, 2.5f, 2.5f);
-                }
-            }
-        }
-        else
-        {
-            // Center tick for Pan slider
-            const float cx = r.getCentreX();
-            g.setColour(juce::Colours::white.withAlpha(0.22f));
-            g.drawVerticalLine(juce::roundToInt(cx), r.getY() + 3.0f, r.getBottom() - 3.0f);
-        }
-
-        // Brushed-silver circular thumb (matching GarageBand screenshot)
-        g.setColour(juce::Colours::black.withAlpha(0.55f));
-        g.fillEllipse(tx - thumbR, ty - thumbR + 1.0f, thumbR * 2.0f, thumbR * 2.0f);
-
-        const bool hover = slider.isMouseOverOrDragging();
-        juce::ColourGradient thumbGrad(hover ? juce::Colour(0xffdcdce4) : juce::Colour(0xffc6c6ce),
-                                       tx - thumbR * 0.4f, ty - thumbR,
-                                       hover ? juce::Colour(0xff787884) : juce::Colour(0xff62626c),
-                                       tx + thumbR * 0.4f, ty + thumbR, false);
-        thumbGrad.addColour(0.5, juce::Colour(0xff8e8e98));
-        g.setGradientFill(thumbGrad);
-        g.fillEllipse(tx - thumbR, ty - thumbR, thumbR * 2.0f, thumbR * 2.0f);
-
-        g.setColour(juce::Colours::white.withAlpha(0.35f));
-        g.drawEllipse(tx - thumbR + 0.8f, ty - thumbR + 0.8f, (thumbR - 0.8f) * 2.0f, (thumbR - 0.8f) * 2.0f, 0.8f);
-        g.setColour(juce::Colour(0xff141418));
-        g.drawEllipse(tx - thumbR, ty - thumbR, thumbR * 2.0f, thumbR * 2.0f, 1.0f);
-        juce::ignoreUnused(sliderPos);
-    }
-};
-
 TrackHeaderList::TrackHeaderList(Song& song, PatternId patternId, MixChangedCallback onMixChanged)
     : song_(song), patternId_(patternId), onMixChanged_(std::move(onMixChanged))
 {
-    sliderLnf_ = std::make_unique<TrackSliderLookAndFeel>();
-
-    addTrackButton_ = std::make_unique<juce::TextButton>("+ Add Track");
-    addTrackButton_->setColour(juce::TextButton::buttonColourId, Palette::surface);
-    addTrackButton_->setColour(juce::TextButton::textColourOffId, Palette::text);
-    addTrackButton_->onClick = [this]() {
-        if (onAddTrack_)
-            onAddTrack_();
-    };
-    addAndMakeVisible(addTrackButton_.get());
-
     updateFromModel();
 }
 
 TrackHeaderList::~TrackHeaderList()
 {
     stopTimer();
-    for (auto& c : controls_)
-    {
-        if (c.volumeSlider != nullptr)
-            c.volumeSlider->setLookAndFeel(nullptr);
-        if (c.panSlider != nullptr)
-            c.panSlider->setLookAndFeel(nullptr);
-    }
 }
 
 void TrackHeaderList::setTrackPeakProvider(TrackPeakProvider cb)
@@ -410,20 +280,15 @@ void TrackHeaderList::timerCallback()
     for (int t = 0; t < n; ++t)
     {
         auto [curL, curR] = trackPeakProvider_(t);
-        const float nextL = std::max(curL, peakL_[static_cast<std::size_t>(t)] * 0.80f);
-        const float nextR = std::max(curR, peakR_[static_cast<std::size_t>(t)] * 0.80f);
-        if (std::abs(nextL - peakL_[static_cast<std::size_t>(t)]) > 0.002f ||
-            std::abs(nextR - peakR_[static_cast<std::size_t>(t)]) > 0.002f)
+        float nextL = std::max(curL, peakL_[static_cast<std::size_t>(t)] * 0.80f);
+        float nextR = std::max(curR, peakR_[static_cast<std::size_t>(t)] * 0.80f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
+        if (std::abs(nextL - peakL_[static_cast<std::size_t>(t)]) > 1e-5f ||
+            std::abs(nextR - peakR_[static_cast<std::size_t>(t)]) > 1e-5f)
         {
-            peakL_[static_cast<std::size_t>(t)] = nextL < 0.001f ? 0.0f : nextL;
-            peakR_[static_cast<std::size_t>(t)] = nextR < 0.001f ? 0.0f : nextR;
-            if (controls_[static_cast<std::size_t>(t)].volumeSlider != nullptr)
-            {
-                auto& props = controls_[static_cast<std::size_t>(t)].volumeSlider->getProperties();
-                props.set("peakL", peakL_[static_cast<std::size_t>(t)]);
-                props.set("peakR", peakR_[static_cast<std::size_t>(t)]);
-                controls_[static_cast<std::size_t>(t)].volumeSlider->repaint();
-            }
+            peakL_[static_cast<std::size_t>(t)] = nextL;
+            peakR_[static_cast<std::size_t>(t)] = nextR;
             changed = true;
         }
     }
@@ -496,6 +361,39 @@ void TrackHeaderList::showInputMenuForTrack(int track, juce::Component* anchorCo
         return;
 
     const auto& trk = pat->tracks[static_cast<std::size_t>(track)];
+    if (trk.isMidi())
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader("MIDI Input Channel");
+        m.addItem(100, "All Channels (Omni)", true, trk.midiInputChannel == 0);
+        for (int ch = 1; ch <= 16; ++ch)
+            m.addItem(100 + ch, "Channel " + juce::String(ch), true, trk.midiInputChannel == ch);
+        m.addSeparator();
+        m.addItem(200, "Live Monitor Thru", true, trk.midiMonitor);
+
+        auto opts = juce::PopupMenu::Options();
+        opts = opts.withTargetComponent(anchorComp != nullptr ? anchorComp : static_cast<juce::Component*>(this));
+        m.showMenuAsync(opts, [this, track](int res)
+        {
+            if (res == 0)
+                return;
+            auto* p = song_.findPattern(patternId_);
+            if (p == nullptr || track < 0 || track >= static_cast<int>(p->tracks.size()))
+                return;
+            if (onPushUndo_)
+                onPushUndo_();
+            auto& cur = p->tracks[static_cast<std::size_t>(track)];
+            if (res == 200)
+                song_.setPatternTrackMidiInput(patternId_, track, cur.midiInputDeviceId, cur.midiInputChannel, !cur.midiMonitor);
+            else if (res >= 100 && res <= 116)
+                song_.setPatternTrackMidiInput(patternId_, track, cur.midiInputDeviceId, res - 100, cur.midiMonitor);
+            if (onMixChanged_)
+                onMixChanged_(track);
+            updateFromModel();
+        });
+        return;
+    }
+
     const juce::StringArray chNames = inputChannelNamesProvider_ ? inputChannelNamesProvider_() : juce::StringArray{};
     const juce::String devName = inputDeviceNameProvider_ ? inputDeviceNameProvider_() : juce::String{};
 
@@ -728,7 +626,6 @@ void TrackHeaderList::updateFromModel()
             addAndMakeVisible(c.volLabel.get());
 
             c.volumeSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
-            c.volumeSlider->setLookAndFeel(sliderLnf_.get());
             c.volumeSlider->setScrollWheelEnabled(false);
             c.volumeSlider->setRange(0.0, 2.0, 0.01);
             c.volumeSlider->setDoubleClickReturnValue(true, 1.0);
@@ -833,13 +730,12 @@ void TrackHeaderList::updateFromModel()
             };
             addAndMakeVisible(c.panLabel.get());
 
-            c.panSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
-            c.panSlider->setLookAndFeel(sliderLnf_.get());
+            c.panSlider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox);
             c.panSlider->setScrollWheelEnabled(false);
             c.panSlider->setRange(-1.0, 1.0, 0.01);
             c.panSlider->setDoubleClickReturnValue(true, 0.0);
             c.panSlider->setValue(0.0, juce::dontSendNotification);
-            c.panSlider->setTooltip("Track " + juce::String(t + 1) + " Pan (Double-click to center; adjusts selected tracks relatively)");
+            c.panSlider->setTooltip("Track " + juce::String(t + 1) + " Pan (Drag up/down or left/right; double-click to center)");
             c.panSlider->onDragStart = [this, t]() {
                 dragStartPans_.clear();
                 if (const auto* p = song_.findPattern(patternId_))
@@ -919,16 +815,28 @@ void TrackHeaderList::updateFromModel()
 
             if (c.inputButton != nullptr)
             {
-                const int availCh = inputChannelNamesProvider_ ? inputChannelNamesProvider_().size() : 2;
-                const bool effStereo = track.inputStereo && (availCh != 1);
-                const int effCh = (availCh == 1) ? 0 : track.inputChannel;
-                c.inputButton->setInputState(effCh, effStereo, track.armed);
-                c.inputButton->setTooltip(
-                    "Track " + juce::String(t + 1) + " Recording Source: " +
-                    (effStereo
-                         ? ("Inputs " + juce::String(effCh + 1) + "+" + juce::String(effCh + 2) + " (Stereo)")
-                         : ("Input " + juce::String(effCh + 1) + " (Mono)")) +
-                    " - click to choose a different source (does not arm the track)");
+                if (track.isMidi())
+                {
+                    c.inputButton->setMidiInputState(track.midiInputChannel, track.armed);
+                    c.inputButton->setTooltip(
+                        "Track " + juce::String(t + 1) + " MIDI Input: " +
+                        (track.midiInputChannel == 0 ? "All Channels (Omni)" : ("Channel " + juce::String(track.midiInputChannel))) +
+                        (track.midiMonitor ? " (Monitor Thru On)" : " (Monitor Thru Off)") +
+                        " - click to choose MIDI channel");
+                }
+                else
+                {
+                    const int availCh = inputChannelNamesProvider_ ? inputChannelNamesProvider_().size() : 2;
+                    const bool effStereo = track.inputStereo && (availCh != 1);
+                    const int effCh = (availCh == 1) ? 0 : track.inputChannel;
+                    c.inputButton->setInputState(effCh, effStereo, track.armed);
+                    c.inputButton->setTooltip(
+                        "Track " + juce::String(t + 1) + " Recording Source: " +
+                        (effStereo
+                             ? ("Inputs " + juce::String(effCh + 1) + "+" + juce::String(effCh + 2) + " (Stereo)")
+                             : ("Input " + juce::String(effCh + 1) + " (Mono)")) +
+                        " - click to choose a different source (does not arm the track)");
+                }
             }
 
             if (c.fxButton != nullptr)
@@ -961,39 +869,68 @@ void TrackHeaderList::updateFromModel()
                                        ") - Right-click or Alt+click to bypass all");
             }
 
-            const SampleKind kind = song_.patternTrackKind(patternId_, t);
-            if (kind == SampleKind::Loop)
+            if (track.isMidi())
             {
-                c.typeButton->setButtonText("LOOP");
-                c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xfff59e0b).withAlpha(0.28f));
-                c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffffca28));
-                c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Loop (Time-Stretched to tempo). Click to cycle to 1-Shot / Disk.");
-            }
-            else if (kind == SampleKind::OneShot)
-            {
-                c.typeButton->setButtonText("1-SHOT");
-                c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
-                c.typeButton->setColour(juce::TextButton::textColourOffId, Palette::textDim.brighter(0.2f));
-                c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": One-Shot (Natural pitch/duration). Click to cycle to Disk / Loop.");
+                if (track.instrument.has_value())
+                {
+                    juce::String instName = juce::String::fromUTF8(track.instrument->name.c_str());
+                    if (instName.length() > 7)
+                        instName = instName.substring(0, 6) + ".";
+                    c.typeButton->setButtonText(instName.isNotEmpty() ? instName : "INST");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8b5cf6).withAlpha(0.35f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffc4b5fd));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + " Instrument: " +
+                                             juce::String::fromUTF8(track.instrument->name.c_str()) +
+                                             " - Click to open GUI, Shift+click to pick another instrument");
+                }
+                else
+                {
+                    c.typeButton->setButtonText("INST");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffa78bfa));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + " (MIDI): Click to choose a VST3/AU instrument");
+                }
+                c.typeButton->onClick = [this, t]() {
+                    if (onTrackInstrument_)
+                        onTrackInstrument_(t, juce::ModifierKeys::currentModifiers.isShiftDown());
+                };
             }
             else
             {
-                c.typeButton->setButtonText("DISK");
-                c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff10b981).withAlpha(0.28f));
-                c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff34d399));
-                c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Disk-Based (Streams long audio files). Click to cycle to Loop.");
-            }
-            c.typeButton->onClick = [this, t, kind]() {
-                SampleKind newKind = SampleKind::Loop;
+                const SampleKind kind = song_.patternTrackKind(patternId_, t);
                 if (kind == SampleKind::Loop)
-                    newKind = SampleKind::OneShot;
+                {
+                    c.typeButton->setButtonText("LOOP");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xfff59e0b).withAlpha(0.28f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffffca28));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Loop (Time-Stretched to tempo). Click to cycle to 1-Shot / Disk.");
+                }
                 else if (kind == SampleKind::OneShot)
-                    newKind = SampleKind::DiskStream;
+                {
+                    c.typeButton->setButtonText("1-SHOT");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, Palette::textDim.brighter(0.2f));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": One-Shot (Natural pitch/duration). Click to cycle to Disk / Loop.");
+                }
                 else
-                    newKind = SampleKind::Loop;
-                if (onTrackTypeChanged_)
-                    onTrackTypeChanged_(t, newKind);
-            };
+                {
+                    c.typeButton->setButtonText("DISK");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff10b981).withAlpha(0.28f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff34d399));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Disk-Based (Streams long audio files). Click to cycle to Loop.");
+                }
+                c.typeButton->onClick = [this, t, kind]() {
+                    SampleKind newKind = SampleKind::Loop;
+                    if (kind == SampleKind::Loop)
+                        newKind = SampleKind::OneShot;
+                    else if (kind == SampleKind::OneShot)
+                        newKind = SampleKind::DiskStream;
+                    else
+                        newKind = SampleKind::Loop;
+                    if (onTrackTypeChanged_)
+                        onTrackTypeChanged_(t, newKind);
+                };
+            }
 
             SampleId sid = track.sampleId;
             if (!sid.isValid() && !track.clips.empty())
@@ -1221,12 +1158,14 @@ void TrackHeaderList::paint(juce::Graphics& g)
         }
     }
 
-    if (dragHoverTrack_ >= numTracks && addTrackButton_ != nullptr)
+    if (dragHoverTrack_ >= numTracks)
     {
+        const int y = PatternGrid::kRulerHeight + numTracks * trackHeight_ + 4;
+        const auto dropRect = juce::Rectangle<float>(14.0f, static_cast<float>(y), static_cast<float>(getWidth() - 22), 28.0f);
         g.setColour(Palette::accent.withAlpha(0.25f));
-        g.fillRoundedRectangle(addTrackButton_->getBounds().toFloat().expanded(2.0f), 5.0f);
+        g.fillRoundedRectangle(dropRect, 5.0f);
         g.setColour(Palette::accent);
-        g.drawRoundedRectangle(addTrackButton_->getBounds().toFloat().expanded(2.0f), 5.0f, 1.5f);
+        g.drawRoundedRectangle(dropRect, 5.0f, 1.5f);
     }
 
     // Right border dividing from PatternGrid
@@ -1277,14 +1216,13 @@ void TrackHeaderList::resized()
         c.volLabel->setVisible(true);
 
         constexpr int volReadoutW = 42;
+        constexpr int panKnobSize = 24;
         constexpr int panReadoutW = 30;
-        constexpr int gap = 3;
+        constexpr int gap = 4;
 
-        if (availW >= 160)
+        if (availW >= 145)
         {
-            const int totalSlidersW = availW - volReadoutW - panReadoutW - gap * 3;
-            const int panW = std::clamp(totalSlidersW * 40 / 100, 42, 120);
-            const int volW = std::max(44, totalSlidersW - panW);
+            const int volW = std::max(44, availW - volReadoutW - panKnobSize - panReadoutW - gap * 3);
 
             int curX = slidersX;
             c.volumeSlider->setBounds(curX, btnY, volW, btnH);
@@ -1294,8 +1232,8 @@ void TrackHeaderList::resized()
 
             c.panSlider->setVisible(true);
             c.panLabel->setVisible(true);
-            c.panSlider->setBounds(curX, btnY, panW, btnH);
-            curX += panW + gap;
+            c.panSlider->setBounds(curX, btnY + (btnH - panKnobSize) / 2, panKnobSize, panKnobSize);
+            curX += panKnobSize + 3;
             c.panLabel->setBounds(curX, btnY + 1, panReadoutW, btnH - 2);
         }
         else
@@ -1306,12 +1244,6 @@ void TrackHeaderList::resized()
             c.panLabel->setVisible(false);
             c.panSlider->setVisible(false);
         }
-    }
-
-    if (addTrackButton_ != nullptr)
-    {
-        const int y = PatternGrid::kRulerHeight + numTracks * trackHeight_ + 8;
-        addTrackButton_->setBounds(kStripWidth + 8, y, getWidth() - kStripWidth - 16, 26);
     }
 }
 
@@ -1345,20 +1277,33 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
     {
         const TrackEnvelopeType visEnv = track.visibleEnvelope;
+        const bool isMidiTrack = track.isMidi();
         const bool hasTrackFx = !track.fxChain.empty();
         const bool allTrackFxBypassed = hasTrackFx && std::all_of(track.fxChain.begin(), track.fxChain.end(),
                                                                   [](const PluginSlot& s) { return s.bypassed; });
         juce::PopupMenu m;
+        if (isMidiTrack)
+        {
+            const juce::String instTitle = track.instrument.has_value()
+                ? ("Change Instrument (" + juce::String::fromUTF8(track.instrument->name.c_str()) + ")...")
+                : "Select Instrument (VST3 / AU)...";
+            m.addItem(23, instTitle);
+            m.addItem(24, "Open Instrument GUI", track.instrument.has_value());
+            m.addSeparator();
+        }
         m.addItem(21, "Track FX Chain (VST3 / AU)...");
         m.addItem(22, "Bypass All Track FX", hasTrackFx, allTrackFxBypassed);
-        m.addItem(20, "Track Properties (Stretch / Key / Summary)...");
+        m.addItem(20, isMidiTrack ? "Track Properties (MIDI / Instrument)..." : "Track Properties (Stretch / Key / Summary)...");
         m.addItem(1, "Rename Track...");
         m.addSeparator();
-        m.addItem(2, "Track Type: Loop (Time-Stretched)", true, kind == SampleKind::Loop);
-        m.addItem(3, "Track Type: One-Shot (Natural Speed)", true, kind == SampleKind::OneShot);
-        m.addItem(6, "Track Type: Disk-Based (Stream Long Audio)", true, kind == SampleKind::DiskStream);
-        m.addSeparator();
-        m.addItem(40, "Recording Source...");
+        if (!isMidiTrack)
+        {
+            m.addItem(2, "Track Type: Loop (Time-Stretched)", true, kind == SampleKind::Loop);
+            m.addItem(3, "Track Type: One-Shot (Natural Speed)", true, kind == SampleKind::OneShot);
+            m.addItem(6, "Track Type: Disk-Based (Stream Long Audio)", true, kind == SampleKind::DiskStream);
+            m.addSeparator();
+        }
+        m.addItem(40, isMidiTrack ? "MIDI Input Channel..." : "Recording Source...");
         m.addItem(41, "Track Color...");
         m.addSeparator();
         juce::PopupMenu envMenu;
@@ -1377,7 +1322,15 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
                             juce::Rectangle<int>(e.getScreenX(), e.getScreenY(), 1, 1)),
                         [this, t](int result) {
-                            if (result == 21 && onTrackFx_)
+                            if (result == 23 && onTrackInstrument_)
+                            {
+                                onTrackInstrument_(t, true);
+                            }
+                            else if (result == 24 && onTrackInstrument_)
+                            {
+                                onTrackInstrument_(t, false);
+                            }
+                            else if (result == 21 && onTrackFx_)
                             {
                                 onTrackFx_(t);
                             }

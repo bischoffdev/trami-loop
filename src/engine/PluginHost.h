@@ -33,10 +33,12 @@ public:
     void prepareToPlay(double sampleRate, int maxBlockSize);
     void releaseResources();
 
-    /// Known scanned VST3 / AU effect plugins.
+    /// Known scanned VST3 / AU effect & instrument plugins.
     const juce::KnownPluginList& knownPlugins() const noexcept { return knownPlugins_; }
     juce::Array<juce::PluginDescription> availableEffectPlugins() const;
+    juce::Array<juce::PluginDescription> availableInstrumentPlugins() const;
     static bool isAudioEffectPlugin(const juce::PluginDescription& desc) noexcept;
+    static bool isInstrumentPlugin(const juce::PluginDescription& desc) noexcept;
 
     /// Scans system VST3 / AU directories for audio effect plugins and caches the list.
     int scanDefaultPluginPaths(std::function<void(const juce::String&)> onStatus = nullptr);
@@ -60,6 +62,9 @@ public:
     /// Opens the native plugin editor window. If `toggleIfOpen` is true and the editor is already open, it is closed instead.
     bool openPluginEditor(TargetKind kind, std::uint32_t targetId, int slotIndex, bool toggleIfOpen = false);
 
+    /// Opens (or toggles) the native VST3/AU GUI editor window for a MIDI track's hosted instrument.
+    bool openInstrumentEditor(int trackIndex, bool toggleIfOpen = false);
+
     /// Closes all open plugin editor windows.
     void closeAllEditors();
 
@@ -69,6 +74,8 @@ public:
     // --- AudioPluginProcessor (audio thread, non-blocking try-lock) ----------
     void processClip(std::uint32_t clipId, float* left, float* right, int numSamples) noexcept override;
     void processTrack(int trackIndex, float* left, float* right, int numSamples) noexcept override;
+    void processMidiTrack(int trackIndex, const MidiBlockEvent* events, int numEvents,
+                          float* left, float* right, int numSamples) noexcept override;
     void processMaster(float* left, float* right, int numSamples) noexcept override;
 
     int clipLatencySamples(std::uint32_t clipId) const noexcept override;
@@ -97,7 +104,9 @@ private:
                                            std::vector<std::unique_ptr<juce::AudioPluginInstance>>& newlyCreated);
     void syncMasterChain(const std::vector<PluginSlot>& modelChain);
     void syncTrackChain(int trackIndex, const std::vector<PluginSlot>& modelChain);
+    void syncTrackInstrument(int trackIndex, const std::optional<PluginSlot>& modelInst);
     void syncClipChain(std::uint32_t clipId, const std::vector<PluginSlot>& modelChain);
+    bool openInstanceEditor(juce::AudioPluginInstance* instance, bool toggleIfOpen);
     void captureChainStates(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static void syncChainLatencies(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static int computeChainLatency(const std::vector<HostedSlot>& chain) noexcept;
@@ -112,11 +121,13 @@ private:
     mutable juce::SpinLock audioLock_;
     std::unordered_map<std::uint32_t, std::vector<HostedSlot>> clipChains_;
     std::unordered_map<int, std::vector<HostedSlot>> trackChains_;
+    std::unordered_map<int, HostedSlot> trackInstruments_;
     std::vector<HostedSlot> masterChain_;
 
     // Pre-allocated scratch buffer for AudioPluginInstance::processBlock (no allocations on audio thread)
     juce::AudioBuffer<float> scratchBuffer_;
     juce::MidiBuffer emptyMidi_;
+    juce::MidiBuffer liveMidi_;
 
     std::vector<std::unique_ptr<EditorWindow>> openEditors_;
 

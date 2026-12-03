@@ -41,6 +41,7 @@ public:
     ~DAWInputButton() override = default;
 
     void setInputState(int inputChannel, bool stereo, bool armed);
+    void setMidiInputState(int midiChannel, bool armed);
     int inputChannel() const noexcept { return inputChannel_; }
     bool isStereo() const noexcept { return stereo_; }
     bool isArmed() const noexcept { return armed_; }
@@ -56,6 +57,8 @@ private:
     int inputChannel_ = 0;
     bool stereo_ = true;
     bool armed_ = false;
+    bool midiMode_ = false;
+    int midiChannel_ = 0;
     bool hover_ = false;
 };
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/AudioData.h"
+#include "engine/MidiInputQueue.h"
 #include "engine/PlaybackSnapshot.h"
 #include "engine/SnapshotExchange.h"
 
@@ -12,13 +13,35 @@
 namespace trami
 {
 
-/// Pure-C++ hook for hosting external VST3 / AU plugin chains (no built-in effects).
+/// Compact MIDI event for audio-thread block delivery to external VST3 / AU instruments.
+struct MidiBlockEvent
+{
+    int sampleOffset = 0;    ///< Sample offset within current audio block [0 .. numSamples-1]
+    std::uint8_t status = 0; ///< Status byte (e.g. 0x90 NoteOn, 0x80 NoteOff, 0xB0 CC)
+    std::uint8_t data1 = 0;  ///< Note or CC number
+    std::uint8_t data2 = 0;  ///< Velocity or CC value
+};
+
+/// Timestamped MIDI event captured during live MIDI recording (audio thread -> message thread).
+struct RecordedMidiEvent
+{
+    std::int64_t samplePosition = 0;
+    int track = 0;
+    std::uint8_t status = 0;
+    std::uint8_t data1 = 0;
+    std::uint8_t data2 = 0;
+};
+
+/// Pure-C++ hook for hosting external VST3 / AU plugin chains and instruments (no built-in effects/synths).
 class AudioPluginProcessor
 {
 public:
     virtual ~AudioPluginProcessor() = default;
     virtual void processClip(std::uint32_t clipId, float* left, float* right, int numSamples) noexcept = 0;
     virtual void processTrack(int trackIndex, float* left, float* right, int numSamples) noexcept = 0;
+    virtual void processMidiTrack(int /*trackIndex*/,
+                                  const MidiBlockEvent* /*events*/, int /*numEvents*/,
+                                  float* /*left*/, float* /*right*/, int /*numSamples*/) noexcept {}
     virtual void processMaster(float* left, float* right, int numSamples) noexcept = 0;
 
     /// Latency reported by hosted plugin chains (in samples) for Plugin Delay Compensation (PDC).
@@ -134,6 +157,21 @@ public:
         pluginProcessor_.store(processor, std::memory_order_release);
     }
 
+    /// Attaches a lock-free live MIDI input queue (nullptr to disable).
+    void setMidiInputQueue(MidiInputQueue* queue) noexcept
+    {
+        midiInputQueue_.store(queue, std::memory_order_release);
+    }
+
+    // --- Live MIDI Recording (message thread control, wait-free audio capture) ---
+    void startMidiRecording(int targetTrack) noexcept;
+    std::vector<RecordedMidiEvent> peekRecordedMidiEvents() const;
+    std::vector<RecordedMidiEvent> stopMidiRecording();
+    bool isMidiRecording() const noexcept { return midiRecordingActive_.load(std::memory_order_relaxed); }
+
+    /// Sets the currently selected track index so live MIDI plays it even when no MIDI track is armed.
+    void setSelectedTrack(int trackIndex) noexcept { selectedTrack_.store(trackIndex, std::memory_order_relaxed); }
+
     /// Called on the message thread to safely delete retired preview buffers.
     void collectPreviewGarbage();
 
@@ -182,6 +220,10 @@ private:
         std::atomic<int> manualLatencySamples{0};
         std::atomic<int> fxLatencySamples{0};
         std::atomic<int> maxClipLatencySamples{0};
+        std::atomic<bool> isMidi{false};
+        std::atomic<bool> midiArmed{false};
+        std::atomic<bool> midiMonitor{true};
+        std::atomic<int> midiInputChannel{0};
     };
 
     struct PreviewItem
@@ -207,8 +249,11 @@ private:
     void renderVoices(float* left, float* right, int numSamples) noexcept;
     void renderPreview(float* left, float* right, int numSamples) noexcept;
     void renderMetronome(float* left, float* right, int numSamples) noexcept;
-    void stopAllVoices() noexcept;
+    void stopAllVoices(bool sendMidiPanic = false) noexcept;
     void stopTrackVoicesAt(int offsetInBlock) noexcept;
+    void drainLiveMidiInput() noexcept;
+    void sendMidiAllNotesOff(int offsetInBlock) noexcept;
+    void pushRecordedMidiEvent(const RecordedMidiEvent& ev) noexcept;
     bool hasVoicesFrom(const PlaybackSnapshot* snapshot) const noexcept;
     void retirePreview(PreviewItem* item) noexcept;
     void updateVoiceGainsForTrack(int track) noexcept;
@@ -240,6 +285,7 @@ private:
     // Flat heap-allocated vectors (sizeof(ScratchBuffers) ~= 96 bytes) so MSVC never materializes
     // a 2 MB aggregate temporary on the 1 MB Windows stack inside make_unique<ScratchBuffers>().
     static constexpr int kMaxScratchSamples = 4096;
+    static constexpr int kMaxMidiEventsPerTrack = 256;
     static constexpr int kPdcBufferSize = 65536; ///< Power-of-2 circular delay buffer per track (~1.36s at 48 kHz)
     static constexpr int kPdcBufferMask = kPdcBufferSize - 1;
     struct ScratchBuffers
@@ -250,6 +296,9 @@ private:
         std::vector<float> clipBufR;
         std::vector<float> pdcRingL;
         std::vector<float> pdcRingR;
+        std::vector<MidiBlockEvent> trackMidiEvents;
+        std::array<int, kMaxTracks> trackMidiEventCount{};
+        std::array<std::uint16_t, kMaxTracks> trackActiveChannelsMask{};
         std::array<int, kMaxTracks> pdcWritePos{};
         std::array<int, kMaxTracks> pdcActiveDelay{};
         std::array<int, kMaxTracks> trackTailRemaining{};
@@ -262,7 +311,32 @@ private:
             , clipBufR(static_cast<std::size_t>(kMaxScratchSamples), 0.0f)
             , pdcRingL(static_cast<std::size_t>(kMaxTracks) * kPdcBufferSize, 0.0f)
             , pdcRingR(static_cast<std::size_t>(kMaxTracks) * kPdcBufferSize, 0.0f)
+            , trackMidiEvents(static_cast<std::size_t>(kMaxTracks) * kMaxMidiEventsPerTrack)
         {
+        }
+
+        MidiBlockEvent* midiEvents(int track) noexcept
+        {
+            return trackMidiEvents.data() + static_cast<std::size_t>(track) * kMaxMidiEventsPerTrack;
+        }
+
+        void pushMidiEvent(int track, const MidiBlockEvent& ev) noexcept
+        {
+            if (track < 0 || track >= kMaxTracks)
+                return;
+            const auto idx = static_cast<std::size_t>(track);
+            const int count = trackMidiEventCount[idx];
+            if (count >= kMaxMidiEventsPerTrack)
+                return;
+            midiEvents(track)[count] = ev;
+            trackMidiEventCount[idx] = count + 1;
+
+            const std::uint8_t msgType = ev.status & 0xF0;
+            if (msgType == 0x90 && ev.data2 > 0)
+            {
+                const std::uint8_t ch = ev.status & 0x0F;
+                trackActiveChannelsMask[idx] |= static_cast<std::uint16_t>(1u << ch);
+            }
         }
 
         float* trackL(int track) noexcept
@@ -311,6 +385,17 @@ private:
     std::array<std::atomic<float>, kMaxTracks> trackPeakL_{};
     std::array<std::atomic<float>, kMaxTracks> trackPeakR_{};
     std::atomic<AudioPluginProcessor*> pluginProcessor_{nullptr};
+    std::atomic<MidiInputQueue*> midiInputQueue_{nullptr};
+
+    // Wait-free SPSC ring buffer for live MIDI recording (audio thread -> message thread)
+    static constexpr std::size_t kRecordedMidiCapacity = 4096;
+    static constexpr std::size_t kRecordedMidiMask = kRecordedMidiCapacity - 1;
+    std::array<RecordedMidiEvent, kRecordedMidiCapacity> recordedMidiRing_{};
+    std::atomic<std::size_t> recordedMidiWrite_{0};
+    std::atomic<std::size_t> recordedMidiRead_{0};
+    std::atomic<bool> midiRecordingActive_{false};
+    std::atomic<int> midiRecordTargetTrack_{-1};
+    std::atomic<int> selectedTrack_{-1};
     std::atomic<bool> pdcEnabled_{true};
     std::atomic<int> projectLatencySamples_{0};
     std::atomic<int> modelMasterLatencySamples_{0};

@@ -131,6 +131,59 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     commentsEditor_.setMultiLine(true);
     commentsEditor_.setReturnKeyStartsNewLine(true);
 
+    // --- MIDI-Only Controls ---
+    for (auto* lbl : {&midiChannelLabel_, &midiMonitorLabel_, &midiInstrumentLabel_, &midiClipsLabel_})
+    {
+        lbl->setFont(Typography::bold(11.5f));
+        lbl->setColour(juce::Label::textColourId, Palette::textDim);
+        addChildComponent(lbl);
+    }
+
+    midiChannelCombo_.addItem("All Channels (Omni)", 1);
+    for (int ch = 1; ch <= 16; ++ch)
+        midiChannelCombo_.addItem("Channel " + juce::String(ch), ch + 1);
+    midiChannelCombo_.onChange = [this]()
+    {
+        if (isLoading_ || !hasValidTrack() || !isMidiTrack_)
+            return;
+        const auto* pat = song_.findPattern(patternId_);
+        if (pat == nullptr)
+            return;
+        const auto& trk = pat->tracks[static_cast<std::size_t>(trackIndex_)];
+        const int newCh = std::clamp(midiChannelCombo_.getSelectedId() - 1, 0, 16);
+        if (onPushUndo)
+            onPushUndo();
+        song_.setPatternTrackMidiInput(patternId_, trackIndex_, trk.midiInputDeviceId, newCh, trk.midiMonitor);
+        if (onChanged_)
+            onChanged_();
+    };
+    addChildComponent(midiChannelCombo_);
+
+    midiMonitorToggle_.onClick = [this]()
+    {
+        if (isLoading_ || !hasValidTrack() || !isMidiTrack_)
+            return;
+        const auto* pat = song_.findPattern(patternId_);
+        if (pat == nullptr)
+            return;
+        const auto& trk = pat->tracks[static_cast<std::size_t>(trackIndex_)];
+        if (onPushUndo)
+            onPushUndo();
+        song_.setPatternTrackMidiInput(patternId_, trackIndex_, trk.midiInputDeviceId, trk.midiInputChannel,
+                                       midiMonitorToggle_.getToggleState());
+        if (onChanged_)
+            onChanged_();
+    };
+    addChildComponent(midiMonitorToggle_);
+
+    for (auto* val : {&midiInstrumentValue_, &midiClipsValue_})
+    {
+        val->setFont(Typography::regular(11.5f));
+        val->setColour(juce::Label::textColourId, Palette::text);
+        val->setJustificationType(juce::Justification::centredLeft);
+        addChildComponent(val);
+    }
+
     refreshFromModel();
 }
 
@@ -138,6 +191,39 @@ bool TrackPropertiesComponent::hasValidTrack() const
 {
     const auto* pat = song_.findPattern(patternId_);
     return pat != nullptr && trackIndex_ >= 0 && trackIndex_ < static_cast<int>(pat->tracks.size());
+}
+
+bool TrackPropertiesComponent::currentTrackIsMidi() const
+{
+    const auto* pat = song_.findPattern(patternId_);
+    if (pat == nullptr || trackIndex_ < 0 || trackIndex_ >= static_cast<int>(pat->tracks.size()))
+        return false;
+    return pat->tracks[static_cast<std::size_t>(trackIndex_)].isMidi();
+}
+
+void TrackPropertiesComponent::updateVisibilityForTrackType()
+{
+    const bool showAudio = !isMidiTrack_;
+    const bool showMidi = isMidiTrack_;
+
+    for (juce::Component* c : std::initializer_list<juce::Component*>{
+             &trackTypeLabel_, &trackTypeCombo_, &beatsLabel_, &beatsCombo_,
+             &rootNoteLabel_, &rootNoteCombo_, &origBpmLabel_, &origBpmEditor_,
+             &recordInputLabel_, &recordInputCombo_,
+             &authorLabel_, &authorEditor_, &copyrightLabel_, &copyrightEditor_,
+             &commentsLabel_, &commentsEditor_})
+    {
+        c->setVisible(showAudio);
+    }
+
+    for (juce::Component* c : std::initializer_list<juce::Component*>{
+             &midiChannelLabel_, &midiChannelCombo_, &midiMonitorLabel_, &midiMonitorToggle_,
+             &midiInstrumentLabel_, &midiInstrumentValue_, &midiClipsLabel_, &midiClipsValue_})
+    {
+        c->setVisible(showMidi);
+    }
+
+    titleLabel_.setText(showMidi ? "Track Name:" : "Track / Sample Name:", juce::dontSendNotification);
 }
 
 void TrackPropertiesComponent::setTrack(PatternId patternId, int trackIndex)
@@ -208,9 +294,12 @@ void TrackPropertiesComponent::loadFromModel()
     isLoading_ = true;
 
     const bool valid = hasValidTrack();
+    isMidiTrack_ = currentTrackIsMidi();
+    updateVisibilityForTrackType();
+
     for (juce::Component* c : std::initializer_list<juce::Component*>{
              &trackTypeCombo_, &beatsCombo_, &rootNoteCombo_, &origBpmEditor_, &fxSendSlider_,
-             &recordInputCombo_,
+             &recordInputCombo_, &midiChannelCombo_, &midiMonitorToggle_,
              &titleEditor_, &authorEditor_, &copyrightEditor_, &commentsEditor_})
     {
         c->setEnabled(valid);
@@ -224,6 +313,47 @@ void TrackPropertiesComponent::loadFromModel()
         copyrightEditor_.setText({}, juce::dontSendNotification);
         commentsEditor_.setText({}, juce::dontSendNotification);
         isLoading_ = prevLoading;
+        resized();
+        return;
+    }
+
+    if (isMidiTrack_)
+    {
+        const auto* pat = song_.findPattern(patternId_);
+        const auto& trk = pat->tracks[static_cast<std::size_t>(trackIndex_)];
+        fxSendSlider_.setValue(trk.fxSend, juce::dontSendNotification);
+        midiChannelCombo_.setSelectedId(std::clamp(trk.midiInputChannel, 0, 16) + 1, juce::dontSendNotification);
+        midiMonitorToggle_.setToggleState(trk.midiMonitor, juce::dontSendNotification);
+
+        const std::string trkName = song_.patternTrackName(patternId_, trackIndex_);
+        titleEditor_.setText(juce::String::fromUTF8(trkName.c_str()), juce::dontSendNotification);
+
+        std::size_t totalNotes = 0;
+        for (const auto& c : trk.clips)
+            totalNotes += c.midiNotes.size();
+
+        const juce::String instText = trk.instrument.has_value()
+            ? (juce::String::fromUTF8(trk.instrument->name.c_str()) + " [" +
+               juce::String::fromUTF8(trk.instrument->format.c_str()) + "]" +
+               (trk.instrument->bypassed ? " (Bypassed)" : ""))
+            : "None (Click INST on track header to load a VST3/AU instrument)";
+        midiInstrumentValue_.setText(instText, juce::dontSendNotification);
+
+        const juce::String clipsText = juce::String(trk.clips.size()) +
+            (trk.clips.size() == 1 ? " MIDI clip  |  " : " MIDI clips  |  ") +
+            juce::String(totalNotes) + (totalNotes == 1 ? " note" : " notes");
+        midiClipsValue_.setText(clipsText, juce::dontSendNotification);
+
+        const int chLat = song_.channelLatencySamples(patternId_, trackIndex_);
+        const int chComp = song_.channelCompensationSamples(patternId_, trackIndex_);
+        const int projLat = song_.totalProjectLatencySamples(patternId_);
+        fileInfoLabel_.setText("MIDI Track  |  " + clipsText +
+                               "  |  PDC: " + juce::String(chLat) + " smp (+" + juce::String(chComp) +
+                               ", Proj " + juce::String(projLat) + ")",
+                               juce::dontSendNotification);
+
+        isLoading_ = prevLoading;
+        resized();
         return;
     }
 
@@ -298,6 +428,7 @@ void TrackPropertiesComponent::loadFromModel()
     }
 
     isLoading_ = prevLoading;
+    resized();
 }
 
 void TrackPropertiesComponent::applyGeneralChanges()
@@ -389,6 +520,81 @@ void TrackPropertiesComponent::resized()
     const bool twoCol = (area.getWidth() >= 660);
     constexpr int rowH = 24;
     constexpr int gap = 5;
+
+    if (isMidiTrack_)
+    {
+        if (twoCol)
+        {
+            const int colGap = 24;
+            const int colW = (area.getWidth() - colGap) / 2;
+            auto leftCol = area.removeFromLeft(colW);
+            area.removeFromLeft(colGap);
+            auto rightCol = area;
+
+            constexpr int labelW = 140;
+            auto r1 = leftCol.removeFromTop(rowH);
+            titleLabel_.setBounds(r1.removeFromLeft(labelW));
+            titleEditor_.setBounds(r1);
+            leftCol.removeFromTop(gap);
+
+            auto r2 = leftCol.removeFromTop(rowH);
+            midiChannelLabel_.setBounds(r2.removeFromLeft(labelW));
+            midiChannelCombo_.setBounds(r2);
+            leftCol.removeFromTop(gap);
+
+            auto r3 = leftCol.removeFromTop(rowH);
+            midiMonitorLabel_.setBounds(r3.removeFromLeft(labelW));
+            midiMonitorToggle_.setBounds(r3);
+            leftCol.removeFromTop(gap);
+
+            auto r4 = leftCol.removeFromTop(rowH);
+            fxSendLabel_.setBounds(r4.removeFromLeft(labelW));
+            fxSendSlider_.setBounds(r4);
+
+            constexpr int rLabelW = 110;
+            auto s1 = rightCol.removeFromTop(rowH);
+            midiInstrumentLabel_.setBounds(s1.removeFromLeft(rLabelW));
+            midiInstrumentValue_.setBounds(s1);
+            rightCol.removeFromTop(gap);
+
+            auto s2 = rightCol.removeFromTop(rowH);
+            midiClipsLabel_.setBounds(s2.removeFromLeft(rLabelW));
+            midiClipsValue_.setBounds(s2);
+        }
+        else
+        {
+            constexpr int labelW = 140;
+            auto r1 = area.removeFromTop(rowH);
+            titleLabel_.setBounds(r1.removeFromLeft(labelW));
+            titleEditor_.setBounds(r1);
+            area.removeFromTop(gap);
+
+            auto r2 = area.removeFromTop(rowH);
+            midiChannelLabel_.setBounds(r2.removeFromLeft(labelW));
+            midiChannelCombo_.setBounds(r2);
+            area.removeFromTop(gap);
+
+            auto r3 = area.removeFromTop(rowH);
+            midiMonitorLabel_.setBounds(r3.removeFromLeft(labelW));
+            midiMonitorToggle_.setBounds(r3);
+            area.removeFromTop(gap);
+
+            auto r4 = area.removeFromTop(rowH);
+            midiInstrumentLabel_.setBounds(r4.removeFromLeft(labelW));
+            midiInstrumentValue_.setBounds(r4);
+            area.removeFromTop(gap);
+
+            auto r5 = area.removeFromTop(rowH);
+            midiClipsLabel_.setBounds(r5.removeFromLeft(labelW));
+            midiClipsValue_.setBounds(r5);
+            area.removeFromTop(gap);
+
+            auto r6 = area.removeFromTop(rowH);
+            fxSendLabel_.setBounds(r6.removeFromLeft(labelW));
+            fxSendSlider_.setBounds(r6);
+        }
+        return;
+    }
 
     if (twoCol)
     {

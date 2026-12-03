@@ -205,12 +205,12 @@ public:
         inputButton_.onSelectInputChannel = [this]() { showInputMenu(); };
         addAndMakeVisible(inputButton_);
 
-        panSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+        panSlider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
         panSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         panSlider_.setRange(-1.0, 1.0, 0.01);
         panSlider_.setDoubleClickReturnValue(true, 0.0);
         panSlider_.setScrollWheelEnabled(false);
-        panSlider_.setTooltip("Track Pan (Double-click to center; adjusts selected tracks relatively)");
+        panSlider_.setTooltip("Track Pan (Drag up/down or left/right; double-click to center)");
         panSlider_.onDragStart = [this]()
         {
             dragStartPans_.clear();
@@ -258,9 +258,56 @@ public:
         };
         addAndMakeVisible(panSlider_);
 
-        panLabel_.setFont(Typography::bold(9.0f));
-        panLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+        panLabel_.setFont(Typography::bold(9.5f));
+        panLabel_.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
+        panLabel_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff16161b));
+        panLabel_.setColour(juce::Label::outlineColourId, juce::Colour(0xff32323c));
+        panLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffd8d8e4));
+        panLabel_.setColour(juce::Label::backgroundWhenEditingColourId, juce::Colour(0xff101015));
+        panLabel_.setColour(juce::Label::textWhenEditingColourId, juce::Colours::white);
         panLabel_.setJustificationType(juce::Justification::centred);
+        panLabel_.setEditable(true, true, false);
+        panLabel_.setMouseCursor(juce::MouseCursor::IBeamCursor);
+        panLabel_.setTooltip("Track Pan (Click to type C, L50, R100, -50, +50)");
+        panLabel_.onEditorShow = [this]()
+        {
+            if (auto* ed = panLabel_.getCurrentTextEditor())
+            {
+                ed->setFont(Typography::bold(9.5f));
+                ed->setJustification(juce::Justification::centred);
+                ed->selectAll();
+            }
+        };
+        panLabel_.onTextChange = [this]()
+        {
+            auto* pat = owner_.song_.findPattern(owner_.patternId_);
+            if (pat == nullptr || trackIndex_ < 0 || trackIndex_ >= static_cast<int>(pat->tracks.size()))
+                return;
+            const juce::String raw = panLabel_.getText().trim().toUpperCase();
+            std::optional<float> parsed;
+            if (raw == "C" || raw == "CENTER" || raw == "0")
+                parsed = 0.0f;
+            else if (raw.startsWith("L"))
+                parsed = std::clamp(-static_cast<float>(raw.substring(1).trim().getDoubleValue() / 100.0), -1.0f, 1.0f);
+            else if (raw.startsWith("R"))
+                parsed = std::clamp(static_cast<float>(raw.substring(1).trim().getDoubleValue() / 100.0), -1.0f, 1.0f);
+            else if (raw.isNotEmpty())
+            {
+                double v = raw.getDoubleValue();
+                if (std::abs(v) > 1.0)
+                    v /= 100.0;
+                parsed = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
+            }
+            if (parsed.has_value())
+            {
+                pat->tracks[static_cast<std::size_t>(trackIndex_)].mix.pan = *parsed;
+                panSlider_.setValue(*parsed, juce::dontSendNotification);
+                if (owner_.onTrackMixChanged)
+                    owner_.onTrackMixChanged(trackIndex_);
+            }
+            panLabel_.setText(formatPan(pat->tracks[static_cast<std::size_t>(trackIndex_)].mix.pan),
+                              juce::dontSendNotification);
+        };
         addAndMakeVisible(panLabel_);
 
         fader_.setSliderStyle(juce::Slider::LinearVertical);
@@ -365,12 +412,14 @@ public:
 
     void setMeterLevels(float l, float r)
     {
-        const float nextL = std::max(l, peakL_ * 0.80f);
-        const float nextR = std::max(r, peakR_ * 0.80f);
-        if (std::abs(nextL - peakL_) > 0.002f || std::abs(nextR - peakR_) > 0.002f)
+        float nextL = std::max(l, peakL_ * 0.80f);
+        float nextR = std::max(r, peakR_ * 0.80f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f)
         {
-            peakL_ = nextL < 0.001f ? 0.0f : nextL;
-            peakR_ = nextR < 0.001f ? 0.0f : nextR;
+            peakL_ = nextL;
+            peakR_ = nextR;
             repaint(meterRect_.toNearestInt().expanded(2));
         }
     }
@@ -560,10 +609,11 @@ public:
         inputButton_.setBounds(inRow);
         area.removeFromTop(3);
 
-        // Pan slider + readout
-        auto panRow = area.removeFromTop(18);
-        panLabel_.setBounds(panRow.removeFromRight(24));
-        panSlider_.setBounds(panRow);
+        // Pan rotary knob + editable readout
+        auto panRow = area.removeFromTop(24);
+        panSlider_.setBounds(panRow.removeFromLeft(24));
+        panRow.removeFromLeft(4);
+        panLabel_.setBounds(panRow.reduced(0, 2));
         area.removeFromTop(3);
 
         // Bottom dB readout
@@ -726,13 +776,15 @@ public:
 
     void setMeterLevels(float l, float r, bool clipped)
     {
-        const float nextL = std::max(l, peakL_ * 0.82f);
-        const float nextR = std::max(r, peakR_ * 0.82f);
+        float nextL = std::max(l, peakL_ * 0.82f);
+        float nextR = std::max(r, peakR_ * 0.82f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
         const bool nextClip = clipped;
-        if (std::abs(nextL - peakL_) > 0.002f || std::abs(nextR - peakR_) > 0.002f || nextClip != clipped_)
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f || nextClip != clipped_)
         {
-            peakL_ = nextL < 0.001f ? 0.0f : nextL;
-            peakR_ = nextR < 0.001f ? 0.0f : nextR;
+            peakL_ = nextL;
+            peakR_ = nextR;
             clipped_ = nextClip;
             repaint();
         }

@@ -167,13 +167,97 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
         int maxClipLat = 0;
         for (const auto& c : trk.clips)
             maxClipLat = std::max(maxClipLat, activeChainLatencySamples(c.fxChain));
+        const int instLat = (trk.instrument.has_value() && !trk.instrument->bypassed)
+            ? std::max(0, trk.instrument->latencySamples)
+            : 0;
         snapshot->trackMixes[t] = {trk.mix.volume, trk.mix.pan, trk.muted, trk.solo,
                                    std::max(0, trk.latencySamples),
-                                   activeChainLatencySamples(trk.fxChain),
-                                   maxClipLat};
+                                   instLat + activeChainLatencySamples(trk.fxChain),
+                                   maxClipLat,
+                                   trk.isMidi(),
+                                   trk.isMidi() && trk.armed,
+                                   trk.isMidi() && trk.midiMonitor,
+                                   trk.midiInputChannel};
 
         if (anySolo ? (!trk.solo || trk.muted) : trk.muted)
             continue;
+
+        if (trk.isMidi())
+        {
+            const double defaultLen = static_cast<double>(song.stepsPerBar());
+            for (const auto& clip : trk.clips)
+            {
+                double startStep = clip.startStep;
+                double lengthSteps = clip.lengthSteps > 0.0 ? clip.lengthSteps : defaultLen;
+                double offsetSteps = clip.offsetSteps;
+                int effTrack = static_cast<int>(t);
+
+                if (overrides != nullptr)
+                {
+                    for (const auto& ov : *overrides)
+                    {
+                        if (ov.clipId == clip.id)
+                        {
+                            effTrack = ov.currentTrack;
+                            startStep = ov.currentStartStep;
+                            lengthSteps = ov.currentLengthSteps > 0.0 ? ov.currentLengthSteps : lengthSteps;
+                            offsetSteps = ov.currentOffsetSteps;
+                            break;
+                        }
+                    }
+                }
+                if (effTrack != static_cast<int>(t))
+                    continue;
+
+                const double clipEndStep = std::min(startStep + lengthSteps, static_cast<double>(p->lengthSteps()));
+                const std::int64_t clipStartSample = timing.stepToSample(startStep);
+                const std::int64_t clipEndSample = std::min(timing.stepToSample(clipEndStep), patternEndSample);
+                if (clipEndSample <= clipStartSample)
+                    continue;
+
+                for (const auto& note : clip.midiNotes)
+                {
+                    const double relStart = note.startStep - offsetSteps;
+                    const double relEnd = relStart + std::max(0.0625, note.lengthSteps);
+                    if (relEnd <= 0.0 || relStart >= lengthSteps)
+                        continue;
+
+                    const double absStartStep = startStep + std::max(0.0, relStart);
+                    const double absEndStep = std::min(startStep + relEnd, clipEndStep);
+                    const std::int64_t onSample = timing.stepToSample(absStartStep);
+                    std::int64_t offSample = std::min(timing.stepToSample(absEndStep), clipEndSample);
+                    if (offSample <= onSample)
+                        offSample = std::min(onSample + 1, patternEndSample);
+                    if (onSample >= patternEndSample || offSample <= onSample)
+                        continue;
+
+                    const std::uint8_t ch = static_cast<std::uint8_t>(std::clamp<int>(note.channel, 1, 16) - 1);
+                    const std::uint8_t n = std::min<std::uint8_t>(note.note, 127);
+                    const std::uint8_t vel = std::clamp<std::uint8_t>(note.velocity, 1, 127);
+
+                    snapshot->midiEvents.push_back({onSample, static_cast<int>(t),
+                                                    static_cast<std::uint8_t>(0x90 | ch), n, vel});
+                    snapshot->midiEvents.push_back({offSample, static_cast<int>(t),
+                                                    static_cast<std::uint8_t>(0x80 | ch), n, 0});
+                }
+
+                for (const auto& cc : clip.midiCC)
+                {
+                    const double relStep = cc.step - offsetSteps;
+                    if (relStep < 0.0 || relStep >= lengthSteps)
+                        continue;
+                    const std::int64_t samplePos = timing.stepToSample(startStep + relStep);
+                    if (samplePos >= clipEndSample)
+                        continue;
+                    const std::uint8_t ch = static_cast<std::uint8_t>(std::clamp<int>(cc.channel, 1, 16) - 1);
+                    snapshot->midiEvents.push_back({samplePos, static_cast<int>(t),
+                                                    static_cast<std::uint8_t>(0xB0 | ch),
+                                                    std::min<std::uint8_t>(cc.controller, 127),
+                                                    std::min<std::uint8_t>(cc.value, 127)});
+                }
+            }
+            continue;
+        }
 
         const SampleKind trackKind = song.patternTrackKind(patternId, static_cast<int>(t));
         const bool isUnstretched = (trackKind == SampleKind::OneShot || trackKind == SampleKind::DiskStream);
@@ -457,6 +541,16 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
 
     std::stable_sort(snapshot->events.begin(), snapshot->events.end(),
                      [](const PlaybackEvent& a, const PlaybackEvent& b) { return a.startSample < b.startSample; });
+    std::stable_sort(snapshot->midiEvents.begin(), snapshot->midiEvents.end(),
+                     [](const PlaybackMidiEvent& a, const PlaybackMidiEvent& b) {
+                         if (a.samplePosition != b.samplePosition)
+                             return a.samplePosition < b.samplePosition;
+                         const bool aOff = ((a.status & 0xF0) == 0x80);
+                         const bool bOff = ((b.status & 0xF0) == 0x80);
+                         if (aOff != bOff)
+                             return aOff;
+                         return a.track < b.track;
+                     });
     return snapshot;
 }
 
@@ -708,6 +802,16 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildArrangement(const Song& 
 
     std::stable_sort(snapshot->events.begin(), snapshot->events.end(),
                      [](const PlaybackEvent& a, const PlaybackEvent& b) { return a.startSample < b.startSample; });
+    std::stable_sort(snapshot->midiEvents.begin(), snapshot->midiEvents.end(),
+                     [](const PlaybackMidiEvent& a, const PlaybackMidiEvent& b) {
+                         if (a.samplePosition != b.samplePosition)
+                             return a.samplePosition < b.samplePosition;
+                         const bool aOff = ((a.status & 0xF0) == 0x80);
+                         const bool bOff = ((b.status & 0xF0) == 0x80);
+                         if (aOff != bOff)
+                             return aOff;
+                         return a.track < b.track;
+                     });
     return snapshot;
 }
 

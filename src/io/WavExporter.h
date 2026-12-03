@@ -9,6 +9,8 @@
 namespace trami
 {
 
+class AudioPluginProcessor;
+
 struct ExportOptions
 {
     double sampleRate = 44100.0;
@@ -23,7 +25,8 @@ public:
     /// Renders the complete song arrangement offline to a WAV file.
     static bool exportMixdown(const Song& song, StretchCache& stretchCache, const ExportOptions& options,
                               const std::filesystem::path& outputFile,
-                              ProgressCallback progress = nullptr);
+                              ProgressCallback progress = nullptr,
+                              AudioPluginProcessor* pluginProcessor = nullptr);
 };
 
 } // namespace trami

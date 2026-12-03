@@ -8,9 +8,11 @@
 #include "model/Song.h"
 #include "model/UndoManager.h"
 #include "ui/IconButton.h"
+#include "ui/LayoutManager.h"
 #include "ui/PatternView.h"
 #include "ui/ToastOverlay.h"
 #include "ui/TransportBar.h"
+#include "ui/VirtualMidiKeyboardWindow.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -20,20 +22,43 @@
 namespace trami
 {
 
-class MainContainer : public juce::Component, public juce::DragAndDropContainer
+class MainContainer : public juce::Component,
+                      public juce::DragAndDropContainer,
+                      public juce::MenuBarModel
 {
 public:
     MainContainer(Song& song, AudioEngine& engine, StretchCache& stretchCache);
     ~MainContainer() override;
 
+    // juce::MenuBarModel
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu getMenuForIndex(int topLevelMenuIndex, const juce::String& menuName) override;
+    void menuItemSelected(int menuItemID, int topLevelMenuIndex) override;
+
     void newProjectDialog();
     void createNewProject();
     void createNewProjectAt(const std::filesystem::path& dir);
     void promptNewProjectLocation();
-    void saveProjectDialog(bool promptForNewLocation = false);
+    void saveProjectDialog(bool promptForNewLocation = false,
+                           std::function<void()> onSaved = {},
+                           bool confirmOverwrite = false);
     void openProjectDialog();
+    void openProjectFile(const std::filesystem::path& chosen);
     void showExportDialog();
     void showSettingsDialog();
+    void showMidiSettingsDialog();
+    void showKeyboardShortcutsDialog();
+    void toggleVirtualMidiKeyboard();
+
+    bool isDirty() const noexcept { return isDirty_; }
+    void markDirty(bool dirty = true);
+    void confirmDiscardUnsavedChanges(const juce::String& actionLabel, std::function<void()> onProceed);
+
+    ViewLayout captureCurrentLayout(const juce::String& name = {}) const;
+    void applyLayout(const ViewLayout& layout, bool applyMainWindowBounds = true);
+    void saveCurrentLayoutAsDialog();
+    void restoreLastSessionLayout();
+    void saveLastSessionLayout();
 
     void showToast(const juce::String& message, bool isError = false);
 
@@ -45,11 +70,16 @@ public:
     void resized() override;
     void parentHierarchyChanged() override;
     bool keyPressed(const juce::KeyPress& key) override;
+    bool keyStateChanged(bool isKeyDown) override;
 
 private:
     void updateAllViews();
     void updateWindowTitle();
     juce::String activeProjectDisplayName() const;
+    void loadRecentProjects();
+    void saveRecentProjects() const;
+    void addRecentProject(const std::filesystem::path& path);
+    void clearRecentProjects();
 
     Song& song_;
     AudioEngine& engine_;
@@ -62,20 +92,48 @@ private:
     std::optional<std::filesystem::path> currentProjectDir_;
     juce::String currentProjectName_;
     bool currentProjectIsAcidImport_ = false;
+    bool isDirty_ = false;
+    std::vector<std::filesystem::path> recentProjects_;
 
-    IconButton undoButton_{"Undo", IconButton::Icon::Undo, "Undo"};
-    IconButton redoButton_{"Redo", IconButton::Icon::Redo, "Redo"};
-    IconButton newButton_{"New", IconButton::Icon::New, "New"};
-    IconButton openButton_{"Open", IconButton::Icon::Open, "Open"};
-    IconButton saveButton_{"Save", IconButton::Icon::Save, "Save"};
-    IconButton exportButton_{"Export", IconButton::Icon::Export, "Export"};
-    IconButton settingsButton_{"Audio", IconButton::Icon::Settings, "Settings"};
+    enum MenuItemId
+    {
+        kMenuFileNew = 1001,
+        kMenuFileOpen,
+        kMenuFileSave,
+        kMenuFileSaveAs,
+        kMenuFileExport,
+        kMenuFileRecentBase = 1100,
+        kMenuFileRecentClear = 1199,
+        kMenuEditUndo = 2001,
+        kMenuEditRedo,
+        kMenuEditAddTrack,
+        kMenuEditAddMidiTrack,
+        kMenuViewDock = 3001,
+        kMenuViewFollow,
+        kMenuViewVirtualKeyboard,
+        kMenuViewPanelBase = 3100,
+        kMenuViewDockAllPanels = 3150,
+        kMenuViewLayoutPresetBase = 3200,
+        kMenuViewLayoutUserBase = 3300,
+        kMenuViewLayoutSaveAs = 3400,
+        kMenuViewLayoutUpdate = 3401,
+        kMenuViewLayoutDeleteBase = 3500,
+        kMenuSettingsAudio = 4001,
+        kMenuSettingsMidi,
+        kMenuHelpShortcuts = 5001
+    };
 
+#if !JUCE_MAC
+    std::unique_ptr<juce::MenuBarComponent> menuBar_;
+#endif
+
+    LayoutManager layoutManager_;
     std::unique_ptr<PatternView> patternView_;
     std::unique_ptr<TransportBar> transportBar_;
+    std::unique_ptr<VirtualMidiKeyboardWindow> virtualKeyboardWindow_;
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
-    juce::TooltipWindow tooltipWindow_{this, 400};
+    juce::TooltipWindow tooltipWindow_{nullptr, 400};
     ToastOverlay toastOverlay_;
 };
 

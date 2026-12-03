@@ -95,6 +95,20 @@ public:
 
     using PushUndoCallback = std::function<void()>;
     void setOnPushUndo(PushUndoCallback cb) { onPushUndo_ = std::move(cb); }
+    void setOnOpenProject(std::function<void()> cb) { onOpenProject_ = std::move(cb); }
+    void setOnSaveProjectAs(std::function<void()> cb) { onSaveProjectAs_ = std::move(cb); }
+    bool isDockVisible() const noexcept { return showBrowser_; }
+    void setDockVisible(bool visible);
+    int dockHeight() const noexcept { return browserHeight_; }
+    void setDockHeight(int h);
+    int leftDockWidth() const noexcept { return leftDockWidth_; }
+    void setLeftDockWidth(int w);
+    int rightDockWidth() const noexcept { return rightDockWidth_; }
+    void setRightDockWidth(int w);
+    BottomDockPanel* dockPanel() noexcept { return dockPanel_.get(); }
+    const BottomDockPanel* dockPanel() const noexcept { return dockPanel_.get(); }
+    void setOnDockStateChanged(std::function<void()> cb) { onDockStateChanged_ = std::move(cb); }
+    bool isFollowPlayheadEnabled() const noexcept { return followPlayhead_; }
     void setOnShowToast(std::function<void(const juce::String&)> cb) { onShowToast_ = std::move(cb); }
     void setOnSongRenamed(std::function<void(const juce::String&)> cb) { onSongRenamed_ = std::move(cb); }
     void setOnOpenAudioSettings(std::function<void()> cb) { onOpenAudioSettings_ = std::move(cb); }
@@ -117,7 +131,10 @@ public:
     void syncAllTrackMixes();
     void toggleRecording();
     void onRecordFinished(AudioData recorded);
+    void finishMidiRecording();
     void addTrack();
+    void addMidiTrack();
+    void openTrackInstrumentPicker(int track, bool forcePicker = false);
     void duplicateTrack(int track);
     void deleteTrack(int track);
     void moveTrack(int from, int to);
@@ -211,13 +228,18 @@ private:
     int loopEndStep_ = 0;
 
     // Toolbar controls
-    IconButton browserToggle_{"Dock", IconButton::Icon::Browser, "Dock"};
+    IconButton openProjectButton_{"Open", IconButton::Icon::Open, "Open"};
+    IconButton saveAsButton_{"Save", IconButton::Icon::Save, "Save"};
     juce::Label patternTitle_;
+    juce::TextButton leftDockOpenBtn_{">"};
+    juce::TextButton rightDockOpenBtn_{"<"};
+    juce::TextButton bottomDockOpenBtn_{"^ Bottom Dock"};
 
     juce::Label rasterLabel_{"Raster:", "Grid:"};
     juce::ComboBox rasterCombo_;
 
-    IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "+ Track"};
+    IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "Track"};
+    IconButton addMidiTrackButton_{"AddMidiTrack", IconButton::Icon::Plus, "MIDI"};
     IconButton followToggle_{"Follow", IconButton::Icon::Follow, "Follow"};
 
     // Edit Tool & Action buttons
@@ -233,25 +255,45 @@ private:
     IconButton envLockToggle_{"Env Lock", IconButton::Icon::EnvelopeLock, "Env Lock"};
     IconButton rippleEditToggle_{"Ripple", IconButton::Icon::RippleEdit, "Ripple"};
 
+    struct ToolbarGroupPill
+    {
+        juce::Rectangle<int> bounds;
+        std::vector<int> dividerXs;
+    };
+
     // Waveform display vertical scale slider (applies to all clips)
     juce::Label waveScaleLabel_{"WaveScale", "Wave:"};
     juce::Slider waveScaleSlider_;
+    std::vector<ToolbarGroupPill> toolbarGroupRects_;
+    std::vector<int> toolbarSepXs_;
+    std::function<void()> onOpenProject_;
+    std::function<void()> onSaveProjectAs_;
 
     double recordStartStep_ = 0.0;
+    double midiRecLastStep_ = 0.0;
     int recordTargetTrack_ = -1;
+    bool isRecordingMidi_ = false;
+    bool midiRecHasPlayed_ = false;
     void setActiveTool(PatternGrid::EditTool tool);
 
     bool followPlayhead_ = true;
     bool showBrowser_ = true;
+    bool showLeftDock_ = true;
+    bool showRightDock_ = true;
     int trackHeaderWidth_ = TrackHeaderList::kHeaderWidth;
     int browserHeight_ = 250;
+    int leftDockWidth_ = 270;
+    int rightDockWidth_ = 270;
     int lastGridViewportW_ = 0;
     bool needsInitialAutoFit_ = true;
     bool isUpdatingZoom_ = false;
     std::function<void(const juce::String&)> onShowToast_;
     std::function<void(const juce::String&)> onSongRenamed_;
     std::function<void()> onOpenAudioSettings_;
+    std::function<void()> onDockStateChanged_;
     std::unique_ptr<BottomDockPanel> dockPanel_;
+    std::unique_ptr<ResizeSplitter> leftDockSplitter_;
+    std::unique_ptr<ResizeSplitter> rightDockSplitter_;
     std::unique_ptr<ResizeSplitter> headerSplitter_;
     std::unique_ptr<ResizeSplitter> browserSplitter_;
     std::unique_ptr<HeaderCorner> headerCorner_;

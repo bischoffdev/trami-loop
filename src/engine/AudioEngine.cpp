@@ -8,15 +8,20 @@ AudioEngine::AudioEngine()
     , sequencer_(std::make_unique<Sequencer>(exchange_, sampleRate_))
 {
     sequencer_->setPluginProcessor(&pluginHost_);
+    sequencer_->setMidiInputQueue(&midiInputQueue_);
 }
 
 AudioEngine::~AudioEngine()
 {
     stopTimer();
+    deviceManager_.removeMidiInputDeviceCallback({}, this);
     deviceManager_.removeAudioCallback(this);
     deviceManager_.closeAudioDevice();
     if (sequencer_ != nullptr)
+    {
+        sequencer_->setMidiInputQueue(nullptr);
         sequencer_->setPluginProcessor(nullptr);
+    }
     pluginHost_.closeAllEditors();
     pluginHost_.clearAllChains();
     sequencer_.reset();
@@ -40,8 +45,11 @@ juce::String AudioEngine::start()
     sampleRate_ = device->getCurrentSampleRate();
     sequencer_ = std::make_unique<Sequencer>(exchange_, sampleRate_);
     sequencer_->setPluginProcessor(&pluginHost_);
+    sequencer_->setMidiInputQueue(&midiInputQueue_);
     pluginHost_.prepareToPlay(sampleRate_, device->getCurrentBufferSizeSamples());
     deviceManager_.addAudioCallback(this);
+    deviceManager_.addMidiInputDeviceCallback({}, this);
+    enableAllAvailableMidiInputs();
     startTimerHz(10);
     return {};
 }
@@ -129,7 +137,7 @@ std::pair<float, float> AudioEngine::trackMeterLevels(const PatternTrack& track,
         ? sequencer_->trackPeakLevels(trackIndex)
         : std::make_pair(0.0f, 0.0f);
 
-    if (track.armed)
+    if (track.armed && !track.isMidi())
     {
         const auto [inL, inR] = recorder_.inputPeakLevels(track.inputChannel, track.inputStereo);
         const float gain = std::max(0.0f, track.mix.volume);
@@ -137,6 +145,70 @@ std::pair<float, float> AudioEngine::trackMeterLevels(const PatternTrack& track,
         playR = std::max(playR, inR * gain);
     }
     return {playL, playR};
+}
+
+juce::Array<juce::MidiDeviceInfo> AudioEngine::availableMidiInputs() const
+{
+    return juce::MidiInput::getAvailableDevices();
+}
+
+bool AudioEngine::isMidiInputEnabled(const juce::String& identifier) const
+{
+    return deviceManager_.isMidiInputDeviceEnabled(identifier);
+}
+
+void AudioEngine::setMidiInputEnabled(const juce::String& identifier, bool enabled)
+{
+    if (identifier.isEmpty())
+        return;
+    deviceManager_.setMidiInputDeviceEnabled(identifier, enabled);
+}
+
+void AudioEngine::enableAllAvailableMidiInputs()
+{
+    for (const auto& info : juce::MidiInput::getAvailableDevices())
+    {
+        if (!deviceManager_.isMidiInputDeviceEnabled(info.identifier))
+            deviceManager_.setMidiInputDeviceEnabled(info.identifier, true);
+    }
+}
+
+void AudioEngine::sendAuditionMidi(int trackIndex, std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept
+{
+    LiveMidiMessage msg;
+    msg.status = status;
+    msg.data1 = data1;
+    msg.data2 = data2;
+    msg.targetTrack = trackIndex;
+    midiInputQueue_.push(msg);
+}
+
+void AudioEngine::sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept
+{
+    LiveMidiMessage msg;
+    msg.status = status;
+    msg.data1 = data1;
+    msg.data2 = data2;
+    msg.targetTrack = -1; // Route to all armed MIDI tracks (same as hardware MIDI input)
+    midiInputQueue_.push(msg);
+    midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const juce::MidiMessage& message)
+{
+    const int size = message.getRawDataSize();
+    if (size <= 0 || size > 3 || message.isSysEx())
+        return;
+
+    const auto* raw = message.getRawData();
+    LiveMidiMessage msg;
+    msg.status = raw[0];
+    msg.data1 = (size >= 2) ? raw[1] : 0;
+    msg.data2 = (size >= 3) ? raw[2] : 0;
+    msg.targetTrack = -1; // Route to armed MIDI tracks
+
+    midiInputQueue_.push(msg);
+    midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
 }
 
 AudioEngine::PerformanceMetrics AudioEngine::performanceMetrics() const noexcept

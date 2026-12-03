@@ -7,6 +7,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <filesystem>
+
 namespace trami
 {
 
@@ -16,6 +18,9 @@ class MainWindow : public juce::DocumentWindow
 public:
     MainWindow(const juce::String& name, AudioEngine& engine, Song& song, StretchCache& stretchCache);
 
+    void openProjectFile(const std::filesystem::path& path);
+    void restoreLastSessionLayout();
+    void requestQuitWithConfirmation();
     void closeButtonPressed() override;
 
 private:

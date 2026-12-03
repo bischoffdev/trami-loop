@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/AudioRecorder.h"
+#include "engine/MidiInputQueue.h"
 #include "engine/PluginHost.h"
 #include "engine/Sequencer.h"
 #include "engine/SnapshotExchange.h"
@@ -12,8 +13,10 @@
 namespace trami
 {
 
-/// Owns the audio device and connects it to the Sequencer and AudioRecorder.
-class AudioEngine : private juce::AudioIODeviceCallback, private juce::Timer
+/// Owns the audio & MIDI devices and connects them to the Sequencer and AudioRecorder.
+class AudioEngine : private juce::AudioIODeviceCallback,
+                    private juce::MidiInputCallback,
+                    private juce::Timer
 {
 public:
     AudioEngine();
@@ -38,6 +41,21 @@ public:
     /// Returns combined (L, R) meter levels for `trackIndex`, reflecting live input level when the track is armed.
     std::pair<float, float> trackMeterLevels(const PatternTrack& track, int trackIndex) const noexcept;
 
+    // --- MIDI Input Devices & Auditioning ------------------------------------
+    juce::Array<juce::MidiDeviceInfo> availableMidiInputs() const;
+    bool isMidiInputEnabled(const juce::String& identifier) const;
+    void setMidiInputEnabled(const juce::String& identifier, bool enabled);
+    void enableAllAvailableMidiInputs();
+    std::uint64_t midiActivityCount() const noexcept { return midiActivityCount_.load(std::memory_order_relaxed); }
+
+    /// Injects a single MIDI message for immediate live auditioning on `trackIndex` (e.g. Piano Roll click).
+    void sendAuditionMidi(int trackIndex, std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept;
+
+    /// Injects a live MIDI message from the Virtual MIDI Keyboard (routed to all armed MIDI tracks).
+    void sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept;
+
+    MidiInputQueue& midiInputQueue() noexcept { return midiInputQueue_; }
+
     struct PerformanceMetrics
     {
         float cpuLoad = 0.0f;       ///< Real-time audio callback CPU load [0.0 .. 1.0]
@@ -60,6 +78,7 @@ private:
                                           const juce::AudioIODeviceCallbackContext& context) override;
     void audioDeviceAboutToStart(juce::AudioIODevice* device) override;
     void audioDeviceStopped() override;
+    void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
     void timerCallback() override
     {
         exchange_.collectGarbage();
@@ -70,11 +89,13 @@ private:
     juce::AudioDeviceManager deviceManager_;
     SnapshotExchange exchange_;
     PluginHost pluginHost_;
+    MidiInputQueue midiInputQueue_;
     double sampleRate_ = 0.0;
     std::unique_ptr<Sequencer> sequencer_;
     AudioRecorder recorder_;
     std::atomic<float> dspLoad_{0.0f};
     std::atomic<float> peakDspLoad_{0.0f};
+    std::atomic<std::uint64_t> midiActivityCount_{0};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEngine)
 };
