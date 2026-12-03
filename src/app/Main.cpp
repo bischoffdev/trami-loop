@@ -128,6 +128,15 @@ bool isSupportedProjectPath(const std::filesystem::path& p)
     return ext == ".trami" || ext == ".acd" || ext == ".acd-zip" || ext == ".acp" || ext == ".acp-zip";
 }
 
+std::filesystem::path pathFromJuceString(const juce::String& s)
+{
+#if JUCE_WINDOWS
+    return std::filesystem::path(s.toWideCharPointer());
+#else
+    return std::filesystem::path(s.toRawUTF8());
+#endif
+}
+
 std::optional<std::filesystem::path> extractProjectPathFromCommandLine(const juce::String& commandLine)
 {
     const auto trimmed = commandLine.trim();
@@ -136,7 +145,7 @@ std::optional<std::filesystem::path> extractProjectPathFromCommandLine(const juc
 
     // First try the whole string (unquoted), in case the OS passed an unquoted path with spaces.
     {
-        const std::filesystem::path direct(trimmed.unquoted().toRawUTF8());
+        const std::filesystem::path direct = pathFromJuceString(trimmed.unquoted());
         if (isSupportedProjectPath(direct))
             return direct;
     }
@@ -153,7 +162,7 @@ std::optional<std::filesystem::path> extractProjectPathFromCommandLine(const juc
         if (token.startsWith("-"))
             continue;
 
-        const std::filesystem::path candidate(token.unquoted().toRawUTF8());
+        const std::filesystem::path candidate = pathFromJuceString(token.unquoted());
         if (isSupportedProjectPath(candidate))
             return candidate;
     }

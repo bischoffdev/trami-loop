@@ -2,6 +2,8 @@
 
 #include "ui/TramiLookAndFeel.h"
 
+#include <algorithm>
+
 namespace trami
 {
 
