@@ -35,11 +35,20 @@ public:
         Mixer = 4,
         Fx = 5
     };
+    enum class DockZone
+    {
+        Bottom = 0,
+        Left = 1,
+        Right = 2,
+        Floating = 3
+    };
     static constexpr int kTabCount = 6;
 
     static juce::String tabKey(Tab tab);
     static juce::String tabTitle(Tab tab);
     static std::optional<Tab> tabFromKey(const juce::String& key);
+    static juce::String zoneKey(DockZone zone);
+    static DockZone zoneFromKey(const juce::String& key);
     static juce::Rectangle<int> clampBoundsToDisplays(const juce::Rectangle<int>& bounds,
                                                       juce::Point<int> fallbackSize);
 
@@ -50,6 +59,17 @@ public:
 
     void setActiveTab(Tab tab);
     Tab activeTab() const noexcept { return activeTab_; }
+    std::optional<Tab> activeTabInZone(DockZone zone) const noexcept;
+
+    DockZone tabZone(Tab tab) const noexcept;
+    bool hasTabsInZone(DockZone zone) const noexcept;
+    void setTabZone(Tab tab, DockZone zone,
+                    std::optional<juce::Rectangle<int>> customFloatingBounds = std::nullopt,
+                    bool makeActive = true);
+    void resetAllTabsToBottom();
+
+    juce::Component* leftDockComponent() noexcept;
+    juce::Component* rightDockComponent() noexcept;
 
     bool isTabDetached(Tab tab) const noexcept;
     bool hasAnyDetachedTabs() const noexcept;
@@ -86,6 +106,10 @@ public:
 
     std::function<void()> onCollapseRequested;
     std::function<void()> onRevealRequested;
+    std::function<void()> onLeftCollapseRequested;
+    std::function<void()> onLeftRevealRequested;
+    std::function<void()> onRightCollapseRequested;
+    std::function<void()> onRightRevealRequested;
     std::function<void()> onAllTabsDetached;
     std::function<void()> onDockStateChanged;
     std::function<bool(const juce::KeyPress&)> onForwardedKeyPressed;
@@ -97,13 +121,16 @@ public:
 private:
     class DockTabButton;
     class FloatingPanelWindow;
+    class SideDockZone;
 
     juce::Component* panelForTab(Tab tab) const noexcept;
     DockTabButton* tabButtonForTab(Tab tab) const noexcept;
     juce::Point<int> defaultFloatingSizeForTab(Tab tab) const noexcept;
+    void refreshPanelModel(Tab tab);
     void showTabContextMenu(Tab tab, juce::Point<int> screenPos);
     void updateTabStyles();
     void updateContextLabel();
+    void syncSideDocks();
 
     static constexpr int kTabBarHeight = 28;
 
@@ -129,6 +156,15 @@ private:
     std::unique_ptr<MixerPanel> mixer_;
     std::unique_ptr<FxRackPanel> fxRack_;
 
+    std::unique_ptr<SideDockZone> leftDock_;
+    std::unique_ptr<SideDockZone> rightDock_;
+
+    std::array<DockZone, kTabCount> tabZones_{
+        DockZone::Bottom, DockZone::Bottom, DockZone::Bottom,
+        DockZone::Bottom, DockZone::Bottom, DockZone::Bottom};
+    std::array<DockZone, kTabCount> lastDockedZones_{
+        DockZone::Bottom, DockZone::Bottom, DockZone::Bottom,
+        DockZone::Bottom, DockZone::Bottom, DockZone::Bottom};
     std::array<std::unique_ptr<FloatingPanelWindow>, kTabCount> floatingWindows_{};
     std::array<juce::Rectangle<int>, kTabCount> lastFloatingBounds_{};
 };

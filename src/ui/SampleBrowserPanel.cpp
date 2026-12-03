@@ -1066,6 +1066,59 @@ void SampleBrowserPanel::paint(juce::Graphics& g)
 
 void SampleBrowserPanel::resized()
 {
+    const bool narrow = (getWidth() < 460);
+
+    if (narrow)
+    {
+        constexpr int kRow1H = 26;
+        constexpr int kRow2H = 24;
+        constexpr int kTopBarH = kRow1H + kRow2H + 4;
+        constexpr int kStripH = 56;
+
+        auto top1 = juce::Rectangle<int>(0, 0, getWidth(), kRow1H).reduced(6, 2);
+        browseFolderButton_.setBounds(top1.removeFromRight(24));
+        top1.removeFromRight(4);
+        upFolderButton_.setBounds(top1.removeFromRight(24));
+        top1.removeFromRight(4);
+        driveSelector_.setBounds(top1);
+
+        auto top2 = juce::Rectangle<int>(0, kRow1H + 2, getWidth(), kRow2H).reduced(6, 1);
+        const int btnW = std::max(50, (top2.getWidth() - 8) / 3);
+        addLoopButton_.setBounds(top2.removeFromLeft(btnW));
+        top2.removeFromLeft(4);
+        addOneShotButton_.setBounds(top2.removeFromLeft(btnW));
+        top2.removeFromLeft(4);
+        addDiskButton_.setBounds(top2);
+
+        pathLabel_.setVisible(false);
+        paneSplitter_->setVisible(false);
+
+        const int contentH = std::max(80, getHeight() - kTopBarH - kStripH);
+        const int treeH = std::clamp(contentH * 36 / 100, 64, std::max(64, contentH - 80));
+        folderTree_->setBounds(0, kTopBarH, getWidth(), treeH);
+        fileListViewport_->setBounds(0, kTopBarH + treeH + 2, getWidth(), std::max(40, contentH - treeH - 2));
+        fileListView_->setViewportSize(std::max(1, fileListViewport_->getMaximumVisibleWidth()),
+                                       std::max(1, fileListViewport_->getMaximumVisibleHeight()));
+
+        previewStripRect_ = juce::Rectangle<int>(0, kTopBarH + contentH, getWidth(), kStripH);
+        auto strip = previewStripRect_.reduced(6, 4);
+        auto ctrlRow = strip.removeFromTop(24);
+        previewButton_.setBounds(ctrlRow.removeFromLeft(68));
+        ctrlRow.removeFromLeft(4);
+        autoPreviewToggle_.setBounds(ctrlRow.removeFromLeft(54));
+        ctrlRow.removeFromLeft(4);
+        syncPreviewToggle_.setBounds(ctrlRow.removeFromLeft(54));
+
+        strip.removeFromTop(2);
+        fileNameLabel_.setBounds(strip.removeFromTop(14));
+        fileDetailsLabel_.setBounds(strip);
+        waveformRect_ = {};
+        return;
+    }
+
+    pathLabel_.setVisible(true);
+    paneSplitter_->setVisible(true);
+
     constexpr int kTopBarH = 28;
     constexpr int kStripH = 40;
     constexpr int kSplitterW = 5;

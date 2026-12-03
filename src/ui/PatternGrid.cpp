@@ -2044,6 +2044,33 @@ void PatternGrid::paint(juce::Graphics& g)
         g.drawRect(mr.toFloat(), 1.0f);
     }
 
+    // Empty-state onboarding hint when the timeline has no clips yet
+    bool hasAnyClips = false;
+    for (const auto& trk : pat->tracks)
+    {
+        if (!trk.clips.empty())
+        {
+            hasAnyClips = true;
+            break;
+        }
+    }
+    if (!hasAnyClips && !liveRecording_.active && dragHoverTrack_ < 0)
+    {
+        const auto visBounds = g.getClipBounds();
+        const int hintY = std::max(kRulerHeight + 24, visBounds.getY() + visBounds.getHeight() / 2 - 22);
+        const int hintW = std::min(500, std::max(240, visBounds.getWidth() - 40));
+        const int hintX = visBounds.getX() + (visBounds.getWidth() - hintW) / 2;
+        const juce::Rectangle<int> hintRect(hintX, hintY, hintW, 44);
+        g.setColour(Palette::surface.withAlpha(0.75f));
+        g.fillRoundedRectangle(hintRect.toFloat(), 6.0f);
+        g.setColour(Palette::gridLine.withAlpha(0.6f));
+        g.drawRoundedRectangle(hintRect.toFloat(), 6.0f, 1.0f);
+        g.setColour(Palette::textDim);
+        g.setFont(Typography::regular(12.5f));
+        g.drawText("Drop audio loops here, double-click a lane to create a clip, or click + Track / + MIDI",
+                   hintRect.reduced(12, 4), juce::Justification::centred, true);
+    }
+
     // 6. Floating HUD badge when dragging envelope handles or clip
     if (drag_.active && !dragTooltipText_.isEmpty())
     {

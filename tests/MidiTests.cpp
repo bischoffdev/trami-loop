@@ -248,6 +248,8 @@ TEST_CASE("ProjectSerializer round-trips MIDI tracks, notes, CC, and instrument 
     inst.stateBase64 = "AQIDBA==";
     REQUIRE(song.setTrackInstrument(pid, midiTrack, inst));
     REQUIRE(song.setPatternTrackMidiInput(pid, midiTrack, "iac-bus-1", 3, false));
+    REQUIRE(song.setPatternTrackDrumMode(pid, midiTrack, true));
+    REQUIRE(song.patternTrackDrumMode(pid, midiTrack) == true);
 
     auto clipId = song.placeMidiClip(pid, midiTrack, 4.0, 12.0);
     REQUIRE(clipId.has_value());
@@ -282,6 +284,7 @@ TEST_CASE("ProjectSerializer round-trips MIDI tracks, notes, CC, and instrument 
     REQUIRE(trk.midiInputDeviceId == "iac-bus-1");
     REQUIRE(trk.midiInputChannel == 3);
     REQUIRE(trk.midiMonitor == false);
+    REQUIRE(trk.drumMode == true);
     REQUIRE(trk.instrument.has_value());
     REQUIRE(trk.instrument->name == "TestSynth");
     REQUIRE(trk.instrument->latencySamples == 128);

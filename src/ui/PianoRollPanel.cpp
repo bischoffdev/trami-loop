@@ -22,6 +22,61 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     titleLabel_.setText("No MIDI clip selected", juce::dontSendNotification);
     addAndMakeVisible(titleLabel_);
 
+    modeCombo_.addItem("Piano", 1);
+    modeCombo_.addItem("Drum", 2);
+    modeCombo_.setSelectedId(1, juce::dontSendNotification);
+    modeCombo_.setTooltip("Switch between Piano Roll and GM Drum Editor");
+    modeCombo_.onChange = [this]() {
+        const bool drum = isDrumMode();
+        if (trackIndex_ >= 0)
+            song_.setPatternTrackDrumMode(patternId_, trackIndex_, drum);
+        scaleRootCombo_.setVisible(!drum);
+        scaleCombo_.setVisible(!drum);
+        rebuildVisibleRows();
+        centerScrollOnClipNotes();
+        resized();
+        repaint();
+    };
+    addAndMakeVisible(modeCombo_);
+
+    static constexpr const char* kRootNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    for (int i = 0; i < 12; ++i)
+        scaleRootCombo_.addItem(kRootNames[i], i + 1);
+    const int initialRoot = ((song_.projectRootNote() % 12) + 12) % 12;
+    scaleRootCombo_.setSelectedId(initialRoot + 1, juce::dontSendNotification);
+    scaleRootCombo_.setTooltip("Scale root note for highlighting & folding");
+    scaleRootCombo_.onChange = [this]() {
+        rebuildVisibleRows();
+        repaint();
+    };
+    addAndMakeVisible(scaleRootCombo_);
+
+    scaleCombo_.addItem("Scale: Off", 1);
+    scaleCombo_.addItem("Major", 2);
+    scaleCombo_.addItem("Minor", 3);
+    scaleCombo_.addItem("Dorian", 4);
+    scaleCombo_.addItem("Mixolydian", 5);
+    scaleCombo_.addItem("Harm. Minor", 6);
+    scaleCombo_.addItem("Pent. Maj", 7);
+    scaleCombo_.addItem("Pent. Min", 8);
+    scaleCombo_.addItem("Blues", 9);
+    scaleCombo_.setSelectedId(1, juce::dontSendNotification);
+    scaleCombo_.setTooltip("Highlight scale rows (enable Fold to hide out-of-scale rows)");
+    scaleCombo_.onChange = [this]() {
+        rebuildVisibleRows();
+        repaint();
+    };
+    addAndMakeVisible(scaleCombo_);
+
+    foldToggle_.setToggleState(false, juce::dontSendNotification);
+    foldToggle_.setTooltip("Fold rows: hide out-of-scale rows (when a Scale is active) or unused rows");
+    foldToggle_.onClick = [this]() {
+        rebuildVisibleRows();
+        centerScrollOnClipNotes();
+        repaint();
+    };
+    addAndMakeVisible(foldToggle_);
+
     gridCombo_.addItem("1/4", 1);
     gridCombo_.addItem("1/8", 2);
     gridCombo_.addItem("1/16", 3);
@@ -69,6 +124,7 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     addAndMakeVisible(zoomOutBtn_);
     addAndMakeVisible(zoomInBtn_);
 
+    rebuildVisibleRows();
     startTimerHz(30);
 }
 
@@ -94,24 +150,14 @@ void PianoRollPanel::setClip(ClipId clipId, int trackIndex)
     selectedIndices_.clear();
     scrollXSteps_ = 0.0;
 
-    if (const Clip* c = activeClip(); c != nullptr && !c->midiNotes.empty())
-    {
-        int minN = 127;
-        int maxN = 0;
-        for (const auto& n : c->midiNotes)
-        {
-            minN = std::min(minN, static_cast<int>(n.note));
-            maxN = std::max(maxN, static_cast<int>(n.note));
-        }
-        const float visibleRows = std::max(10.0f, static_cast<float>(gridArea().getHeight()) / rowHeight_);
-        const float midNote = 0.5f * static_cast<float>(minN + maxN);
-        scrollTopNote_ = std::clamp(midNote + visibleRows * 0.5f, 12.0f, 127.0f);
-    }
-    else
-    {
-        scrollTopNote_ = 72.0f; // Center around C4 when empty
-    }
+    const bool wantDrum = (trackIndex_ >= 0) && song_.patternTrackDrumMode(patternId_, trackIndex_);
+    modeCombo_.setSelectedId(wantDrum ? 2 : 1, juce::dontSendNotification);
+    scaleRootCombo_.setVisible(!wantDrum);
+    scaleCombo_.setVisible(!wantDrum);
+    resized();
 
+    rebuildVisibleRows();
+    centerScrollOnClipNotes();
     refreshFromModel();
 }
 
@@ -129,6 +175,7 @@ void PianoRollPanel::refreshFromModel()
             + "  |  " + juce::String(c->midiNotes.size()) + " note" + (c->midiNotes.size() == 1 ? "" : "s");
         titleLabel_.setText(label, juce::dontSendNotification);
     }
+    rebuildVisibleRows();
     repaint();
 }
 
@@ -156,50 +203,251 @@ double PianoRollPanel::activeClipLengthSteps() const noexcept
     return (c->lengthSteps > 0.0) ? c->lengthSteps : static_cast<double>(song_.stepsPerBar());
 }
 
+int PianoRollPanel::keyStripWidth() const noexcept
+{
+    return isDrumMode() ? kDrumKeyWidth : kKeyWidth;
+}
+
+bool PianoRollPanel::isDrumMode() const noexcept
+{
+    return modeCombo_.getSelectedId() == 2;
+}
+
+bool PianoRollPanel::isScaleActive() const noexcept
+{
+    return !isDrumMode() && scaleCombo_.getSelectedId() > 1;
+}
+
+bool PianoRollPanel::isScaleRoot(int midiNote) const noexcept
+{
+    if (!isScaleActive())
+        return false;
+    const int root = std::max(0, scaleRootCombo_.getSelectedId() - 1) % 12;
+    return (((midiNote % 12) + 12) % 12) == root;
+}
+
+bool PianoRollPanel::isNoteInScale(int midiNote) const noexcept
+{
+    const int scaleId = scaleCombo_.getSelectedId();
+    if (scaleId <= 1 || isDrumMode())
+        return true;
+
+    const int root = std::max(0, scaleRootCombo_.getSelectedId() - 1) % 12;
+    const int interval = (((midiNote - root) % 12) + 12) % 12;
+
+    // Bitmasks over 12 pitch classes (bit 0 = root)
+    static constexpr std::uint16_t kScaleMasks[] = {
+        0x0FFF, // 1: Off (chromatic)
+        0x0AB5, // 2: Major        (0,2,4,5,7,9,11)
+        0x05AD, // 3: Minor        (0,2,3,5,7,8,10)
+        0x06AD, // 4: Dorian       (0,2,3,5,7,9,10)
+        0x06B5, // 5: Mixolydian   (0,2,4,5,7,9,10)
+        0x09AD, // 6: Harm. Minor  (0,2,3,5,7,8,11)
+        0x0295, // 7: Pent. Major  (0,2,4,7,9)
+        0x04A9, // 8: Pent. Minor  (0,3,5,7,10)
+        0x04E9  // 9: Blues        (0,3,5,6,7,10)
+    };
+    const int idx = std::clamp(scaleId - 1, 0, static_cast<int>(std::size(kScaleMasks)) - 1);
+    return (kScaleMasks[idx] & (1u << interval)) != 0;
+}
+
+void PianoRollPanel::rebuildVisibleRows()
+{
+    visibleNotes_.clear();
+    noteToRow_.fill(-1);
+
+    const bool fold = foldToggle_.getToggleState();
+    std::array<bool, 128> usedNotes{};
+    bool hasClipNotes = false;
+    if (const Clip* c = activeClip())
+    {
+        for (const auto& n : c->midiNotes)
+        {
+            if (n.note <= 127)
+            {
+                usedNotes[n.note] = true;
+                hasClipNotes = true;
+            }
+        }
+    }
+
+    if (!fold)
+    {
+        visibleNotes_.reserve(128);
+        for (int n = kMaxNote; n >= kMinNote; --n)
+            visibleNotes_.push_back(n);
+    }
+    else if (!isDrumMode() && isScaleActive())
+    {
+        for (int n = kMaxNote; n >= kMinNote; --n)
+        {
+            if (isNoteInScale(n) || usedNotes[static_cast<std::size_t>(n)])
+                visibleNotes_.push_back(n);
+        }
+    }
+    else
+    {
+        // Fold to used notes (if clip is empty, show a sensible core range)
+        if (hasClipNotes)
+        {
+            for (int n = kMaxNote; n >= kMinNote; --n)
+            {
+                if (usedNotes[static_cast<std::size_t>(n)])
+                    visibleNotes_.push_back(n);
+            }
+        }
+        else if (isDrumMode())
+        {
+            for (int n = 59; n >= 35; --n)
+                visibleNotes_.push_back(n);
+        }
+        else
+        {
+            for (int n = 72; n >= 48; --n)
+                visibleNotes_.push_back(n);
+        }
+    }
+
+    for (int r = 0; r < static_cast<int>(visibleNotes_.size()); ++r)
+        noteToRow_[static_cast<std::size_t>(visibleNotes_[static_cast<std::size_t>(r)])] = r;
+
+    const float visibleRowCount = std::max(1.0f, static_cast<float>(gridArea().getHeight()) / rowHeight_);
+    const float maxScroll = std::max(0.0f, static_cast<float>(visibleNotes_.size()) - visibleRowCount);
+    scrollTopRow_ = std::clamp(scrollTopRow_, 0.0f, maxScroll);
+}
+
+void PianoRollPanel::centerScrollOnClipNotes()
+{
+    if (visibleNotes_.empty())
+    {
+        scrollTopRow_ = 0.0f;
+        return;
+    }
+
+    const float visibleRows = std::max(8.0f, static_cast<float>(gridArea().getHeight()) / rowHeight_);
+    const float maxScroll = std::max(0.0f, static_cast<float>(visibleNotes_.size()) - visibleRows);
+
+    if (const Clip* c = activeClip(); c != nullptr && !c->midiNotes.empty())
+    {
+        int minRow = static_cast<int>(visibleNotes_.size()) - 1;
+        int maxRow = 0;
+        bool found = false;
+        for (const auto& n : c->midiNotes)
+        {
+            const int r = noteToRow_[n.note];
+            if (r >= 0)
+            {
+                minRow = std::min(minRow, r);
+                maxRow = std::max(maxRow, r);
+                found = true;
+            }
+        }
+        if (found)
+        {
+            const float midRow = 0.5f * static_cast<float>(minRow + maxRow);
+            scrollTopRow_ = std::clamp(midRow - visibleRows * 0.5f, 0.0f, maxScroll);
+            return;
+        }
+    }
+
+    // Default center: GM Drum Kit (MIDI 46) in Drum Mode, C4 (MIDI 60) in Piano Mode
+    const int targetNote = isDrumMode() ? 46 : 60;
+    int bestRow = 0;
+    int bestDist = 999;
+    for (int r = 0; r < static_cast<int>(visibleNotes_.size()); ++r)
+    {
+        const int d = std::abs(visibleNotes_[static_cast<std::size_t>(r)] - targetNote);
+        if (d < bestDist)
+        {
+            bestDist = d;
+            bestRow = r;
+        }
+    }
+    scrollTopRow_ = std::clamp(static_cast<float>(bestRow) - visibleRows * 0.5f, 0.0f, maxScroll);
+}
+
+juce::Colour PianoRollPanel::trackNoteColour() const
+{
+    if (trackIndex_ >= 0)
+    {
+        if (const auto* pat = song_.findPattern(patternId_))
+        {
+            if (trackIndex_ < static_cast<int>(pat->tracks.size()))
+            {
+                const auto argb = pat->tracks[static_cast<std::size_t>(trackIndex_)].colorArgb;
+                if (argb != 0)
+                    return juce::Colour(argb);
+            }
+        }
+        return juce::Colour(Palette::kTrackColors[static_cast<std::size_t>(trackIndex_) % std::size(Palette::kTrackColors)]);
+    }
+    return juce::Colour(0xff8b5cf6);
+}
+
 juce::Rectangle<int> PianoRollPanel::rulerArea() const noexcept
 {
-    return {kKeyWidth, kToolbarH, std::max(1, getWidth() - kKeyWidth), kRulerH};
+    const int kw = keyStripWidth();
+    return {kw, kToolbarH, std::max(1, getWidth() - kw), kRulerH};
 }
 
 juce::Rectangle<int> PianoRollPanel::keyboardArea() const noexcept
 {
     const int y = kToolbarH + kRulerH;
     const int h = std::max(1, getHeight() - y - kVelLaneH);
-    return {0, y, kKeyWidth, h};
+    return {0, y, keyStripWidth(), h};
 }
 
 juce::Rectangle<int> PianoRollPanel::gridArea() const noexcept
 {
+    const int kw = keyStripWidth();
     const int y = kToolbarH + kRulerH;
     const int h = std::max(1, getHeight() - y - kVelLaneH);
-    return {kKeyWidth, y, std::max(1, getWidth() - kKeyWidth), h};
+    return {kw, y, std::max(1, getWidth() - kw), h};
 }
 
 juce::Rectangle<int> PianoRollPanel::velocityArea() const noexcept
 {
-    return {kKeyWidth, std::max(kToolbarH + kRulerH, getHeight() - kVelLaneH),
-            std::max(1, getWidth() - kKeyWidth), kVelLaneH};
+    const int kw = keyStripWidth();
+    return {kw, std::max(kToolbarH + kRulerH, getHeight() - kVelLaneH),
+            std::max(1, getWidth() - kw), kVelLaneH};
 }
 
 float PianoRollPanel::stepToX(double step) const noexcept
 {
-    return static_cast<float>(kKeyWidth) + static_cast<float>(step - scrollXSteps_) * pixelsPerStep_;
+    return static_cast<float>(keyStripWidth()) + static_cast<float>(step - scrollXSteps_) * pixelsPerStep_;
 }
 
 double PianoRollPanel::xToStep(float x) const noexcept
 {
-    return scrollXSteps_ + static_cast<double>(x - static_cast<float>(kKeyWidth)) / static_cast<double>(pixelsPerStep_);
+    return scrollXSteps_ + static_cast<double>(x - static_cast<float>(keyStripWidth())) / static_cast<double>(pixelsPerStep_);
+}
+
+float PianoRollPanel::rowToY(int rowIndex) const noexcept
+{
+    return static_cast<float>(kToolbarH + kRulerH) + (static_cast<float>(rowIndex) - scrollTopRow_) * rowHeight_;
+}
+
+int PianoRollPanel::yToRow(float y) const noexcept
+{
+    if (visibleNotes_.empty())
+        return 0;
+    const float rel = (y - static_cast<float>(kToolbarH + kRulerH)) / rowHeight_;
+    return std::clamp(static_cast<int>(std::floor(scrollTopRow_ + rel)),
+                      0, static_cast<int>(visibleNotes_.size()) - 1);
 }
 
 float PianoRollPanel::noteToY(int midiNote) const noexcept
 {
-    return static_cast<float>(kToolbarH + kRulerH) + (scrollTopNote_ - static_cast<float>(midiNote)) * rowHeight_;
+    if (midiNote >= 0 && midiNote < 128 && noteToRow_[static_cast<std::size_t>(midiNote)] >= 0)
+        return rowToY(noteToRow_[static_cast<std::size_t>(midiNote)]);
+    return -10000.0f;
 }
 
 int PianoRollPanel::yToNote(float y) const noexcept
 {
-    const float rel = (y - static_cast<float>(kToolbarH + kRulerH)) / rowHeight_;
-    return std::clamp(static_cast<int>(std::floor(scrollTopNote_ - rel + 1.0f)), kMinNote, kMaxNote);
+    if (visibleNotes_.empty())
+        return 60;
+    return visibleNotes_[static_cast<std::size_t>(yToRow(y))];
 }
 
 double PianoRollPanel::snapStep(double step) const noexcept
@@ -221,6 +469,55 @@ juce::String PianoRollPanel::noteName(int midiNote)
     const int pc = ((midiNote % 12) + 12) % 12;
     const int oct = (midiNote / 12) - 1;
     return juce::String(kNames[pc]) + juce::String(oct);
+}
+
+juce::String PianoRollPanel::drumName(int midiNote)
+{
+    switch (midiNote)
+    {
+        case 35: return "Ac. Kick";
+        case 36: return "Kick";
+        case 37: return "Side Stick";
+        case 38: return "Snare";
+        case 39: return "Hand Clap";
+        case 40: return "El. Snare";
+        case 41: return "Low Floor Tom";
+        case 42: return "Closed Hat";
+        case 43: return "Hi Floor Tom";
+        case 44: return "Pedal Hat";
+        case 45: return "Low Tom";
+        case 46: return "Open Hat";
+        case 47: return "Low-Mid Tom";
+        case 48: return "Hi-Mid Tom";
+        case 49: return "Crash 1";
+        case 50: return "High Tom";
+        case 51: return "Ride 1";
+        case 52: return "China";
+        case 53: return "Ride Bell";
+        case 54: return "Tambourine";
+        case 55: return "Splash";
+        case 56: return "Cowbell";
+        case 57: return "Crash 2";
+        case 58: return "Vibraslap";
+        case 59: return "Ride 2";
+        case 60: return "Hi Bongo";
+        case 61: return "Low Bongo";
+        case 62: return "Mute Conga";
+        case 63: return "Open Conga";
+        case 64: return "Low Conga";
+        case 65: return "Hi Timbale";
+        case 66: return "Low Timbale";
+        case 67: return "Hi Agogo";
+        case 68: return "Low Agogo";
+        case 69: return "Cabasa";
+        case 70: return "Maracas";
+        case 75: return "Claves";
+        case 76: return "Hi Woodblk";
+        case 77: return "Low Woodblk";
+        case 80: return "Mute Tri";
+        case 81: return "Open Tri";
+        default: return noteName(midiNote);
+    }
 }
 
 void PianoRollPanel::auditionNoteOn(int note, int velocity)
@@ -288,17 +585,32 @@ int PianoRollPanel::hitTestNote(juce::Point<int> pt, bool& outRightEdge) const
     if (c == nullptr)
         return -1;
 
+    const bool drum = isDrumMode();
     for (int i = static_cast<int>(c->midiNotes.size()) - 1; i >= 0; --i)
     {
         const auto& n = c->midiNotes[static_cast<std::size_t>(i)];
+        if (noteToRow_[n.note] < 0)
+            continue;
         const float x0 = stepToX(n.startStep);
-        const float x1 = stepToX(n.startStep + n.lengthSteps);
         const float y0 = noteToY(n.note);
-        const juce::Rectangle<float> r(x0, y0, std::max(6.0f, x1 - x0), rowHeight_);
-        if (r.contains(pt.toFloat()))
+        if (drum)
         {
-            outRightEdge = (pt.x >= static_cast<int>(r.getRight()) - 7);
-            return i;
+            const float rad = std::clamp(rowHeight_ * 0.44f, 5.0f, 10.0f);
+            const float cx = x0 + rad + 1.0f;
+            const float cy = y0 + rowHeight_ * 0.5f;
+            const juce::Rectangle<float> r(cx - rad - 2.0f, cy - rad - 2.0f, (rad + 2.0f) * 2.0f, (rad + 2.0f) * 2.0f);
+            if (r.contains(pt.toFloat()))
+                return i;
+        }
+        else
+        {
+            const float x1 = stepToX(n.startStep + n.lengthSteps);
+            const juce::Rectangle<float> r(x0, y0, std::max(6.0f, x1 - x0), rowHeight_);
+            if (r.contains(pt.toFloat()))
+            {
+                outRightEdge = (pt.x >= static_cast<int>(r.getRight()) - 7);
+                return i;
+            }
         }
     }
     return -1;
@@ -313,20 +625,31 @@ void PianoRollPanel::timerCallback()
 void PianoRollPanel::resized()
 {
     auto top = getLocalBounds().removeFromTop(kToolbarH).reduced(8, 3);
-    zoomInBtn_.setBounds(top.removeFromRight(24));
-    top.removeFromRight(3);
-    zoomOutBtn_.setBounds(top.removeFromRight(24));
-    top.removeFromRight(10);
-    auditionToggle_.setBounds(top.removeFromRight(80));
+    zoomInBtn_.setBounds(top.removeFromRight(22));
+    top.removeFromRight(2);
+    zoomOutBtn_.setBounds(top.removeFromRight(22));
     top.removeFromRight(6);
-    snapToggle_.setBounds(top.removeFromRight(62));
-    top.removeFromRight(6);
-    quantizeModeCombo_.setBounds(top.removeFromRight(92));
+    auditionToggle_.setBounds(top.removeFromRight(72));
     top.removeFromRight(4);
-    quantizeBtn_.setBounds(top.removeFromRight(68));
+    snapToggle_.setBounds(top.removeFromRight(56));
+    top.removeFromRight(4);
+    quantizeModeCombo_.setBounds(top.removeFromRight(86));
+    top.removeFromRight(3);
+    quantizeBtn_.setBounds(top.removeFromRight(64));
+    top.removeFromRight(5);
+    gridCombo_.setBounds(top.removeFromRight(54));
     top.removeFromRight(6);
-    gridCombo_.setBounds(top.removeFromRight(60));
-    top.removeFromRight(10);
+    foldToggle_.setBounds(top.removeFromRight(52));
+    top.removeFromRight(4);
+    if (!isDrumMode())
+    {
+        scaleCombo_.setBounds(top.removeFromRight(84));
+        top.removeFromRight(3);
+        scaleRootCombo_.setBounds(top.removeFromRight(46));
+        top.removeFromRight(6);
+    }
+    modeCombo_.setBounds(top.removeFromRight(64));
+    top.removeFromRight(8);
     titleLabel_.setBounds(top);
 }
 
@@ -377,23 +700,53 @@ void PianoRollPanel::paint(juce::Graphics& g)
         }
     }
 
-    // Draw note grid & piano keys
-    const int firstNote = std::clamp(static_cast<int>(std::floor(scrollTopNote_)) + 1, kMinNote, kMaxNote);
-    const int visibleRows = static_cast<int>(std::ceil(static_cast<float>(gArea.getHeight()) / rowHeight_)) + 2;
-    const int lastNote = std::max(kMinNote, firstNote - visibleRows);
+    // Draw note grid & piano/drum rows
+    const bool drumMode = isDrumMode();
+    const bool scaleActive = isScaleActive();
+    const int kw = keyStripWidth();
+    const int totalRows = static_cast<int>(visibleNotes_.size());
+    const int firstRow = std::clamp(static_cast<int>(std::floor(scrollTopRow_)), 0, std::max(0, totalRows - 1));
+    const int visibleRowSpan = static_cast<int>(std::ceil(static_cast<float>(gArea.getHeight()) / rowHeight_)) + 2;
+    const int lastRow = std::min(totalRows - 1, firstRow + visibleRowSpan);
+
+    const juce::Colour trackCol = trackNoteColour();
 
     {
         juce::Graphics::ScopedSaveState ss(g);
         g.reduceClipRegion(gArea);
 
-        for (int n = firstNote; n >= lastNote; --n)
+        for (int r = firstRow; r <= lastRow; ++r)
         {
-            const float y = noteToY(n);
-            const bool black = isBlackKey(n);
-            g.setColour(black ? juce::Colour(0xff14161b) : juce::Colour(0xff1a1d24));
+            const int n = visibleNotes_[static_cast<std::size_t>(r)];
+            const float y = rowToY(r);
+
+            juce::Colour rowBg;
+            if (drumMode)
+            {
+                const bool isCoreGm = (n >= 35 && n <= 59);
+                rowBg = (r % 2 == 0)
+                            ? (isCoreGm ? juce::Colour(0xff1d2028) : juce::Colour(0xff16181e))
+                            : (isCoreGm ? juce::Colour(0xff181b22) : juce::Colour(0xff13151a));
+            }
+            else if (scaleActive)
+            {
+                if (isScaleRoot(n))
+                    rowBg = juce::Colour(0xff1d212b).interpolatedWith(Palette::accent, 0.14f);
+                else if (isNoteInScale(n))
+                    rowBg = juce::Colour(0xff1f232c);
+                else
+                    rowBg = juce::Colour(0xff12141a);
+            }
+            else
+            {
+                rowBg = isBlackKey(n) ? juce::Colour(0xff14161b) : juce::Colour(0xff1a1d24);
+            }
+
+            g.setColour(rowBg);
             g.fillRect(static_cast<float>(gArea.getX()), y, static_cast<float>(gArea.getWidth()), rowHeight_);
 
-            g.setColour((n % 12 == 0) ? Palette::gridLine.brighter(0.15f) : Palette::gridLine.withAlpha(0.35f));
+            const bool isOctaveDivider = !drumMode && (n % 12 == 0);
+            g.setColour(isOctaveDivider ? Palette::gridLine.brighter(0.15f) : Palette::gridLine.withAlpha(0.35f));
             g.drawHorizontalLine(static_cast<int>(y + rowHeight_), static_cast<float>(gArea.getX()),
                                  static_cast<float>(gArea.getRight()));
         }
@@ -426,36 +779,63 @@ void PianoRollPanel::paint(juce::Graphics& g)
             g.drawVerticalLine(static_cast<int>(x), static_cast<float>(gArea.getY()), static_cast<float>(gArea.getBottom()));
         }
 
-        // Notes
+        // Notes (colored with the track color)
         if (c != nullptr)
         {
             g.setFont(Typography::bold(9.5f));
             for (int i = 0; i < static_cast<int>(c->midiNotes.size()); ++i)
             {
                 const auto& n = c->midiNotes[static_cast<std::size_t>(i)];
+                if (noteToRow_[n.note] < 0)
+                    continue;
                 const float x0 = stepToX(n.startStep);
                 const float x1 = stepToX(n.startStep + n.lengthSteps);
                 const float y0 = noteToY(n.note);
-                if (x1 < gArea.getX() || x0 > gArea.getRight() || y0 + rowHeight_ < gArea.getY() || y0 > gArea.getBottom())
+                if (y0 + rowHeight_ < gArea.getY() || y0 > gArea.getBottom())
                     continue;
 
                 const bool sel = selectedIndices_.count(i) > 0;
                 const float velNorm = static_cast<float>(n.velocity) / 127.0f;
-                const juce::Colour baseCol = sel
-                    ? juce::Colour(0xff38bdf8)
-                    : juce::Colour(0xff8b5cf6).interpolatedWith(juce::Colour(0xffc084fc), velNorm * 0.65f);
+                const juce::Colour velCol = trackCol.darker(0.28f).interpolatedWith(trackCol.brighter(0.22f), velNorm);
+                const juce::Colour baseCol = sel ? velCol.brighter(0.30f) : velCol;
 
-                const juce::Rectangle<float> nr(x0 + 0.5f, y0 + 1.0f, std::max(4.0f, x1 - x0 - 1.0f), rowHeight_ - 2.0f);
-                g.setColour(baseCol);
-                g.fillRoundedRectangle(nr, 2.5f);
-                g.setColour(sel ? juce::Colours::white : baseCol.brighter(0.35f));
-                g.drawRoundedRectangle(nr, 2.5f, sel ? 1.4f : 0.8f);
-
-                if (nr.getWidth() >= 24.0f)
+                if (drumMode)
                 {
-                    g.setColour(juce::Colours::white.withAlpha(0.92f));
-                    g.drawText(noteName(n.note), nr.reduced(3.0f, 0.0f).toNearestInt(),
-                               juce::Justification::centredLeft, false);
+                    const float rad = std::clamp(rowHeight_ * 0.42f, 4.5f, 9.5f);
+                    const float cx = x0 + rad + 1.0f;
+                    const float cy = y0 + rowHeight_ * 0.5f;
+                    if (cx + rad < gArea.getX() || cx - rad > gArea.getRight())
+                        continue;
+
+                    juce::Path diamond;
+                    diamond.startNewSubPath(cx, cy - rad);
+                    diamond.lineTo(cx + rad, cy);
+                    diamond.lineTo(cx, cy + rad);
+                    diamond.lineTo(cx - rad, cy);
+                    diamond.closeSubPath();
+
+                    g.setColour(baseCol);
+                    g.fillPath(diamond);
+                    g.setColour(sel ? juce::Colours::white : baseCol.brighter(0.45f));
+                    g.strokePath(diamond, juce::PathStrokeType(sel ? 1.7f : 0.9f));
+                }
+                else
+                {
+                    if (x1 < gArea.getX() || x0 > gArea.getRight())
+                        continue;
+                    const juce::Rectangle<float> nr(x0 + 0.5f, y0 + 1.0f, std::max(4.0f, x1 - x0 - 1.0f), rowHeight_ - 2.0f);
+                    g.setColour(baseCol);
+                    g.fillRoundedRectangle(nr, 2.5f);
+                    g.setColour(sel ? juce::Colours::white : baseCol.brighter(0.35f));
+                    g.drawRoundedRectangle(nr, 2.5f, sel ? 1.6f : 0.8f);
+
+                    if (nr.getWidth() >= 24.0f && rowHeight_ >= 11.0f)
+                    {
+                        const bool lightFill = baseCol.getPerceivedBrightness() > 0.68f;
+                        g.setColour(lightFill ? juce::Colour(0xff111318) : juce::Colours::white.withAlpha(0.94f));
+                        g.drawText(noteName(n.note), nr.reduced(3.0f, 0.0f).toNearestInt(),
+                                   juce::Justification::centredLeft, false);
+                    }
                 }
             }
         }
@@ -496,29 +876,81 @@ void PianoRollPanel::paint(juce::Graphics& g)
         }
     }
 
-    // Piano keyboard strip
+    // Left keyboard / drum pad label strip
     {
         juce::Graphics::ScopedSaveState ss(g);
         g.reduceClipRegion(kArea);
-        g.setFont(Typography::bold(9.0f));
-        for (int n = firstNote; n >= lastNote; --n)
+        g.setFont(Typography::bold(drumMode ? 9.5f : 9.0f));
+        const bool folded = foldToggle_.getToggleState();
+
+        for (int r = firstRow; r <= lastRow; ++r)
         {
-            const float y = noteToY(n);
-            const bool black = isBlackKey(n);
+            const int n = visibleNotes_[static_cast<std::size_t>(r)];
+            const float y = rowToY(r);
             const bool isAud = (n == auditioningNote_);
-            g.setColour(isAud ? Palette::accent : (black ? juce::Colour(0xff1e2028) : juce::Colour(0xffd4d6de)));
-            g.fillRect(0.0f, y, static_cast<float>(kKeyWidth), rowHeight_);
-            g.setColour(Palette::gridLine);
-            g.drawHorizontalLine(static_cast<int>(y + rowHeight_), 0.0f, static_cast<float>(kKeyWidth));
-            if (n % 12 == 0)
+
+            if (drumMode)
             {
-                g.setColour(isAud ? juce::Colours::white : juce::Colour(0xff1f2430));
-                g.drawText(noteName(n), 4, static_cast<int>(y), kKeyWidth - 8, static_cast<int>(rowHeight_),
-                           juce::Justification::centredRight);
+                const bool isCoreGm = (n >= 35 && n <= 59);
+                const juce::Colour padBg = isAud
+                    ? trackCol
+                    : (isCoreGm ? Palette::panelHeader.brighter(0.06f) : Palette::panelBackground);
+                g.setColour(padBg);
+                g.fillRect(0.0f, y, static_cast<float>(kw), rowHeight_);
+                g.setColour(Palette::gridLine);
+                g.drawHorizontalLine(static_cast<int>(y + rowHeight_), 0.0f, static_cast<float>(kw));
+
+                if (rowHeight_ >= 10.0f)
+                {
+                    const auto label = drumName(n);
+                    const auto pitchStr = noteName(n);
+                    const bool isNamedDrum = (label != pitchStr);
+                    g.setColour(isAud ? juce::Colours::white : (isCoreGm ? Palette::text : Palette::textDim));
+                    g.drawText(label, 5, static_cast<int>(y), kw - (isNamedDrum ? 30 : 10), static_cast<int>(rowHeight_),
+                               juce::Justification::centredLeft, true);
+                    if (isNamedDrum)
+                    {
+                        g.setColour(isAud ? juce::Colours::white.withAlpha(0.85f) : Palette::textDim.withAlpha(0.75f));
+                        g.drawText(pitchStr, kw - 28, static_cast<int>(y), 24, static_cast<int>(rowHeight_),
+                                   juce::Justification::centredRight, false);
+                    }
+                }
+            }
+            else
+            {
+                const bool black = isBlackKey(n);
+                const bool isRoot = isScaleRoot(n);
+                const bool inScale = isNoteInScale(n);
+
+                juce::Colour keyCol = isAud
+                    ? Palette::accent
+                    : (black ? juce::Colour(0xff1e2028) : juce::Colour(0xffd4d6de));
+                if (!isAud && scaleActive && !inScale)
+                    keyCol = black ? juce::Colour(0xff14161b) : juce::Colour(0xff8c909c);
+
+                g.setColour(keyCol);
+                g.fillRect(0.0f, y, static_cast<float>(kw), rowHeight_);
+
+                if (isRoot && !isAud)
+                {
+                    g.setColour(Palette::accent);
+                    g.fillRect(0.0f, y, 4.0f, rowHeight_);
+                }
+
+                g.setColour(Palette::gridLine);
+                g.drawHorizontalLine(static_cast<int>(y + rowHeight_), 0.0f, static_cast<float>(kw));
+
+                const bool showLabel = (n % 12 == 0) || folded || isRoot || (rowHeight_ >= 16.0f && !black);
+                if (showLabel && rowHeight_ >= 9.0f)
+                {
+                    g.setColour(isAud ? juce::Colours::white : (black ? juce::Colour(0xffc7ccd6) : juce::Colour(0xff1f2430)));
+                    g.drawText(noteName(n), 5, static_cast<int>(y), kw - 9, static_cast<int>(rowHeight_),
+                               juce::Justification::centredRight, false);
+                }
             }
         }
         g.setColour(Palette::gridLine);
-        g.drawVerticalLine(kKeyWidth - 1, static_cast<float>(kArea.getY()), static_cast<float>(kArea.getBottom()));
+        g.drawVerticalLine(kw - 1, static_cast<float>(kArea.getY()), static_cast<float>(kArea.getBottom()));
     }
 
     // Velocity lane
@@ -528,7 +960,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
     g.drawHorizontalLine(vArea.getY(), 0.0f, static_cast<float>(getWidth()));
     g.setFont(Typography::bold(9.5f));
     g.setColour(Palette::textDim);
-    g.drawText("VEL", 4, vArea.getY() + 4, kKeyWidth - 8, 16, juce::Justification::centred);
+    g.drawText("VEL", 4, vArea.getY() + 4, kw - 8, 16, juce::Justification::centred);
 
     if (c != nullptr)
     {
@@ -544,7 +976,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
             const float h = (static_cast<float>(n.velocity) / 127.0f) * maxH;
             const float topY = static_cast<float>(vArea.getBottom() - 4) - h;
             const bool sel = selectedIndices_.count(i) > 0;
-            g.setColour(sel ? juce::Colour(0xff38bdf8) : juce::Colour(0xffa78bfa));
+            g.setColour(sel ? juce::Colours::white : trackCol);
             g.fillRect(x, topY, 4.0f, h);
             g.fillEllipse(x - 1.5f, topY - 2.5f, 7.0f, 5.0f);
         }
@@ -556,7 +988,19 @@ void PianoRollPanel::zoomAroundX(float newPixelsPerStep, float mouseX)
     const float clamped = std::clamp(newPixelsPerStep, 4.0f, 128.0f);
     const double anchorStep = xToStep(mouseX);
     pixelsPerStep_ = clamped;
-    scrollXSteps_ = std::max(0.0, anchorStep - static_cast<double>(mouseX - static_cast<float>(kKeyWidth)) / static_cast<double>(pixelsPerStep_));
+    scrollXSteps_ = std::max(0.0, anchorStep - static_cast<double>(mouseX - static_cast<float>(keyStripWidth())) / static_cast<double>(pixelsPerStep_));
+    repaint();
+}
+
+void PianoRollPanel::zoomAroundY(float newRowHeight, float mouseY)
+{
+    const float clamped = std::clamp(newRowHeight, 8.0f, 36.0f);
+    const float gridTop = static_cast<float>(kToolbarH + kRulerH);
+    const float anchorRow = scrollTopRow_ + (mouseY - gridTop) / rowHeight_;
+    rowHeight_ = clamped;
+    const float visibleRows = std::max(1.0f, static_cast<float>(gridArea().getHeight()) / rowHeight_);
+    const float maxScroll = std::max(0.0f, static_cast<float>(visibleNotes_.size()) - visibleRows);
+    scrollTopRow_ = std::clamp(anchorRow - (mouseY - gridTop) / rowHeight_, 0.0f, maxScroll);
     repaint();
 }
 
@@ -609,28 +1053,13 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
 
     if (velocityArea().contains(pt))
     {
-        // Find closest note horizontally
-        int bestIdx = -1;
-        float bestDist = 14.0f;
-        for (int i = 0; i < static_cast<int>(c->midiNotes.size()); ++i)
-        {
-            const float d = std::abs(stepToX(c->midiNotes[static_cast<std::size_t>(i)].startStep) - static_cast<float>(pt.x));
-            if (d < bestDist)
-            {
-                bestDist = d;
-                bestIdx = i;
-            }
-        }
-        if (bestIdx >= 0)
-        {
-            selectedIndices_.clear();
-            selectedIndices_.insert(bestIdx);
-            dragMode_ = DragMode::Velocity;
-            dragPrimaryIndex_ = bestIdx;
-            dragOriginalNotes_ = c->midiNotes;
-            dragUndoPushed_ = false;
-            mouseDrag(e);
-        }
+        dragMode_ = DragMode::Velocity;
+        dragStartPt_ = pt;
+        lastVelDragPt_ = pt;
+        dragPrimaryIndex_ = -1;
+        dragOriginalNotes_ = c->midiNotes;
+        dragUndoPushed_ = false;
+        mouseDrag(e);
         return;
     }
 
@@ -674,6 +1103,28 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
                            c->midiNotes[static_cast<std::size_t>(hit)].velocity);
             repaint();
         }
+        else if (isDrumMode() && !e.mods.isShiftDown())
+        {
+            // Single-click & paint-drag in Drum Mode places hits immediately
+            const double step = snapStep(xToStep(static_cast<float>(pt.x)));
+            const int note = yToNote(static_cast<float>(pt.y));
+            auto notes = c->midiNotes;
+            MidiNote n;
+            n.note = static_cast<std::uint8_t>(note);
+            n.velocity = 100;
+            n.channel = 1;
+            n.startStep = step;
+            n.lengthSteps = std::max(0.25, gridDivisionSteps_);
+            notes.push_back(n);
+            selectedIndices_.clear();
+            selectedIndices_.insert(static_cast<int>(notes.size()) - 1);
+            dragMode_ = DragMode::PaintDrum;
+            dragUndoPushed_ = true;
+            lastPaintedDrumStep_ = step;
+            lastPaintedDrumNote_ = note;
+            commitNotes(notes, true);
+            auditionNoteOn(note, 100);
+        }
         else
         {
             if (!e.mods.isShiftDown())
@@ -703,14 +1154,26 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
                 static_cast<float>(std::max(dragStartPt_.x, marqueeEndPt_.x)),
                 static_cast<float>(std::max(dragStartPt_.y, marqueeEndPt_.y)));
 
+            const bool drum = isDrumMode();
             selectedIndices_ = marqueeBaseSelection_;
             for (int i = 0; i < static_cast<int>(c->midiNotes.size()); ++i)
             {
                 const auto& n = c->midiNotes[static_cast<std::size_t>(i)];
+                if (noteToRow_[n.note] < 0)
+                    continue;
                 const float x0 = stepToX(n.startStep);
-                const float x1 = stepToX(n.startStep + n.lengthSteps);
                 const float y0 = noteToY(n.note);
-                const juce::Rectangle<float> nr(x0, y0, std::max(4.0f, x1 - x0), rowHeight_);
+                juce::Rectangle<float> nr;
+                if (drum)
+                {
+                    const float rad = std::clamp(rowHeight_ * 0.42f, 4.5f, 9.5f);
+                    nr = juce::Rectangle<float>(x0 + 1.0f, y0 + rowHeight_ * 0.5f - rad, rad * 2.0f, rad * 2.0f);
+                }
+                else
+                {
+                    const float x1 = stepToX(n.startStep + n.lengthSteps);
+                    nr = juce::Rectangle<float>(x0, y0, std::max(4.0f, x1 - x0), rowHeight_);
+                }
                 if (mr.intersects(nr))
                     selectedIndices_.insert(i);
             }
@@ -725,7 +1188,7 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
         const double dy = static_cast<double>(pt.y - dragStartPt_.y);
         const float factor = static_cast<float>(std::pow(2.0, dy / 70.0));
         pixelsPerStep_ = std::clamp(dragStartPixelsPerStep_ * factor, 4.0f, 128.0f);
-        scrollXSteps_ = std::max(0.0, dragAnchorStep_ - static_cast<double>(pt.x - kKeyWidth) / static_cast<double>(pixelsPerStep_));
+        scrollXSteps_ = std::max(0.0, dragAnchorStep_ - static_cast<double>(pt.x - keyStripWidth()) / static_cast<double>(pixelsPerStep_));
         repaint();
         return;
     }
@@ -737,6 +1200,87 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
         {
             auditionNoteOn(n, 100);
             repaint();
+        }
+        return;
+    }
+
+    if (dragMode_ == DragMode::PaintDrum)
+    {
+        if (c == nullptr || !gridArea().contains(pt))
+            return;
+        const double step = snapStep(xToStep(static_cast<float>(pt.x)));
+        const int note = yToNote(static_cast<float>(pt.y));
+        if (std::abs(step - lastPaintedDrumStep_) < 1e-4 && note == lastPaintedDrumNote_)
+            return;
+
+        // Avoid duplicate hit at the exact same (step, note)
+        for (const auto& existing : c->midiNotes)
+        {
+            if (existing.note == note && std::abs(existing.startStep - step) < 1e-3)
+            {
+                lastPaintedDrumStep_ = step;
+                lastPaintedDrumNote_ = note;
+                return;
+            }
+        }
+
+        auto notes = c->midiNotes;
+        MidiNote n;
+        n.note = static_cast<std::uint8_t>(note);
+        n.velocity = 100;
+        n.channel = 1;
+        n.startStep = step;
+        n.lengthSteps = std::max(0.25, gridDivisionSteps_);
+        notes.push_back(n);
+        selectedIndices_.insert(static_cast<int>(notes.size()) - 1);
+        lastPaintedDrumStep_ = step;
+        lastPaintedDrumNote_ = note;
+        commitNotes(notes, false);
+        auditionNoteOn(note, 100);
+        return;
+    }
+
+    if (dragMode_ == DragMode::Velocity)
+    {
+        if (c == nullptr)
+            return;
+        const auto vArea = velocityArea();
+        const float minX = static_cast<float>(std::min(lastVelDragPt_.x, pt.x)) - 8.0f;
+        const float maxX = static_cast<float>(std::max(lastVelDragPt_.x, pt.x)) + 8.0f;
+        const float dx = static_cast<float>(pt.x - lastVelDragPt_.x);
+        const bool filterSelection = !selectedIndices_.empty();
+
+        auto updated = c->midiNotes;
+        bool changed = false;
+        for (int i = 0; i < static_cast<int>(updated.size()); ++i)
+        {
+            if (filterSelection && selectedIndices_.count(i) == 0)
+                continue;
+            const float nx = stepToX(updated[static_cast<std::size_t>(i)].startStep);
+            if (nx < minX || nx > maxX)
+                continue;
+
+            float interpY = static_cast<float>(pt.y);
+            if (std::abs(dx) > 1.0f)
+            {
+                const float t = std::clamp((nx - static_cast<float>(lastVelDragPt_.x)) / dx, 0.0f, 1.0f);
+                interpY = static_cast<float>(lastVelDragPt_.y) + t * static_cast<float>(pt.y - lastVelDragPt_.y);
+            }
+            const float norm = 1.0f - std::clamp(
+                (interpY - static_cast<float>(vArea.getY()) - 4.0f) / std::max(1.0f, static_cast<float>(vArea.getHeight() - 8)),
+                0.0f, 1.0f);
+            const auto vel = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::round(norm * 126.0f)) + 1, 1, 127));
+            if (updated[static_cast<std::size_t>(i)].velocity != vel)
+            {
+                updated[static_cast<std::size_t>(i)].velocity = vel;
+                changed = true;
+            }
+        }
+        lastVelDragPt_ = pt;
+        if (changed)
+        {
+            commitNotes(updated, !dragUndoPushed_);
+            dragUndoPushed_ = true;
         }
         return;
     }
@@ -760,7 +1304,7 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
             const double snappedStart = std::round(rawTargetStart / gridDivisionSteps_) * gridDivisionSteps_;
             effectiveDelta = snappedStart - origPrimaryStart;
         }
-        const int deltaNote = -static_cast<int>(std::round(static_cast<float>(pt.y - dragStartPt_.y) / rowHeight_));
+        const int deltaRow = static_cast<int>(std::round(static_cast<float>(pt.y - dragStartPt_.y) / rowHeight_));
 
         for (int idx : selectedIndices_)
         {
@@ -768,7 +1312,18 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
                 continue;
             const auto& orig = dragOriginalNotes_[static_cast<std::size_t>(idx)];
             updated[static_cast<std::size_t>(idx)].startStep = std::max(0.0, orig.startStep + effectiveDelta);
-            updated[static_cast<std::size_t>(idx)].note = static_cast<std::uint8_t>(std::clamp(static_cast<int>(orig.note) + deltaNote, kMinNote, kMaxNote));
+            if (!visibleNotes_.empty() && noteToRow_[orig.note] >= 0)
+            {
+                const int targetRow = std::clamp(noteToRow_[orig.note] + deltaRow,
+                                                 0, static_cast<int>(visibleNotes_.size()) - 1);
+                updated[static_cast<std::size_t>(idx)].note =
+                    static_cast<std::uint8_t>(visibleNotes_[static_cast<std::size_t>(targetRow)]);
+            }
+            else
+            {
+                updated[static_cast<std::size_t>(idx)].note =
+                    static_cast<std::uint8_t>(std::clamp(static_cast<int>(orig.note) - deltaRow, kMinNote, kMaxNote));
+            }
         }
 
         const int newPrimaryNote = updated[static_cast<std::size_t>(dragPrimaryIndex_)].note;
@@ -797,15 +1352,6 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
         commitNotes(updated, !dragUndoPushed_);
         dragUndoPushed_ = true;
     }
-    else if (dragMode_ == DragMode::Velocity)
-    {
-        const auto vArea = velocityArea();
-        const float norm = 1.0f - std::clamp((static_cast<float>(pt.y - vArea.getY()) - 4.0f) / std::max(1.0f, static_cast<float>(vArea.getHeight() - 8)), 0.0f, 1.0f);
-        const auto vel = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::round(norm * 126.0f)) + 1, 1, 127));
-        updated[static_cast<std::size_t>(dragPrimaryIndex_)].velocity = vel;
-        commitNotes(updated, !dragUndoPushed_);
-        dragUndoPushed_ = true;
-    }
 }
 
 void PianoRollPanel::mouseUp(const juce::MouseEvent&)
@@ -813,6 +1359,8 @@ void PianoRollPanel::mouseUp(const juce::MouseEvent&)
     auditionNoteOff();
     dragMode_ = DragMode::None;
     dragPrimaryIndex_ = -1;
+    lastPaintedDrumStep_ = -1.0;
+    lastPaintedDrumNote_ = -1;
     dragOriginalNotes_.clear();
     dragUndoPushed_ = false;
     repaint();
@@ -853,7 +1401,12 @@ void PianoRollPanel::mouseDoubleClick(const juce::MouseEvent& e)
 
 void PianoRollPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (e.mods.isCommandDown() || e.mods.isCtrlDown() || rulerArea().contains(e.getPosition()))
+    if (e.mods.isAltDown() || keyboardArea().contains(e.getPosition()))
+    {
+        const float factor = (wheel.deltaY > 0.0f) ? 1.16f : 0.86f;
+        zoomAroundY(rowHeight_ * factor, static_cast<float>(e.y));
+    }
+    else if (e.mods.isCommandDown() || e.mods.isCtrlDown() || rulerArea().contains(e.getPosition()))
     {
         const float factor = (wheel.deltaY > 0.0f) ? 1.18f : 0.85f;
         zoomAroundX(pixelsPerStep_ * factor, static_cast<float>(e.x));
@@ -866,7 +1419,9 @@ void PianoRollPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mouse
     }
     else
     {
-        scrollTopNote_ = std::clamp(scrollTopNote_ + wheel.deltaY * 6.0f, 20.0f, 127.0f);
+        const float visibleRows = std::max(1.0f, static_cast<float>(gridArea().getHeight()) / rowHeight_);
+        const float maxScroll = std::max(0.0f, static_cast<float>(visibleNotes_.size()) - visibleRows);
+        scrollTopRow_ = std::clamp(scrollTopRow_ - wheel.deltaY * 6.0f, 0.0f, maxScroll);
         repaint();
     }
 }
@@ -1106,7 +1661,10 @@ void PianoRollPanel::showContextMenu(juce::Point<int> pt, int hitNoteIdx)
     m.addItem(8, "Quantize Starts + Lengths (" + gridCombo_.getText() + ")", hasNotes);
     m.addSeparator();
     if (samePitch >= 0)
-        m.addItem(9, "Select all on note " + noteName(samePitch), hasNotes);
+    {
+        const auto targetLabel = isDrumMode() ? drumName(samePitch) : ("note " + noteName(samePitch));
+        m.addItem(9, "Select all on " + targetLabel, hasNotes);
+    }
     m.addItem(5, "Select All\t" + mod + "A", hasNotes);
     m.addItem(6, "Delete", hasSelection);
 

@@ -42,9 +42,24 @@ void MainWindow::restoreLastSessionLayout()
         container->restoreLastSessionLayout();
 }
 
+void MainWindow::requestQuitWithConfirmation()
+{
+    if (auto* container = dynamic_cast<MainContainer*>(getContentComponent()))
+    {
+        container->confirmDiscardUnsavedChanges("Quit TramiLoop", []()
+        {
+            juce::JUCEApplication::getInstance()->quit();
+        });
+    }
+    else
+    {
+        juce::JUCEApplication::getInstance()->quit();
+    }
+}
+
 void MainWindow::closeButtonPressed()
 {
-    juce::JUCEApplication::getInstance()->systemRequestedQuit();
+    requestQuitWithConfirmation();
 }
 
 } // namespace trami

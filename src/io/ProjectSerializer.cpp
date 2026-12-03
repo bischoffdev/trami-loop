@@ -350,6 +350,8 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
                 trackObj->setProperty("midiInputChannel", t.midiInputChannel);
             if (!t.midiMonitor)
                 trackObj->setProperty("midiMonitor", false);
+            if (t.drumMode)
+                trackObj->setProperty("drumMode", true);
             if (t.instrument.has_value())
                 trackObj->setProperty("instrument", serializePluginSlot(*t.instrument));
             if (t.fxSend > 0.0f)
@@ -700,6 +702,8 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                             trk.midiInputChannel = std::clamp(static_cast<int>(tVar.getProperty("midiInputChannel", 0)), 0, 16);
                         if (tVar.hasProperty("midiMonitor"))
                             trk.midiMonitor = static_cast<bool>(tVar.getProperty("midiMonitor", true));
+                        if (tVar.hasProperty("drumMode"))
+                            trk.drumMode = static_cast<bool>(tVar.getProperty("drumMode", false));
                         if (tVar.hasProperty("instrument"))
                             trk.instrument = deserializePluginSlot(tVar["instrument"]);
                         trk.fxSend = static_cast<float>(tVar.getProperty("fxSend", 0.0f));

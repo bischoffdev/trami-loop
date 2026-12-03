@@ -71,7 +71,23 @@ std::vector<ViewLayout> LayoutManager::builtInPresets()
         presets.push_back(std::move(def));
     }
 
-    // 2. Dual Screen - Mixer Detached
+    // 2. Studio Layout (Explorer Left, Properties Right, Mixer Bottom)
+    {
+        ViewLayout studio;
+        studio.name = "Studio Layout (Side Docks)";
+        studio.dockVisible = true;
+        studio.dockHeight = 240;
+        studio.leftDockWidth = 260;
+        studio.rightDockWidth = 270;
+        studio.activeDockTab = "mixer";
+        studio.activeLeftTab = "explorer";
+        studio.activeRightTab = "properties";
+        studio.panels["explorer"] = {"left", false, {}};
+        studio.panels["properties"] = {"right", false, {}};
+        presets.push_back(std::move(studio));
+    }
+
+    // 3. Dual Screen - Mixer Detached
     {
         ViewLayout mix;
         mix.name = "Dual Screen - Mixer";
@@ -79,6 +95,7 @@ std::vector<ViewLayout> LayoutManager::builtInPresets()
         mix.dockHeight = 240;
         mix.activeDockTab = "explorer";
         PanelLayoutState mixerState;
+        mixerState.zone = "floating";
         mixerState.detached = true;
         if (!secondaryArea.isEmpty())
             mixerState.floatingBounds = secondaryArea.reduced(24);
@@ -86,7 +103,7 @@ std::vector<ViewLayout> LayoutManager::builtInPresets()
         presets.push_back(std::move(mix));
     }
 
-    // 3. Dual Screen - MIDI & Mixer Detached
+    // 4. Dual Screen - MIDI & Mixer Detached
     {
         ViewLayout midiMix;
         midiMix.name = "Dual Screen - MIDI & Mixer";
@@ -94,8 +111,10 @@ std::vector<ViewLayout> LayoutManager::builtInPresets()
         midiMix.dockHeight = 240;
         midiMix.activeDockTab = "explorer";
         PanelLayoutState midiState;
+        midiState.zone = "floating";
         midiState.detached = true;
         PanelLayoutState mixerState;
+        mixerState.zone = "floating";
         mixerState.detached = true;
         if (!secondaryArea.isEmpty())
         {
@@ -109,7 +128,7 @@ std::vector<ViewLayout> LayoutManager::builtInPresets()
         presets.push_back(std::move(midiMix));
     }
 
-    // 4. Focus Timeline
+    // 5. Focus Timeline
     {
         ViewLayout focus;
         focus.name = "Focus Timeline";
@@ -130,7 +149,13 @@ juce::var LayoutManager::toVar(const ViewLayout& layout)
         obj->setProperty("mainWindowBounds", rectToVar(layout.mainWindowBounds));
     obj->setProperty("dockVisible", layout.dockVisible);
     obj->setProperty("dockHeight", layout.dockHeight);
+    obj->setProperty("leftDockWidth", layout.leftDockWidth);
+    obj->setProperty("rightDockWidth", layout.rightDockWidth);
     obj->setProperty("activeDockTab", layout.activeDockTab);
+    if (layout.activeLeftTab.isNotEmpty())
+        obj->setProperty("activeLeftTab", layout.activeLeftTab);
+    if (layout.activeRightTab.isNotEmpty())
+        obj->setProperty("activeRightTab", layout.activeRightTab);
     obj->setProperty("virtualKeyboardVisible", layout.virtualKeyboardVisible);
     if (!layout.virtualKeyboardBounds.isEmpty())
         obj->setProperty("virtualKeyboardBounds", rectToVar(layout.virtualKeyboardBounds));
@@ -139,7 +164,9 @@ juce::var LayoutManager::toVar(const ViewLayout& layout)
     for (const auto& [key, state] : layout.panels)
     {
         auto* pObj = new juce::DynamicObject();
-        pObj->setProperty("detached", state.detached);
+        const auto zoneStr = state.zone.isNotEmpty() ? state.zone : (state.detached ? "floating" : "bottom");
+        pObj->setProperty("zone", zoneStr);
+        pObj->setProperty("detached", zoneStr == "floating");
         if (!state.floatingBounds.isEmpty())
             pObj->setProperty("floatingBounds", rectToVar(state.floatingBounds));
         panelsObj->setProperty(juce::Identifier(key), juce::var(pObj));
@@ -158,7 +185,11 @@ std::optional<ViewLayout> LayoutManager::fromVar(const juce::var& v)
     layout.mainWindowBounds = varToRect(v.getProperty("mainWindowBounds", {}));
     layout.dockVisible = static_cast<bool>(v.getProperty("dockVisible", true));
     layout.dockHeight = std::clamp(static_cast<int>(v.getProperty("dockHeight", 250)), 140, 900);
+    layout.leftDockWidth = std::clamp(static_cast<int>(v.getProperty("leftDockWidth", 270)), 200, 640);
+    layout.rightDockWidth = std::clamp(static_cast<int>(v.getProperty("rightDockWidth", 270)), 200, 640);
     layout.activeDockTab = v.getProperty("activeDockTab", "explorer").toString();
+    layout.activeLeftTab = v.getProperty("activeLeftTab", "").toString();
+    layout.activeRightTab = v.getProperty("activeRightTab", "").toString();
     layout.virtualKeyboardVisible = static_cast<bool>(v.getProperty("virtualKeyboardVisible", false));
     layout.virtualKeyboardBounds = varToRect(v.getProperty("virtualKeyboardBounds", {}));
 
@@ -168,7 +199,10 @@ std::optional<ViewLayout> LayoutManager::fromVar(const juce::var& v)
         for (const auto& prop : panelsObj->getProperties())
         {
             PanelLayoutState st;
-            st.detached = static_cast<bool>(prop.value.getProperty("detached", false));
+            const auto zoneProp = prop.value.getProperty("zone", "").toString();
+            const bool detProp = static_cast<bool>(prop.value.getProperty("detached", false));
+            st.zone = zoneProp.isNotEmpty() ? zoneProp : (detProp ? "floating" : "bottom");
+            st.detached = (st.zone == "floating");
             st.floatingBounds = varToRect(prop.value.getProperty("floatingBounds", {}));
             layout.panels[prop.name.toString()] = st;
         }

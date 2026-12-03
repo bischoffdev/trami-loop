@@ -510,9 +510,9 @@ private:
 
     void updateStatusText()
     {
-        juce::String txt = "Oct " + juce::String(octave_) + " (" + midiNoteName(baseMidiNote()) + ")  ·  Vel " + juce::String(velocity_);
+        juce::String txt = "Oct " + juce::String(octave_) + " (" + midiNoteName(baseMidiNote()) + ")  |  Vel " + juce::String(velocity_);
         if (lastNote_ >= 0)
-            txt += "  ·  " + midiNoteName(lastNote_);
+            txt += "  |  " + midiNoteName(lastNote_);
         statusLabel_.setText(txt, juce::dontSendNotification);
     }
 

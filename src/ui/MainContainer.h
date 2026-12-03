@@ -39,13 +39,20 @@ public:
     void createNewProject();
     void createNewProjectAt(const std::filesystem::path& dir);
     void promptNewProjectLocation();
-    void saveProjectDialog(bool promptForNewLocation = false);
+    void saveProjectDialog(bool promptForNewLocation = false,
+                           std::function<void()> onSaved = {},
+                           bool confirmOverwrite = false);
     void openProjectDialog();
     void openProjectFile(const std::filesystem::path& chosen);
     void showExportDialog();
     void showSettingsDialog();
     void showMidiSettingsDialog();
+    void showKeyboardShortcutsDialog();
     void toggleVirtualMidiKeyboard();
+
+    bool isDirty() const noexcept { return isDirty_; }
+    void markDirty(bool dirty = true);
+    void confirmDiscardUnsavedChanges(const juce::String& actionLabel, std::function<void()> onProceed);
 
     ViewLayout captureCurrentLayout(const juce::String& name = {}) const;
     void applyLayout(const ViewLayout& layout, bool applyMainWindowBounds = true);
@@ -69,6 +76,10 @@ private:
     void updateAllViews();
     void updateWindowTitle();
     juce::String activeProjectDisplayName() const;
+    void loadRecentProjects();
+    void saveRecentProjects() const;
+    void addRecentProject(const std::filesystem::path& path);
+    void clearRecentProjects();
 
     Song& song_;
     AudioEngine& engine_;
@@ -81,6 +92,8 @@ private:
     std::optional<std::filesystem::path> currentProjectDir_;
     juce::String currentProjectName_;
     bool currentProjectIsAcidImport_ = false;
+    bool isDirty_ = false;
+    std::vector<std::filesystem::path> recentProjects_;
 
     enum MenuItemId
     {
@@ -89,6 +102,8 @@ private:
         kMenuFileSave,
         kMenuFileSaveAs,
         kMenuFileExport,
+        kMenuFileRecentBase = 1100,
+        kMenuFileRecentClear = 1199,
         kMenuEditUndo = 2001,
         kMenuEditRedo,
         kMenuEditAddTrack,
@@ -104,7 +119,8 @@ private:
         kMenuViewLayoutUpdate = 3401,
         kMenuViewLayoutDeleteBase = 3500,
         kMenuSettingsAudio = 4001,
-        kMenuSettingsMidi
+        kMenuSettingsMidi,
+        kMenuHelpShortcuts = 5001
     };
 
 #if !JUCE_MAC
@@ -117,7 +133,7 @@ private:
     std::unique_ptr<VirtualMidiKeyboardWindow> virtualKeyboardWindow_;
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
-    juce::TooltipWindow tooltipWindow_{this, 400};
+    juce::TooltipWindow tooltipWindow_{nullptr, 400};
     ToastOverlay toastOverlay_;
 };
 

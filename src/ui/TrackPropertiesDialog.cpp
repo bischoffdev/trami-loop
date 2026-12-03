@@ -340,7 +340,7 @@ void TrackPropertiesComponent::loadFromModel()
         midiInstrumentValue_.setText(instText, juce::dontSendNotification);
 
         const juce::String clipsText = juce::String(trk.clips.size()) +
-            (trk.clips.size() == 1 ? " MIDI clip  ·  " : " MIDI clips  ·  ") +
+            (trk.clips.size() == 1 ? " MIDI clip  |  " : " MIDI clips  |  ") +
             juce::String(totalNotes) + (totalNotes == 1 ? " note" : " notes");
         midiClipsValue_.setText(clipsText, juce::dontSendNotification);
 

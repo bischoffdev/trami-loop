@@ -98,6 +98,7 @@ class BottomDockPanel::FloatingPanelWindow final : public juce::DocumentWindow
 {
 public:
     FloatingPanelWindow(const juce::String& title,
+                        juce::Component* hostedPanel,
                         std::function<void()> onClose,
                         std::function<bool(const juce::KeyPress&)> onKeyPressed,
                         std::function<bool(bool)> onKeyStateChanged)
@@ -110,6 +111,22 @@ public:
         setResizable(true, true);
         setResizeLimits(420, 240, 3840, 2160);
         setWantsKeyboardFocus(true);
+
+        host_ = std::make_unique<HostComponent>(title, hostedPanel, [this]() { closeButtonPressed(); });
+        setContentNonOwned(host_.get(), false);
+    }
+
+    ~FloatingPanelWindow() override
+    {
+        detachHostedPanel();
+    }
+
+    void detachHostedPanel()
+    {
+        if (host_ != nullptr)
+            host_->detachPanel();
+        clearContentComponent();
+        host_.reset();
     }
 
     void closeButtonPressed() override
@@ -139,10 +156,260 @@ public:
     }
 
 private:
+    class HostComponent final : public juce::Component
+    {
+    public:
+        HostComponent(const juce::String& title, juce::Component* panel, std::function<void()> onDock)
+            : panel_(panel)
+        {
+            titleLabel_.setText(title, juce::dontSendNotification);
+            titleLabel_.setFont(Typography::bold(11.0f));
+            titleLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+            addAndMakeVisible(titleLabel_);
+
+            dockBtn_.setButtonText("Dock Back");
+            dockBtn_.setTooltip("Reattach this panel to the Bottom Dock (Cmd+W)");
+            dockBtn_.onClick = std::move(onDock);
+            addAndMakeVisible(dockBtn_);
+
+            if (panel_ != nullptr)
+                addAndMakeVisible(panel_);
+        }
+
+        void detachPanel()
+        {
+            if (panel_ != nullptr)
+            {
+                removeChildComponent(panel_);
+                panel_ = nullptr;
+            }
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(Palette::background);
+            g.setColour(Palette::panelBackground);
+            g.fillRect(0, 0, getWidth(), kHeaderH);
+            g.setColour(Palette::gridLine);
+            g.drawHorizontalLine(kHeaderH - 1, 0.0f, static_cast<float>(getWidth()));
+        }
+
+        void resized() override
+        {
+            auto bar = getLocalBounds().removeFromTop(kHeaderH).reduced(8, 2);
+            dockBtn_.setBounds(bar.removeFromRight(76));
+            titleLabel_.setBounds(bar);
+            if (panel_ != nullptr)
+                panel_->setBounds(getLocalBounds().withTrimmedTop(kHeaderH));
+        }
+
+    private:
+        static constexpr int kHeaderH = 26;
+        juce::Component* panel_ = nullptr;
+        juce::Label titleLabel_;
+        juce::TextButton dockBtn_;
+    };
+
+    std::unique_ptr<HostComponent> host_;
     std::function<void()> onClose_;
     std::function<bool(const juce::KeyPress&)> onKeyPressed_;
     std::function<bool(bool)> onKeyStateChanged_;
 };
+
+class BottomDockPanel::SideDockZone final : public juce::Component
+{
+public:
+    SideDockZone(BottomDockPanel& owner, DockZone zone)
+        : owner_(owner), zone_(zone)
+    {
+        detachBtn_.setButtonText(juce::String::fromUTF8("\xe2\x86\x97"));
+        detachBtn_.setTooltip("Detach active panel to floating window");
+        detachBtn_.onClick = [this]()
+        {
+            if (activeTab_.has_value())
+                owner_.setTabZone(*activeTab_, DockZone::Floating);
+        };
+        addAndMakeVisible(detachBtn_);
+
+        collapseBtn_.setButtonText(zone_ == DockZone::Left ? "<" : ">");
+        collapseBtn_.setTooltip(zone_ == DockZone::Left ? "Close Left Dock" : "Close Right Dock");
+        collapseBtn_.onClick = [this]()
+        {
+            if (zone_ == DockZone::Left && owner_.onLeftCollapseRequested)
+                owner_.onLeftCollapseRequested();
+            else if (zone_ == DockZone::Right && owner_.onRightCollapseRequested)
+                owner_.onRightCollapseRequested();
+        };
+        addAndMakeVisible(collapseBtn_);
+    }
+
+    ~SideDockZone() override
+    {
+        detachAllPanels();
+    }
+
+    void detachAllPanels()
+    {
+        for (auto tab : tabs_)
+        {
+            if (auto* p = owner_.panelForTab(tab))
+                removeChildComponent(p);
+        }
+        tabs_.clear();
+        tabButtons_.clear();
+        activeTab_.reset();
+    }
+
+    void addPanel(Tab tab, juce::Component* panel, bool makeActive)
+    {
+        if (panel == nullptr)
+            return;
+        if (std::find(tabs_.begin(), tabs_.end(), tab) == tabs_.end())
+        {
+            tabs_.push_back(tab);
+            addChildComponent(panel);
+            rebuildTabButtons();
+        }
+        if (makeActive || !activeTab_.has_value())
+            setActiveTab(tab);
+        else
+            panel->setVisible(activeTab_ == tab);
+        resized();
+        repaint();
+    }
+
+    void removePanel(Tab tab, juce::Component* panel)
+    {
+        const auto it = std::find(tabs_.begin(), tabs_.end(), tab);
+        if (it == tabs_.end())
+            return;
+        if (panel != nullptr)
+            removeChildComponent(panel);
+        tabs_.erase(it);
+        if (activeTab_ == tab)
+        {
+            if (!tabs_.empty())
+                activeTab_ = tabs_.front();
+            else
+                activeTab_.reset();
+        }
+        rebuildTabButtons();
+        updatePanelVisibility();
+        resized();
+        repaint();
+    }
+
+    void setActiveTab(Tab tab)
+    {
+        if (std::find(tabs_.begin(), tabs_.end(), tab) == tabs_.end())
+            return;
+        activeTab_ = tab;
+        owner_.refreshPanelModel(tab);
+        updatePanelVisibility();
+        for (std::size_t i = 0; i < tabs_.size() && i < tabButtons_.size(); ++i)
+            tabButtons_[i]->setActive(tabs_[i] == tab);
+        resized();
+        repaint();
+    }
+
+    std::optional<Tab> activeTab() const noexcept { return activeTab_; }
+    bool isEmpty() const noexcept { return tabs_.empty(); }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(Palette::surface);
+        g.setColour(Palette::panelBackground);
+        g.fillRect(0, 0, getWidth(), kTabBarHeight);
+        g.setColour(Palette::gridLine);
+        g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
+        g.drawHorizontalLine(kTabBarHeight - 1, 0.0f, static_cast<float>(getWidth()));
+        if (zone_ == DockZone::Left)
+            g.drawVerticalLine(getWidth() - 1, 0.0f, static_cast<float>(getHeight()));
+        else
+            g.drawVerticalLine(0, 0.0f, static_cast<float>(getHeight()));
+    }
+
+    void resized() override
+    {
+        auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTabBarHeight);
+        collapseBtn_.setBounds(topBar.removeFromRight(24).reduced(2, 3));
+        detachBtn_.setBounds(topBar.removeFromRight(24).reduced(2, 3));
+
+        const int count = static_cast<int>(tabButtons_.size());
+        if (count > 0)
+        {
+            const int tabW = std::min(92, std::max(46, topBar.getWidth() / count));
+            for (int i = 0; i < count; ++i)
+                tabButtons_[static_cast<std::size_t>(i)]->setBounds(topBar.removeFromLeft(tabW));
+        }
+
+        auto content = getLocalBounds().withTrimmedTop(kTabBarHeight);
+        if (zone_ == DockZone::Left)
+            content.removeFromRight(1);
+        else
+            content.removeFromLeft(1);
+
+        for (auto tab : tabs_)
+        {
+            if (auto* p = owner_.panelForTab(tab))
+                p->setBounds(content);
+        }
+    }
+
+private:
+    void rebuildTabButtons()
+    {
+        tabButtons_.clear();
+        for (auto tab : tabs_)
+        {
+            auto btn = std::make_unique<DockTabButton>(tabTitle(tab), "Right-click to move dock zone, double-click to float");
+            btn->setActive(activeTab_ == tab);
+            btn->onClick = [this, tab]() { setActiveTab(tab); };
+            btn->onDoubleClick = [this, tab]() { owner_.setTabZone(tab, DockZone::Floating); };
+            btn->onRightClick = [this, tab](juce::Point<int> screenPos) { owner_.showTabContextMenu(tab, screenPos); };
+            addAndMakeVisible(btn.get());
+            tabButtons_.push_back(std::move(btn));
+        }
+    }
+
+    void updatePanelVisibility()
+    {
+        for (auto tab : tabs_)
+        {
+            if (auto* p = owner_.panelForTab(tab))
+                p->setVisible(activeTab_ == tab);
+        }
+    }
+
+    BottomDockPanel& owner_;
+    DockZone zone_;
+    std::vector<Tab> tabs_;
+    std::vector<std::unique_ptr<DockTabButton>> tabButtons_;
+    std::optional<Tab> activeTab_;
+    juce::TextButton detachBtn_;
+    juce::TextButton collapseBtn_;
+};
+
+juce::String BottomDockPanel::zoneKey(DockZone zone)
+{
+    switch (zone)
+    {
+        case DockZone::Bottom:   return "bottom";
+        case DockZone::Left:     return "left";
+        case DockZone::Right:    return "right";
+        case DockZone::Floating: return "floating";
+    }
+    return "bottom";
+}
+
+BottomDockPanel::DockZone BottomDockPanel::zoneFromKey(const juce::String& key)
+{
+    const auto k = key.trim().toLowerCase();
+    if (k == "left")     return DockZone::Left;
+    if (k == "right")    return DockZone::Right;
+    if (k == "floating") return DockZone::Floating;
+    return DockZone::Bottom;
+}
 
 juce::String BottomDockPanel::tabKey(Tab tab)
 {
@@ -300,12 +567,56 @@ BottomDockPanel::BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& 
     fxRack_ = std::make_unique<FxRackPanel>(song_, engine, patternId_);
     addChildComponent(fxRack_.get());
 
+    leftDock_ = std::make_unique<SideDockZone>(*this, DockZone::Left);
+    rightDock_ = std::make_unique<SideDockZone>(*this, DockZone::Right);
+
     setActiveTab(Tab::Explorer);
 }
 
 BottomDockPanel::~BottomDockPanel()
 {
     closeAllFloatingWindowsForShutdown();
+    if (leftDock_ != nullptr)
+        leftDock_->detachAllPanels();
+    if (rightDock_ != nullptr)
+        rightDock_->detachAllPanels();
+}
+
+juce::Component* BottomDockPanel::leftDockComponent() noexcept { return leftDock_.get(); }
+juce::Component* BottomDockPanel::rightDockComponent() noexcept { return rightDock_.get(); }
+
+BottomDockPanel::DockZone BottomDockPanel::tabZone(Tab tab) const noexcept
+{
+    const auto idx = static_cast<std::size_t>(tab);
+    return (idx < tabZones_.size()) ? tabZones_[idx] : DockZone::Bottom;
+}
+
+bool BottomDockPanel::hasTabsInZone(DockZone zone) const noexcept
+{
+    for (const auto z : tabZones_)
+        if (z == zone)
+            return true;
+    return false;
+}
+
+std::optional<BottomDockPanel::Tab> BottomDockPanel::activeTabInZone(DockZone zone) const noexcept
+{
+    if (zone == DockZone::Left && leftDock_ != nullptr)
+        return leftDock_->activeTab();
+    if (zone == DockZone::Right && rightDock_ != nullptr)
+        return rightDock_->activeTab();
+    if (zone == DockZone::Bottom && hasTabsInZone(DockZone::Bottom))
+        return activeTab_;
+    return std::nullopt;
+}
+
+void BottomDockPanel::refreshPanelModel(Tab tab)
+{
+    if (tab == Tab::Properties)      properties_->refreshFromModel();
+    else if (tab == Tab::Wave)       waveEditor_->refreshFromModel();
+    else if (tab == Tab::Midi)       pianoRoll_->refreshFromModel();
+    else if (tab == Tab::Mixer)      mixer_->refreshFromModel();
+    else if (tab == Tab::Fx)         fxRack_->refreshFromModel();
 }
 
 juce::Component* BottomDockPanel::panelForTab(Tab tab) const noexcept
@@ -352,100 +663,158 @@ juce::Point<int> BottomDockPanel::defaultFloatingSizeForTab(Tab tab) const noexc
 
 bool BottomDockPanel::isTabDetached(Tab tab) const noexcept
 {
-    const auto idx = static_cast<std::size_t>(tab);
-    return idx < floatingWindows_.size() && floatingWindows_[idx] != nullptr;
+    return tabZone(tab) == DockZone::Floating;
 }
 
 bool BottomDockPanel::hasAnyDetachedTabs() const noexcept
 {
-    for (const auto& w : floatingWindows_)
-        if (w != nullptr)
-            return true;
-    return false;
+    return hasTabsInZone(DockZone::Floating);
 }
 
 bool BottomDockPanel::areAllTabsDetached() const noexcept
 {
-    for (const auto& w : floatingWindows_)
-        if (w == nullptr)
-            return false;
-    return true;
+    return !hasTabsInZone(DockZone::Bottom);
 }
 
-void BottomDockPanel::detachTab(Tab tab, std::optional<juce::Rectangle<int>> customBounds)
+void BottomDockPanel::setTabZone(Tab tab, DockZone zone,
+                                 std::optional<juce::Rectangle<int>> customFloatingBounds,
+                                 bool makeActive)
 {
     const auto idx = static_cast<std::size_t>(tab);
-    if (idx >= floatingWindows_.size())
+    if (idx >= tabZones_.size())
         return;
 
     auto* panel = panelForTab(tab);
     if (panel == nullptr)
         return;
 
-    if (floatingWindows_[idx] != nullptr)
+    const DockZone prevZone = tabZones_[idx];
+    if (prevZone == zone)
     {
-        if (customBounds.has_value() && !customBounds->isEmpty())
-            floatingWindows_[idx]->setBounds(clampBoundsToDisplays(*customBounds, defaultFloatingSizeForTab(tab)));
-        floatingWindows_[idx]->setVisible(true);
-        floatingWindows_[idx]->toFront(true);
+        if (zone == DockZone::Floating && floatingWindows_[idx] != nullptr)
+        {
+            if (customFloatingBounds.has_value() && !customFloatingBounds->isEmpty())
+                floatingWindows_[idx]->setBounds(clampBoundsToDisplays(*customFloatingBounds, defaultFloatingSizeForTab(tab)));
+            if (makeActive)
+            {
+                floatingWindows_[idx]->setVisible(true);
+                floatingWindows_[idx]->toFront(true);
+            }
+        }
+        else if (makeActive)
+        {
+            setActiveTab(tab);
+        }
         return;
     }
 
-    removeChildComponent(panel);
-    panel->setVisible(true);
+    // 1. Detach from previous zone
+    if (prevZone == DockZone::Bottom)
+    {
+        removeChildComponent(panel);
+    }
+    else if (prevZone == DockZone::Left && leftDock_ != nullptr)
+    {
+        leftDock_->removePanel(tab, panel);
+    }
+    else if (prevZone == DockZone::Right && rightDock_ != nullptr)
+    {
+        rightDock_->removePanel(tab, panel);
+    }
+    else if (prevZone == DockZone::Floating && floatingWindows_[idx] != nullptr)
+    {
+        lastFloatingBounds_[idx] = floatingWindows_[idx]->getBounds();
+        floatingWindows_[idx]->detachHostedPanel();
+        floatingWindows_[idx].reset();
+    }
 
-    juce::Component::SafePointer<BottomDockPanel> safeThis(this);
-    auto win = std::make_unique<FloatingPanelWindow>(
-        "TramiLoop - " + tabTitle(tab),
-        [safeThis, tab]()
+    if (prevZone != DockZone::Floating)
+        lastDockedZones_[idx] = prevZone;
+
+    tabZones_[idx] = zone;
+    if (zone != DockZone::Floating)
+        lastDockedZones_[idx] = zone;
+
+    // 2. Attach to target zone
+    if (zone == DockZone::Bottom)
+    {
+        addChildComponent(panel);
+        if (makeActive || !hasTabsInZone(DockZone::Bottom) || tabZone(activeTab_) != DockZone::Bottom)
         {
-            juce::MessageManager::callAsync([safeThis, tab]()
+            setActiveTab(tab);
+            if (makeActive && onRevealRequested)
+                onRevealRequested();
+        }
+        else
+        {
+            panel->setVisible(activeTab_ == tab);
+        }
+    }
+    else if (zone == DockZone::Left && leftDock_ != nullptr)
+    {
+        leftDock_->addPanel(tab, panel, makeActive);
+        if (makeActive && onLeftRevealRequested)
+            onLeftRevealRequested();
+    }
+    else if (zone == DockZone::Right && rightDock_ != nullptr)
+    {
+        rightDock_->addPanel(tab, panel, makeActive);
+        if (makeActive && onRightRevealRequested)
+            onRightRevealRequested();
+    }
+    else if (zone == DockZone::Floating)
+    {
+        panel->setVisible(true);
+        juce::Component::SafePointer<BottomDockPanel> safeThis(this);
+        auto win = std::make_unique<FloatingPanelWindow>(
+            "TramiLoop - " + tabTitle(tab),
+            panel,
+            [safeThis, tab]()
             {
-                if (safeThis != nullptr)
-                    safeThis->reattachTab(tab, true);
+                juce::MessageManager::callAsync([safeThis, tab]()
+                {
+                    if (safeThis != nullptr)
+                    {
+                        const auto targetZone = safeThis->lastDockedZones_[static_cast<std::size_t>(tab)];
+                        safeThis->setTabZone(tab, targetZone == DockZone::Floating ? DockZone::Bottom : targetZone,
+                                             std::nullopt, true);
+                    }
+                });
+            },
+            [safeThis](const juce::KeyPress& key) -> bool
+            {
+                if (safeThis != nullptr && safeThis->onForwardedKeyPressed)
+                    return safeThis->onForwardedKeyPressed(key);
+                return false;
+            },
+            [safeThis](bool isKeyDown) -> bool
+            {
+                if (safeThis != nullptr && safeThis->onForwardedKeyStateChanged)
+                    return safeThis->onForwardedKeyStateChanged(isKeyDown);
+                return false;
             });
-        },
-        [safeThis](const juce::KeyPress& key) -> bool
-        {
-            if (safeThis != nullptr && safeThis->onForwardedKeyPressed)
-                return safeThis->onForwardedKeyPressed(key);
-            return false;
-        },
-        [safeThis](bool isKeyDown) -> bool
-        {
-            if (safeThis != nullptr && safeThis->onForwardedKeyStateChanged)
-                return safeThis->onForwardedKeyStateChanged(isKeyDown);
-            return false;
-        });
 
-    win->setContentNonOwned(panel, false);
+        juce::Rectangle<int> desiredBounds;
+        if (customFloatingBounds.has_value() && !customFloatingBounds->isEmpty())
+            desiredBounds = *customFloatingBounds;
+        else if (!lastFloatingBounds_[idx].isEmpty())
+            desiredBounds = lastFloatingBounds_[idx];
 
-    juce::Rectangle<int> desiredBounds;
-    if (customBounds.has_value() && !customBounds->isEmpty())
-        desiredBounds = *customBounds;
-    else if (!lastFloatingBounds_[idx].isEmpty())
-        desiredBounds = lastFloatingBounds_[idx];
+        const auto clamped = clampBoundsToDisplays(desiredBounds, defaultFloatingSizeForTab(tab));
+        win->setBounds(clamped);
+        win->setVisible(true);
+        win->toFront(true);
+        floatingWindows_[idx] = std::move(win);
+        refreshPanelModel(tab);
+    }
 
-    const auto clamped = clampBoundsToDisplays(desiredBounds, defaultFloatingSizeForTab(tab));
-    win->setBounds(clamped);
-    win->setVisible(true);
-    win->toFront(true);
-
-    floatingWindows_[idx] = std::move(win);
-
-    // Refresh model so the newly floating panel renders up-to-date content immediately.
-    if (tab == Tab::Properties)      properties_->refreshFromModel();
-    else if (tab == Tab::Wave)       waveEditor_->refreshFromModel();
-    else if (tab == Tab::Midi)       pianoRoll_->refreshFromModel();
-    else if (tab == Tab::Mixer)      mixer_->refreshFromModel();
-    else if (tab == Tab::Fx)         fxRack_->refreshFromModel();
-
-    if (activeTab_ == tab)
+    // If the active bottom tab moved out of Bottom, pick the next available Bottom tab
+    if (prevZone == DockZone::Bottom && activeTab_ == tab)
     {
         for (int i = 0; i < kTabCount; ++i)
         {
             const auto candidate = static_cast<Tab>(i);
-            if (!isTabDetached(candidate))
+            if (tabZone(candidate) == DockZone::Bottom)
             {
                 setActiveTab(candidate);
                 break;
@@ -458,59 +827,44 @@ void BottomDockPanel::detachTab(Tab tab, std::optional<juce::Rectangle<int>> cus
     resized();
     repaint();
 
-    if (areAllTabsDetached() && onAllTabsDetached)
+    if (!hasTabsInZone(DockZone::Bottom) && onAllTabsDetached)
         onAllTabsDetached();
     if (onDockStateChanged)
         onDockStateChanged();
 }
 
+void BottomDockPanel::resetAllTabsToBottom()
+{
+    for (int i = 0; i < kTabCount; ++i)
+        setTabZone(static_cast<Tab>(i), DockZone::Bottom, std::nullopt, false);
+    setActiveTab(Tab::Explorer);
+    if (onRevealRequested)
+        onRevealRequested();
+}
+
+void BottomDockPanel::detachTab(Tab tab, std::optional<juce::Rectangle<int>> customBounds)
+{
+    setTabZone(tab, DockZone::Floating, customBounds, true);
+}
+
 void BottomDockPanel::reattachTab(Tab tab, bool makeActive)
 {
     const auto idx = static_cast<std::size_t>(tab);
-    if (idx >= floatingWindows_.size() || floatingWindows_[idx] == nullptr)
-        return;
-
-    auto* panel = panelForTab(tab);
-    lastFloatingBounds_[idx] = floatingWindows_[idx]->getBounds();
-    floatingWindows_[idx]->clearContentComponent();
-    floatingWindows_[idx].reset();
-
-    if (panel != nullptr)
-        addChildComponent(panel);
-
-    updateTabStyles();
-
-    if (makeActive)
-    {
-        setActiveTab(tab);
-        if (onRevealRequested)
-            onRevealRequested();
-    }
-    else
-    {
-        if (panel != nullptr)
-            panel->setVisible(activeTab_ == tab);
-        resized();
-        repaint();
-    }
-
-    if (onDockStateChanged)
-        onDockStateChanged();
+    const DockZone target = (idx < lastDockedZones_.size() && lastDockedZones_[idx] != DockZone::Floating)
+                                ? lastDockedZones_[idx]
+                                : DockZone::Bottom;
+    setTabZone(tab, target, std::nullopt, makeActive);
 }
 
 void BottomDockPanel::reattachAllTabs()
 {
-    bool anyReattached = false;
     for (int i = 0; i < kTabCount; ++i)
     {
         const auto tab = static_cast<Tab>(i);
         if (isTabDetached(tab))
-        {
             reattachTab(tab, false);
-            anyReattached = true;
-        }
     }
-    if (anyReattached)
+    if (hasTabsInZone(DockZone::Bottom))
     {
         setActiveTab(activeTab_);
         if (onRevealRequested)
@@ -542,7 +896,7 @@ void BottomDockPanel::closeAllFloatingWindowsForShutdown()
         if (floatingWindows_[i] != nullptr)
         {
             lastFloatingBounds_[i] = floatingWindows_[i]->getBounds();
-            floatingWindows_[i]->clearContentComponent();
+            floatingWindows_[i]->detachHostedPanel();
             floatingWindows_[i].reset();
         }
     }
@@ -551,24 +905,22 @@ void BottomDockPanel::closeAllFloatingWindowsForShutdown()
 void BottomDockPanel::showTabContextMenu(Tab tab, juce::Point<int> screenPos)
 {
     juce::PopupMenu menu;
-    const bool detached = isTabDetached(tab);
+    const auto zone = tabZone(tab);
     const auto title = tabTitle(tab);
 
-    if (detached)
+    if (zone == DockZone::Floating)
     {
         menu.addItem(1, "Bring " + title + " to Front");
-        menu.addItem(2, "Dock " + title + " Back");
-    }
-    else
-    {
-        menu.addItem(3, "Detach " + title + " to Window");
+        menu.addSeparator();
     }
 
-    if (hasAnyDetachedTabs())
-    {
-        menu.addSeparator();
-        menu.addItem(4, "Dock All Panels");
-    }
+    menu.addItem(10, "Dock Bottom", true, zone == DockZone::Bottom);
+    menu.addItem(11, "Dock Left", true, zone == DockZone::Left);
+    menu.addItem(12, "Dock Right", true, zone == DockZone::Right);
+    menu.addItem(13, "Detach to Floating Window", true, zone == DockZone::Floating);
+
+    menu.addSeparator();
+    menu.addItem(20, "Reset All Panels to Bottom Dock");
 
     juce::Component::SafePointer<BottomDockPanel> safeThis(this);
     menu.showMenuAsync(
@@ -577,33 +929,22 @@ void BottomDockPanel::showTabContextMenu(Tab tab, juce::Point<int> screenPos)
         {
             if (safeThis == nullptr)
                 return;
-            if (result == 1)
-                safeThis->setActiveTab(tab);
-            else if (result == 2)
-                safeThis->reattachTab(tab, true);
-            else if (result == 3)
-                safeThis->detachTab(tab);
-            else if (result == 4)
-                safeThis->reattachAllTabs();
+            if (result == 1)       safeThis->setActiveTab(tab);
+            else if (result == 10) safeThis->setTabZone(tab, DockZone::Bottom, std::nullopt, true);
+            else if (result == 11) safeThis->setTabZone(tab, DockZone::Left, std::nullopt, true);
+            else if (result == 12) safeThis->setTabZone(tab, DockZone::Right, std::nullopt, true);
+            else if (result == 13) safeThis->setTabZone(tab, DockZone::Floating, std::nullopt, true);
+            else if (result == 20) safeThis->resetAllTabsToBottom();
         });
 }
 
 void BottomDockPanel::setActiveTab(Tab tab)
 {
-    if (isTabDetached(tab))
+    const auto zone = tabZone(tab);
+    if (zone == DockZone::Floating)
     {
         const auto idx = static_cast<std::size_t>(tab);
-        if (tab == Tab::Properties)
-            properties_->refreshFromModel();
-        else if (tab == Tab::Wave)
-            waveEditor_->refreshFromModel();
-        else if (tab == Tab::Midi)
-            pianoRoll_->refreshFromModel();
-        else if (tab == Tab::Mixer)
-            mixer_->refreshFromModel();
-        else if (tab == Tab::Fx)
-            fxRack_->refreshFromModel();
-
+        refreshPanelModel(tab);
         if (floatingWindows_[idx] != nullptr)
         {
             floatingWindows_[idx]->setVisible(true);
@@ -616,30 +957,36 @@ void BottomDockPanel::setActiveTab(Tab tab)
         return;
     }
 
-    activeTab_ = tab;
-    if (!isTabDetached(Tab::Explorer))   explorer_->setVisible(tab == Tab::Explorer);
-    if (!isTabDetached(Tab::Properties)) properties_->setVisible(tab == Tab::Properties);
-    if (!isTabDetached(Tab::Wave))       waveEditor_->setVisible(tab == Tab::Wave);
-    if (!isTabDetached(Tab::Midi))       pianoRoll_->setVisible(tab == Tab::Midi);
-    if (!isTabDetached(Tab::Mixer))      mixer_->setVisible(tab == Tab::Mixer);
-    if (!isTabDetached(Tab::Fx))         fxRack_->setVisible(tab == Tab::Fx);
+    if (zone == DockZone::Left && leftDock_ != nullptr)
+    {
+        leftDock_->setActiveTab(tab);
+        if (tab == Tab::Wave)      waveEditor_->grabKeyboardFocus();
+        else if (tab == Tab::Midi) pianoRoll_->grabKeyboardFocus();
+        return;
+    }
 
-    if (tab == Tab::Properties)
-        properties_->refreshFromModel();
-    else if (tab == Tab::Wave)
+    if (zone == DockZone::Right && rightDock_ != nullptr)
     {
-        waveEditor_->refreshFromModel();
-        waveEditor_->grabKeyboardFocus();
+        rightDock_->setActiveTab(tab);
+        if (tab == Tab::Wave)      waveEditor_->grabKeyboardFocus();
+        else if (tab == Tab::Midi) pianoRoll_->grabKeyboardFocus();
+        return;
     }
-    else if (tab == Tab::Midi)
+
+    activeTab_ = tab;
+    for (int i = 0; i < kTabCount; ++i)
     {
-        pianoRoll_->refreshFromModel();
-        pianoRoll_->grabKeyboardFocus();
+        const auto t = static_cast<Tab>(i);
+        if (tabZone(t) == DockZone::Bottom)
+        {
+            if (auto* p = panelForTab(t))
+                p->setVisible(t == tab);
+        }
     }
-    else if (tab == Tab::Mixer)
-        mixer_->refreshFromModel();
-    else if (tab == Tab::Fx)
-        fxRack_->refreshFromModel();
+
+    refreshPanelModel(tab);
+    if (tab == Tab::Wave)      waveEditor_->grabKeyboardFocus();
+    else if (tab == Tab::Midi) pianoRoll_->grabKeyboardFocus();
 
     updateTabStyles();
     updateContextLabel();
@@ -768,12 +1115,14 @@ void BottomDockPanel::updateTabStyles()
         const auto tab = static_cast<Tab>(i);
         if (auto* btn = tabButtonForTab(tab))
         {
-            const bool detached = isTabDetached(tab);
-            btn->setFloating(detached);
-            btn->setActive(!detached && activeTab_ == tab);
+            const auto zone = tabZone(tab);
+            const bool showInBottomBar = (zone == DockZone::Bottom || zone == DockZone::Floating);
+            btn->setVisible(showInBottomBar);
+            btn->setFloating(zone == DockZone::Floating);
+            btn->setActive(zone == DockZone::Bottom && activeTab_ == tab);
         }
     }
-    detachButton_.setEnabled(!areAllTabsDetached() && !isTabDetached(activeTab_));
+    detachButton_.setEnabled(hasTabsInZone(DockZone::Bottom) && tabZone(activeTab_) == DockZone::Bottom);
 }
 
 void BottomDockPanel::updateContextLabel()
@@ -788,7 +1137,7 @@ void BottomDockPanel::updateContextLabel()
         if (trk >= 0)
         {
             const std::string name = song_.patternTrackName(patternId_, trk);
-            contextLabel_.setText("Track " + juce::String(trk + 1) + (name.empty() ? "" : (" · " + juce::String(name))),
+            contextLabel_.setText("Track " + juce::String(trk + 1) + (name.empty() ? "" : (" | " + juce::String(name))),
                                   juce::dontSendNotification);
         }
         else
@@ -810,7 +1159,7 @@ void BottomDockPanel::updateContextLabel()
         const int n = pat != nullptr ? static_cast<int>(pat->tracks.size()) : 0;
         const int selCount = static_cast<int>(mixer_->selectedTracks().size());
         const juce::String selPrefix = (selCount > 1)
-            ? (juce::String(selCount) + " Tracks Selected · ")
+            ? (juce::String(selCount) + " Tracks Selected | ")
             : "";
         contextLabel_.setText(selPrefix + juce::String(n) + (n == 1 ? " Track + Master" : " Tracks + Master"),
                               juce::dontSendNotification);
@@ -839,12 +1188,18 @@ void BottomDockPanel::resized()
     auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTabBarHeight);
 
     constexpr int kTabW = 84;
-    explorerTab_->setBounds(topBar.removeFromLeft(kTabW));
-    propertiesTab_->setBounds(topBar.removeFromLeft(kTabW));
-    waveTab_->setBounds(topBar.removeFromLeft(kTabW));
-    midiTab_->setBounds(topBar.removeFromLeft(kTabW));
-    mixerTab_->setBounds(topBar.removeFromLeft(kTabW));
-    fxTab_->setBounds(topBar.removeFromLeft(kTabW));
+    for (int i = 0; i < kTabCount; ++i)
+    {
+        const auto tab = static_cast<Tab>(i);
+        if (auto* btn = tabButtonForTab(tab))
+        {
+            const auto zone = tabZone(tab);
+            if (zone == DockZone::Bottom || zone == DockZone::Floating)
+                btn->setBounds(topBar.removeFromLeft(kTabW));
+            else
+                btn->setBounds({});
+        }
+    }
 
     collapseButton_.setBounds(topBar.removeFromRight(28).reduced(3, 3));
     detachButton_.setBounds(topBar.removeFromRight(28).reduced(3, 3));
@@ -852,12 +1207,15 @@ void BottomDockPanel::resized()
     contextLabel_.setBounds(topBar.reduced(4, 2));
 
     auto content = getLocalBounds().withTrimmedTop(kTabBarHeight);
-    if (!isTabDetached(Tab::Explorer))   explorer_->setBounds(content);
-    if (!isTabDetached(Tab::Properties)) properties_->setBounds(content);
-    if (!isTabDetached(Tab::Wave))       waveEditor_->setBounds(content);
-    if (!isTabDetached(Tab::Midi))       pianoRoll_->setBounds(content);
-    if (!isTabDetached(Tab::Mixer))      mixer_->setBounds(content);
-    if (!isTabDetached(Tab::Fx))         fxRack_->setBounds(content);
+    for (int i = 0; i < kTabCount; ++i)
+    {
+        const auto tab = static_cast<Tab>(i);
+        if (tabZone(tab) == DockZone::Bottom)
+        {
+            if (auto* p = panelForTab(tab))
+                p->setBounds(content);
+        }
+    }
 }
 
 } // namespace trami

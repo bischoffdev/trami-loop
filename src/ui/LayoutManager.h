@@ -12,7 +12,8 @@ namespace trami
 
 struct PanelLayoutState
 {
-    bool detached = false;
+    juce::String zone = "bottom"; ///< "bottom", "left", "right", or "floating"
+    bool detached = false;        ///< Kept for backwards compatibility (true when zone == "floating")
     juce::Rectangle<int> floatingBounds;
 };
 
@@ -22,7 +23,11 @@ struct ViewLayout
     juce::Rectangle<int> mainWindowBounds;
     bool dockVisible = true;
     int dockHeight = 250;
+    int leftDockWidth = 270;
+    int rightDockWidth = 270;
     juce::String activeDockTab = "explorer";
+    juce::String activeLeftTab;
+    juce::String activeRightTab;
     bool virtualKeyboardVisible = false;
     juce::Rectangle<int> virtualKeyboardBounds;
     std::map<juce::String, PanelLayoutState> panels;

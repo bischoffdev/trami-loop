@@ -671,8 +671,33 @@ class PatternView::MasterBusLane : public juce::Component
         float nextR = std::max(r, peakR_ * 0.82f);
         if (nextL < 0.001f) nextL = 0.0f;
         if (nextR < 0.001f) nextR = 0.0f;
+
+        // Peak-hold tracker (holds ~0.8s at 30Hz then gently decays)
+        auto updateHold = [](float level, float& hold, int& holdTicks) -> bool
+        {
+            const float prev = hold;
+            if (level >= hold)
+            {
+                hold = level;
+                holdTicks = 24;
+            }
+            else if (holdTicks > 0)
+            {
+                --holdTicks;
+            }
+            else
+            {
+                hold *= 0.92f;
+                if (hold < 0.002f) hold = 0.0f;
+            }
+            return std::abs(hold - prev) > 1e-5f;
+        };
+        const bool holdChangedL = updateHold(nextL, holdL_, holdTicksL_);
+        const bool holdChangedR = updateHold(nextR, holdR_, holdTicksR_);
+
         const bool nextClip = clipped;
-        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f || nextClip != clipped_)
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f ||
+            holdChangedL || holdChangedR || nextClip != clipped_)
         {
             peakL_ = nextL;
             peakR_ = nextR;
@@ -794,24 +819,34 @@ class PatternView::MasterBusLane : public juce::Component
             g.setColour(juce::Colour(0xff111115));
             g.fillRoundedRectangle(meterX, meterY - 1.0f, meterW, troughH, 2.0f);
 
-            auto drawChan = [&](float cy, float level)
+            auto drawChan = [&](float cy, float level, float hold)
             {
-                if (level <= 0.001f)
-                    return;
-                const float db = 20.0f * std::log10(std::max(1e-5f, level));
-                const float norm = std::clamp((db + 48.0f) / 51.0f, 0.0f, 1.0f);
-                const float fillW = meterW * norm;
-                if (fillW < 1.0f)
-                    return;
-                juce::ColourGradient grad(juce::Colour(0xff22c55e), meterX, cy, juce::Colour(0xffef4444),
-                                          meterX + meterW, cy, false);
-                grad.addColour(0.68, juce::Colour(0xff84cc16));
-                grad.addColour(0.84, juce::Colour(0xfff59e0b));
-                g.setGradientFill(grad);
-                g.fillRect(meterX + 1.0f, cy, std::max(1.0f, fillW - 2.0f), chanH);
+                if (level > 0.001f)
+                {
+                    const float db = 20.0f * std::log10(std::max(1e-5f, level));
+                    const float norm = std::clamp((db + 48.0f) / 51.0f, 0.0f, 1.0f);
+                    const float fillW = meterW * norm;
+                    if (fillW >= 1.0f)
+                    {
+                        juce::ColourGradient grad(juce::Colour(0xff22c55e), meterX, cy, juce::Colour(0xffef4444),
+                                                  meterX + meterW, cy, false);
+                        grad.addColour(0.68, juce::Colour(0xff84cc16));
+                        grad.addColour(0.84, juce::Colour(0xfff59e0b));
+                        g.setGradientFill(grad);
+                        g.fillRect(meterX + 1.0f, cy, std::max(1.0f, fillW - 2.0f), chanH);
+                    }
+                }
+                if (hold > 0.002f)
+                {
+                    const float hdb = 20.0f * std::log10(std::max(1e-5f, hold));
+                    const float hnorm = std::clamp((hdb + 48.0f) / 51.0f, 0.0f, 1.0f);
+                    const float hx = meterX + 1.0f + std::max(0.0f, (meterW - 3.0f) * hnorm);
+                    g.setColour(hold >= 0.99f ? juce::Colour(0xffef4444) : juce::Colours::white.withAlpha(0.85f));
+                    g.fillRect(hx, cy, 1.8f, chanH);
+                }
             };
-            drawChan(meterY, peakL_);
-            drawChan(meterY + chanH + gapH, peakR_);
+            drawChan(meterY, peakL_, holdL_);
+            drawChan(meterY + chanH + gapH, peakR_, holdR_);
 
             // Latched CLIP LED pill (click to reset)
             const auto clipRect = juce::Rectangle<float>(meterX + meterW + clipGap, meterY - 1.5f, clipW, troughH + 1.0f);
@@ -1151,6 +1186,10 @@ class PatternView::MasterBusLane : public juce::Component
     int scrollX_ = 0;
     float peakL_ = 0.0f;
     float peakR_ = 0.0f;
+    float holdL_ = 0.0f;
+    float holdR_ = 0.0f;
+    int holdTicksL_ = 0;
+    int holdTicksR_ = 0;
     bool clipped_ = false;
     int dragPointIndex_ = -1;
 };
@@ -1257,7 +1296,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     addAndMakeVisible(openProjectButton_);
 
     saveAsButton_.setFlat(true);
-    saveAsButton_.setTooltip("Save Project As... (Cmd+Shift+S)");
+    saveAsButton_.setTooltip("Save Project (Cmd+S)");
     saveAsButton_.onClick = [this]()
     {
         if (onSaveProjectAs_)
@@ -1265,19 +1304,18 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     addAndMakeVisible(saveAsButton_);
 
-    browserToggle_.setFlat(true);
-    browserToggle_.setActiveColour(juce::Colour(0xff60a5fa));
-    browserToggle_.setClickingTogglesState(true);
-    browserToggle_.setToggleState(showBrowser_, juce::dontSendNotification);
-    browserToggle_.setTooltip("Toggle Bottom Dock (Explorer / Properties / Mixer / FX) (B)");
-    browserToggle_.onClick = [this]()
-    {
-        showBrowser_ = browserToggle_.getToggleState();
-        if (dockPanel_ != nullptr)
-            dockPanel_->setVisible(showBrowser_);
-        resized();
-    };
-    addAndMakeVisible(browserToggle_);
+    // Per-dock reopen buttons (shown cleanly along the edge only when a dock has tabs and is collapsed)
+    leftDockOpenBtn_.setTooltip("Open Left Dock");
+    leftDockOpenBtn_.onClick = [this]() { showLeftDock_ = true; resized(); };
+    addChildComponent(leftDockOpenBtn_);
+
+    rightDockOpenBtn_.setTooltip("Open Right Dock");
+    rightDockOpenBtn_.onClick = [this]() { showRightDock_ = true; resized(); };
+    addChildComponent(rightDockOpenBtn_);
+
+    bottomDockOpenBtn_.setTooltip("Open Bottom Dock (B)");
+    bottomDockOpenBtn_.onClick = [this]() { setDockVisible(true); };
+    addChildComponent(bottomDockOpenBtn_);
 
     // Song Title (placed above Track Controls in HeaderCorner)
     patternTitle_.setFont(Typography::bold(14.0f));
@@ -1487,15 +1525,40 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     {
         setDockVisible(true);
     };
+    dockPanel_->onLeftCollapseRequested = [this]()
+    {
+        showLeftDock_ = false;
+        resized();
+    };
+    dockPanel_->onLeftRevealRequested = [this]()
+    {
+        showLeftDock_ = true;
+        resized();
+    };
+    dockPanel_->onRightCollapseRequested = [this]()
+    {
+        showRightDock_ = false;
+        resized();
+    };
+    dockPanel_->onRightRevealRequested = [this]()
+    {
+        showRightDock_ = true;
+        resized();
+    };
     dockPanel_->onAllTabsDetached = [this]()
     {
         setDockVisible(false);
     };
     dockPanel_->onDockStateChanged = [this]()
     {
+        resized();
         if (onDockStateChanged_)
             onDockStateChanged_();
     };
+    if (auto* leftDock = dockPanel_->leftDockComponent())
+        addChildComponent(leftDock);
+    if (auto* rightDock = dockPanel_->rightDockComponent())
+        addChildComponent(rightDock);
     dockPanel_->mixer().onTrackMixChanged = [this](int track)
     {
         if (const auto* pat = song_.findPattern(currentPattern_))
@@ -1909,6 +1972,41 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
 
     // Draggable vertical splitter between Track Controls and Clip Grid
     headerSplitter_ = std::make_unique<ResizeSplitter>(true);
+
+    // Draggable vertical splitters for Left and Right Dock zones
+    leftDockSplitter_ = std::make_unique<ResizeSplitter>(true);
+    {
+        auto startW = std::make_shared<int>(leftDockWidth_);
+        leftDockSplitter_->onDragStart = [this, startW]() { *startW = leftDockWidth_; };
+        leftDockSplitter_->onDragDelta = [this, startW](int dx)
+        {
+            const int maxW = std::max(220, getWidth() * 40 / 100);
+            const int nextW = std::clamp(*startW + dx, 200, maxW);
+            if (nextW != leftDockWidth_)
+            {
+                leftDockWidth_ = nextW;
+                resized();
+            }
+        };
+    }
+    addChildComponent(leftDockSplitter_.get());
+
+    rightDockSplitter_ = std::make_unique<ResizeSplitter>(true);
+    {
+        auto startW = std::make_shared<int>(rightDockWidth_);
+        rightDockSplitter_->onDragStart = [this, startW]() { *startW = rightDockWidth_; };
+        rightDockSplitter_->onDragDelta = [this, startW](int dx)
+        {
+            const int maxW = std::max(220, getWidth() * 40 / 100);
+            const int nextW = std::clamp(*startW - dx, 200, maxW);
+            if (nextW != rightDockWidth_)
+            {
+                rightDockWidth_ = nextW;
+                resized();
+            }
+        };
+    }
+    addChildComponent(rightDockSplitter_.get());
     {
         auto startWidth = std::make_shared<int>(trackHeaderWidth_);
         headerSplitter_->onDragStart = [this, startWidth]() { *startWidth = trackHeaderWidth_; };
@@ -2035,7 +2133,6 @@ void PatternView::ensureDockVisible()
     if (!showBrowser_)
     {
         showBrowser_ = true;
-        browserToggle_.setToggleState(true, juce::dontSendNotification);
         if (dockPanel_ != nullptr)
             dockPanel_->setVisible(true);
         resized();
@@ -2251,7 +2348,6 @@ void PatternView::playheadSeekRequested(int step)
 void PatternView::setDockVisible(bool visible)
 {
     showBrowser_ = visible;
-    browserToggle_.setToggleState(showBrowser_, juce::dontSendNotification);
     if (dockPanel_ != nullptr)
         dockPanel_->setVisible(showBrowser_);
     resized();
@@ -2262,6 +2358,18 @@ void PatternView::setDockVisible(bool visible)
 void PatternView::setDockHeight(int h)
 {
     browserHeight_ = std::clamp(h, 140, 900);
+    resized();
+}
+
+void PatternView::setLeftDockWidth(int w)
+{
+    leftDockWidth_ = std::clamp(w, 200, 640);
+    resized();
+}
+
+void PatternView::setRightDockWidth(int w)
+{
+    rightDockWidth_ = std::clamp(w, 200, 640);
     resized();
 }
 
@@ -2509,6 +2617,7 @@ void PatternView::moveTrack(int from, int to)
         trackHeaders_->updateFromModel();
         if (dockPanel_ != nullptr)
             dockPanel_->refreshFromModel();
+        syncAllTrackMixes();
         publishSnapshotQuick();
         republish();
         resized();
@@ -5338,7 +5447,7 @@ void PatternView::resized()
         openProjectButton_.setBounds(g.removeFromLeft(62));
         toolbarGroupRects_.back().dividerXs.push_back(g.getX());
         g.removeFromLeft(1);
-        saveAsButton_.setBounds(g.removeFromLeft(76));
+        saveAsButton_.setBounds(g.removeFromLeft(64));
     }
 
     // Group 2: Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
@@ -5395,14 +5504,11 @@ void PatternView::resized()
         waveScaleLabel_.setVisible(false);
     }
 
-    // View toggles (Dock / Follow — Soft Blue active)
+    // View toggle (Follow — Soft Blue active)
     {
-        auto pill = toolbar.removeFromRight(60 + 1 + 68 + 6);
+        auto pill = toolbar.removeFromRight(68 + 6);
         toolbarGroupRects_.push_back({pill, {}});
         auto g = pill.reduced(3, 2);
-        browserToggle_.setBounds(g.removeFromLeft(60));
-        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
-        g.removeFromLeft(1);
         followToggle_.setBounds(g.removeFromLeft(68));
     }
 
@@ -5420,10 +5526,96 @@ void PatternView::resized()
     const int totalH = std::max(0, getHeight() - contentY);
     constexpr int kBrowserSplitterH = 7;
     constexpr int kHeaderSplitterW = 5;
+    constexpr int kSideSplitterW = 6;
+
+    // Optional Left and Right Dock zones (each with its own open/close button)
+    constexpr int kEdgeOpenStripW = 20;
+    constexpr int kBottomOpenStripH = 20;
+    int centerX = 0;
+    int rightEdge = getWidth();
+
+    const bool hasLeftDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Left));
+    if (hasLeftDock && showLeftDock_)
+    {
+        leftDockOpenBtn_.setVisible(false);
+        const int maxLeftW = std::max(200, getWidth() * 38 / 100);
+        const int lw = std::clamp(leftDockWidth_, 200, maxLeftW);
+        if (auto* leftDock = dockPanel_->leftDockComponent())
+        {
+            leftDock->setVisible(true);
+            leftDock->setBounds(0, contentY, lw, totalH);
+        }
+        if (leftDockSplitter_ != nullptr)
+        {
+            leftDockSplitter_->setVisible(true);
+            leftDockSplitter_->setBounds(lw, contentY, kSideSplitterW, totalH);
+        }
+        centerX = lw + kSideSplitterW;
+    }
+    else if (hasLeftDock && !showLeftDock_)
+    {
+        if (dockPanel_->leftDockComponent() != nullptr)
+            dockPanel_->leftDockComponent()->setVisible(false);
+        if (leftDockSplitter_ != nullptr)
+            leftDockSplitter_->setVisible(false);
+        leftDockOpenBtn_.setVisible(true);
+        leftDockOpenBtn_.setBounds(0, contentY, kEdgeOpenStripW, totalH);
+        centerX = kEdgeOpenStripW;
+    }
+    else
+    {
+        leftDockOpenBtn_.setVisible(false);
+        if (dockPanel_ != nullptr && dockPanel_->leftDockComponent() != nullptr)
+            dockPanel_->leftDockComponent()->setVisible(false);
+        if (leftDockSplitter_ != nullptr)
+            leftDockSplitter_->setVisible(false);
+    }
+
+    const bool hasRightDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Right));
+    if (hasRightDock && showRightDock_)
+    {
+        rightDockOpenBtn_.setVisible(false);
+        const int availForRight = std::max(200, (rightEdge - centerX) * 42 / 100);
+        const int rw = std::clamp(rightDockWidth_, 200, availForRight);
+        if (auto* rightDock = dockPanel_->rightDockComponent())
+        {
+            rightDock->setVisible(true);
+            rightDock->setBounds(rightEdge - rw, contentY, rw, totalH);
+        }
+        if (rightDockSplitter_ != nullptr)
+        {
+            rightDockSplitter_->setVisible(true);
+            rightDockSplitter_->setBounds(rightEdge - rw - kSideSplitterW, contentY, kSideSplitterW, totalH);
+        }
+        rightEdge -= (rw + kSideSplitterW);
+    }
+    else if (hasRightDock && !showRightDock_)
+    {
+        if (dockPanel_->rightDockComponent() != nullptr)
+            dockPanel_->rightDockComponent()->setVisible(false);
+        if (rightDockSplitter_ != nullptr)
+            rightDockSplitter_->setVisible(false);
+        rightDockOpenBtn_.setVisible(true);
+        rightDockOpenBtn_.setBounds(rightEdge - kEdgeOpenStripW, contentY, kEdgeOpenStripW, totalH);
+        rightEdge -= kEdgeOpenStripW;
+    }
+    else
+    {
+        rightDockOpenBtn_.setVisible(false);
+        if (dockPanel_ != nullptr && dockPanel_->rightDockComponent() != nullptr)
+            dockPanel_->rightDockComponent()->setVisible(false);
+        if (rightDockSplitter_ != nullptr)
+            rightDockSplitter_->setVisible(false);
+    }
+
+    const int centerW = std::max(280, rightEdge - centerX);
 
     int timelineH = totalH;
-    if (showBrowser_ && dockPanel_ != nullptr)
+    const bool hasBottomTabs = (dockPanel_ != nullptr &&
+                                dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Bottom));
+    if (hasBottomTabs && showBrowser_)
     {
+        bottomDockOpenBtn_.setVisible(false);
         const int maxBrowserH = std::max(140, totalH * 65 / 100);
         const int clampedBrowserH = std::clamp(browserHeight_, 140, maxBrowserH);
         timelineH = std::max(100, totalH - clampedBrowserH - kBrowserSplitterH);
@@ -5431,14 +5623,24 @@ void PatternView::resized()
         if (browserSplitter_ != nullptr)
         {
             browserSplitter_->setVisible(true);
-            browserSplitter_->setBounds(0, contentY + timelineH, getWidth(), kBrowserSplitterH);
+            browserSplitter_->setBounds(centerX, contentY + timelineH, centerW, kBrowserSplitterH);
         }
         dockPanel_->setVisible(true);
-        dockPanel_->setBounds(0, contentY + timelineH + kBrowserSplitterH, getWidth(),
+        dockPanel_->setBounds(centerX, contentY + timelineH + kBrowserSplitterH, centerW,
                               std::max(0, totalH - timelineH - kBrowserSplitterH));
+    }
+    else if (hasBottomTabs && !showBrowser_)
+    {
+        if (browserSplitter_ != nullptr)
+            browserSplitter_->setVisible(false);
+        dockPanel_->setVisible(false);
+        timelineH = std::max(100, totalH - kBottomOpenStripH);
+        bottomDockOpenBtn_.setVisible(true);
+        bottomDockOpenBtn_.setBounds(centerX, contentY + timelineH, centerW, kBottomOpenStripH);
     }
     else
     {
+        bottomDockOpenBtn_.setVisible(false);
         if (browserSplitter_ != nullptr)
             browserSplitter_->setVisible(false);
         if (dockPanel_ != nullptr)
@@ -5450,41 +5652,41 @@ void PatternView::resized()
     const int tracksTimelineH = std::max(0, timelineH - masterLaneH);
 
     const int maxHeaderW =
-        std::min(TrackHeaderList::kMaxHeaderWidth, std::max(TrackHeaderList::kMinHeaderWidth, getWidth() - 220));
+        std::min(TrackHeaderList::kMaxHeaderWidth, std::max(TrackHeaderList::kMinHeaderWidth, centerW - 180));
     const int headerW = std::clamp(trackHeaderWidth_, TrackHeaderList::kMinHeaderWidth, maxHeaderW);
-    trackHeadersViewport_->setBounds(0, contentY, headerW, tracksTimelineH);
+    trackHeadersViewport_->setBounds(centerX, contentY, headerW, tracksTimelineH);
 
     if (headerSplitter_ != nullptr)
     {
         headerSplitter_->setVisible(true);
-        headerSplitter_->setBounds(headerW, contentY, kHeaderSplitterW, tracksTimelineH);
+        headerSplitter_->setBounds(centerX + headerW, contentY, kHeaderSplitterW, tracksTimelineH);
     }
 
-    const int gridX = headerW + kHeaderSplitterW;
-    const int gridW = std::max(0, getWidth() - gridX);
+    const int gridX = centerX + headerW + kHeaderSplitterW;
+    const int gridW = std::max(0, centerX + centerW - gridX);
     gridViewport_->setBounds(gridX, contentY, gridW, tracksTimelineH);
 
     if (masterBusLane_ != nullptr)
     {
         masterBusLane_->setVisible(masterLaneH > 0);
         masterBusLane_->setLayoutMetrics(headerW, kHeaderSplitterW);
-        masterBusLane_->setBounds(0, contentY + tracksTimelineH, getWidth(), masterLaneH);
+        masterBusLane_->setBounds(centerX, contentY + tracksTimelineH, centerW, masterLaneH);
         masterBusLane_->setScrollX(gridViewport_->getViewPositionX());
         masterBusLane_->repaint();
     }
 
     if (headerCorner_ != nullptr)
     {
-        headerCorner_->setBounds(0, contentY, headerW, PatternGrid::kRulerHeight);
+        headerCorner_->setBounds(centerX, contentY, headerW, PatternGrid::kRulerHeight);
         constexpr int kAddTrackW = 70;
         constexpr int kAddMidiW = 58;
         constexpr int kBtnGap = 4;
         const int rightBtnsW = kAddTrackW + kBtnGap + kAddMidiW;
-        patternTitle_.setBounds(10, contentY + 4, std::max(40, headerW - rightBtnsW - 22), PatternGrid::kRulerHeight - 8);
+        patternTitle_.setBounds(centerX + 10, contentY + 4, std::max(40, headerW - rightBtnsW - 22), PatternGrid::kRulerHeight - 8);
         patternTitle_.toFront(false);
-        addMidiTrackButton_.setBounds(headerW - kAddMidiW - 6, contentY + 5, kAddMidiW, PatternGrid::kRulerHeight - 10);
+        addMidiTrackButton_.setBounds(centerX + headerW - kAddMidiW - 6, contentY + 5, kAddMidiW, PatternGrid::kRulerHeight - 10);
         addMidiTrackButton_.toFront(false);
-        addTrackButton_.setBounds(headerW - rightBtnsW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
+        addTrackButton_.setBounds(centerX + headerW - rightBtnsW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
         addTrackButton_.toFront(false);
     }
 

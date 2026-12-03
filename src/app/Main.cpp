@@ -306,7 +306,13 @@ public:
         }
     }
 
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        if (mainWindow_ != nullptr)
+            mainWindow_->requestQuitWithConfirmation();
+        else
+            quit();
+    }
 
 private:
     TramiLookAndFeel lookAndFeel_;

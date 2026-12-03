@@ -6,8 +6,10 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
 #include <functional>
 #include <unordered_set>
+#include <vector>
 
 namespace trami
 {
@@ -48,7 +50,8 @@ private:
         Velocity,
         PianoKey,
         RulerZoom,
-        MarqueeSelect
+        MarqueeSelect,
+        PaintDrum
     };
 
     void timerCallback() override;
@@ -60,9 +63,20 @@ private:
     juce::Rectangle<int> rulerArea() const noexcept;
     juce::Rectangle<int> keyboardArea() const noexcept;
     juce::Rectangle<int> velocityArea() const noexcept;
+    int keyStripWidth() const noexcept;
+
+    bool isDrumMode() const noexcept;
+    bool isScaleActive() const noexcept;
+    bool isNoteInScale(int midiNote) const noexcept;
+    bool isScaleRoot(int midiNote) const noexcept;
+    void rebuildVisibleRows();
+    void centerScrollOnClipNotes();
+    juce::Colour trackNoteColour() const;
 
     float stepToX(double step) const noexcept;
     double xToStep(float x) const noexcept;
+    float rowToY(int rowIndex) const noexcept;
+    int yToRow(float y) const noexcept;
     float noteToY(int midiNote) const noexcept;
     int yToNote(float y) const noexcept;
     double snapStep(double step) const noexcept;
@@ -81,13 +95,16 @@ private:
     void selectAllWithPitch(std::uint8_t midiNote);
     void showContextMenu(juce::Point<int> pt, int hitNoteIdx);
     void zoomAroundX(float newPixelsPerStep, float mouseX);
+    void zoomAroundY(float newRowHeight, float mouseY);
 
     static bool isBlackKey(int midiNote) noexcept;
     static juce::String noteName(int midiNote);
+    static juce::String drumName(int midiNote);
 
     static constexpr int kToolbarH = 28;
     static constexpr int kRulerH = 20;
     static constexpr int kKeyWidth = 50;
+    static constexpr int kDrumKeyWidth = 108;
     static constexpr int kVelLaneH = 54;
     static constexpr int kMinNote = 0;
     static constexpr int kMaxNote = 127;
@@ -101,6 +118,10 @@ private:
     std::function<void()> onPushUndo_;
 
     juce::Label titleLabel_;
+    juce::ComboBox modeCombo_;
+    juce::ComboBox scaleRootCombo_;
+    juce::ComboBox scaleCombo_;
+    juce::ToggleButton foldToggle_{"Fold"};
     juce::ComboBox gridCombo_;
     juce::TextButton quantizeBtn_{"Quantize"};
     juce::ComboBox quantizeModeCombo_;
@@ -113,14 +134,19 @@ private:
     float pixelsPerStep_ = 20.0f;
     float rowHeight_ = 14.0f;
     double scrollXSteps_ = 0.0;
-    float scrollTopNote_ = 76.0f; ///< Top visible MIDI note (E5 -> centers C4 nicely)
+    float scrollTopRow_ = 51.0f; ///< Top visible row index in visibleNotes_ (51 -> E5 when unfolded)
+    std::vector<int> visibleNotes_;
+    std::array<int, 128> noteToRow_{};
 
     std::unordered_set<int> selectedIndices_;
     std::unordered_set<int> marqueeBaseSelection_;
     DragMode dragMode_ = DragMode::None;
     int dragPrimaryIndex_ = -1;
     juce::Point<int> dragStartPt_;
+    juce::Point<int> lastVelDragPt_;
     juce::Point<int> marqueeEndPt_;
+    double lastPaintedDrumStep_ = -1.0;
+    int lastPaintedDrumNote_ = -1;
     float dragStartPixelsPerStep_ = 20.0f;
     double dragAnchorStep_ = 0.0;
     std::vector<MidiNote> dragOriginalNotes_;

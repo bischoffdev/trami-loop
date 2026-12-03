@@ -180,6 +180,7 @@ struct PatternTrack
     std::string midiInputDeviceId; ///< Empty = "All MIDI Inputs"; otherwise JUCE MidiDeviceInfo::identifier.
     int midiInputChannel = 0;      ///< 0 = Omni (all channels); 1..16 = filter to specific MIDI channel.
     bool midiMonitor = true;       ///< When true and armed, live MIDI input plays the track's instrument.
+    bool drumMode = false;         ///< Remembers whether this MIDI track opens in Drum Editor mode.
     float fxSend = 0.0f; ///< Aux FX send level [0.0 .. 1.0].
     TrackEnvelopeType visibleEnvelope = TrackEnvelopeType::None;
     std::vector<EnvelopePoint> volumeAutomation; ///< Position in steps.

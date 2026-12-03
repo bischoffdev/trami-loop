@@ -807,6 +807,24 @@ bool Song::setPatternTrackColor(PatternId patternId, int trackIndex, std::uint32
     return true;
 }
 
+bool Song::setPatternTrackDrumMode(PatternId patternId, int trackIndex, bool drumMode)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || !isValidTrack(trackIndex, kTracksPerPattern) ||
+        trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return false;
+    pattern->tracks[static_cast<std::size_t>(trackIndex)].drumMode = drumMode;
+    return true;
+}
+
+bool Song::patternTrackDrumMode(PatternId patternId, int trackIndex) const noexcept
+{
+    const Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return false;
+    return pattern->tracks[static_cast<std::size_t>(trackIndex)].drumMode;
+}
+
 bool Song::setMasterFxChain(PatternId patternId, std::vector<PluginSlot> chain)
 {
     Pattern* pattern = findPattern(patternId);

@@ -101,6 +101,10 @@ public:
     void setDockVisible(bool visible);
     int dockHeight() const noexcept { return browserHeight_; }
     void setDockHeight(int h);
+    int leftDockWidth() const noexcept { return leftDockWidth_; }
+    void setLeftDockWidth(int w);
+    int rightDockWidth() const noexcept { return rightDockWidth_; }
+    void setRightDockWidth(int w);
     BottomDockPanel* dockPanel() noexcept { return dockPanel_.get(); }
     const BottomDockPanel* dockPanel() const noexcept { return dockPanel_.get(); }
     void setOnDockStateChanged(std::function<void()> cb) { onDockStateChanged_ = std::move(cb); }
@@ -225,9 +229,11 @@ private:
 
     // Toolbar controls
     IconButton openProjectButton_{"Open", IconButton::Icon::Open, "Open"};
-    IconButton saveAsButton_{"SaveAs", IconButton::Icon::Save, "Save As"};
-    IconButton browserToggle_{"Dock", IconButton::Icon::Browser, "Dock"};
+    IconButton saveAsButton_{"Save", IconButton::Icon::Save, "Save"};
     juce::Label patternTitle_;
+    juce::TextButton leftDockOpenBtn_{">"};
+    juce::TextButton rightDockOpenBtn_{"<"};
+    juce::TextButton bottomDockOpenBtn_{"^ Bottom Dock"};
 
     juce::Label rasterLabel_{"Raster:", "Grid:"};
     juce::ComboBox rasterCombo_;
@@ -272,8 +278,12 @@ private:
 
     bool followPlayhead_ = true;
     bool showBrowser_ = true;
+    bool showLeftDock_ = true;
+    bool showRightDock_ = true;
     int trackHeaderWidth_ = TrackHeaderList::kHeaderWidth;
     int browserHeight_ = 250;
+    int leftDockWidth_ = 270;
+    int rightDockWidth_ = 270;
     int lastGridViewportW_ = 0;
     bool needsInitialAutoFit_ = true;
     bool isUpdatingZoom_ = false;
@@ -282,6 +292,8 @@ private:
     std::function<void()> onOpenAudioSettings_;
     std::function<void()> onDockStateChanged_;
     std::unique_ptr<BottomDockPanel> dockPanel_;
+    std::unique_ptr<ResizeSplitter> leftDockSplitter_;
+    std::unique_ptr<ResizeSplitter> rightDockSplitter_;
     std::unique_ptr<ResizeSplitter> headerSplitter_;
     std::unique_ptr<ResizeSplitter> browserSplitter_;
     std::unique_ptr<HeaderCorner> headerCorner_;
