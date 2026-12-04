@@ -431,3 +431,52 @@ TEST_CASE("ProjectSerializer references external samples in place and relinks mi
 
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("ProjectSerializer round-trips Bus channels, routing, and Bus FX chains")
+{
+    constexpr double rate = 44100.0;
+    const auto tempDir = std::filesystem::temp_directory_path() / "trami_test_buses";
+    std::filesystem::remove_all(tempDir);
+
+    Song song;
+    const auto pat = song.addPattern("BusProj", 2);
+    song.addTrackToPattern(pat);
+
+    const int b0 = song.addBusToPattern(pat, "Drums Bus");
+    const int b1 = song.addBusToPattern(pat, "Synth Bus");
+    REQUIRE(b0 == 0);
+    REQUIRE(b1 == 1);
+    REQUIRE(song.setBusMix(pat, b0, 0.85f, -0.25f));
+    REQUIRE(song.setBusMuted(pat, b1, true));
+    REQUIRE(song.setTrackOutputBus(pat, 0, b0));
+    REQUIRE(song.setTrackOutputBus(pat, 1, b1));
+
+    PluginSlot busFx;
+    busFx.name = "BusGlueComp";
+    busFx.format = "VST3";
+    busFx.identifierString = "bus-glue-id";
+    busFx.latencySamples = 64;
+    REQUIRE(song.setBusFxChain(pat, b0, {busFx}));
+
+    StretchCache cache;
+    REQUIRE(ProjectSerializer::saveProject(song, cache, tempDir));
+
+    StretchCache loadedCache;
+    SampleImporter importer;
+    auto loaded = ProjectSerializer::loadProject(tempDir, loadedCache, importer, rate);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->patterns().size() == 1);
+    const auto& lp = loaded->patterns().front();
+    REQUIRE(lp.buses.size() == 2);
+    REQUIRE(lp.buses[0].name == "Drums Bus");
+    REQUIRE(lp.buses[0].mix.volume == Catch::Approx(0.85f));
+    REQUIRE(lp.buses[0].mix.pan == Catch::Approx(-0.25f));
+    REQUIRE(lp.buses[0].fxChain.size() == 1);
+    REQUIRE(lp.buses[0].fxChain[0].name == "BusGlueComp");
+    REQUIRE(lp.buses[1].name == "Synth Bus");
+    REQUIRE(lp.buses[1].muted == true);
+    REQUIRE(lp.tracks[0].outputBus == 0);
+    REQUIRE(lp.tracks[1].outputBus == 1);
+
+    std::filesystem::remove_all(tempDir);
+}

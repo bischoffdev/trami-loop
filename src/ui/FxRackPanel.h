@@ -25,7 +25,8 @@ public:
     {
         Track = 0,
         Clip = 1,
-        Master = 2
+        Bus = 2,
+        Master = 3
     };
 
     FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId);
@@ -36,6 +37,7 @@ public:
 
     void showTrackFx(int trackIndex);
     void showClipFx(ClipId clipId);
+    void showBusFx(int busIndex);
     void showMasterFx();
 
     void notifyTrackSelected(int trackIndex);
@@ -82,12 +84,14 @@ private:
 
     Scope scope_ = Scope::Track;
     int targetTrack_ = 0;
+    int targetBus_ = 0;
     ClipId targetClip_{};
     bool isUpdatingSelectors_ = false;
 
     // Top scope + target bar
     juce::TextButton trackScopeBtn_{"Track FX"};
     juce::TextButton clipScopeBtn_{"Clip FX"};
+    juce::TextButton busScopeBtn_{"Bus FX"};
     juce::TextButton masterScopeBtn_{"Master FX"};
     juce::ComboBox targetSelector_;
     juce::Label masterTargetLabel_;

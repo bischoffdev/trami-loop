@@ -99,6 +99,7 @@ public:
     void showPianoRollForClip(ClipId clipId, int trackIndex);
     void showTrackFx(int trackIndex);
     void showClipFx(ClipId clipId);
+    void showBusFx(int busIndex);
     void showMasterFx();
 
     void setMasterMeterLevels(float l, float r, bool clipped);

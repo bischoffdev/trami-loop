@@ -13,6 +13,7 @@ namespace trami
 {
 
 inline constexpr int kTracksPerPattern = 32;
+inline constexpr int kMaxBuses = 16;
 
 /// Segment interpolation curve for multi-point ACID-style breakpoint envelopes.
 enum class EnvelopeCurve
@@ -190,6 +191,7 @@ struct PatternTrack
     std::optional<SampleKind> kindOverride;
     std::uint32_t colorArgb = 0;       ///< 0 = automatic color from sample; otherwise 0xFFRRGGBB custom track color.
     int latencySamples = 0;            ///< Per-channel latency in samples (manual/additional channel delay for PDC).
+    int outputBus = -1;                ///< Output routing: -1 = Master, 0..buses.size()-1 = Bus channel index.
     std::optional<PluginSlot> instrument; ///< Dedicated VST3/AU instrument slot (TrackType::Midi only).
     std::vector<PluginSlot> fxChain;   ///< Track-level VST3/AU plugin chain.
     std::vector<Clip> clips;
@@ -197,7 +199,19 @@ struct PatternTrack
     bool isMidi() const noexcept { return type == TrackType::Midi; }
 };
 
-/// A song representing tracks with mixer settings, clips, markers, and master bus automation/FX.
+/// Submix / Group Bus channel that sums tracks routed to it, applies bus FX/mix/mute/solo, and feeds Master.
+struct BusChannel
+{
+    std::string name;
+    TrackMix mix;
+    bool muted = false;
+    bool solo = false;
+    std::uint32_t colorArgb = 0xff14b8a6; ///< Default teal bus accent color.
+    int latencySamples = 0;               ///< Optional manual bus latency in samples for PDC.
+    std::vector<PluginSlot> fxChain;      ///< Bus-level VST3/AU plugin chain.
+};
+
+/// A song representing tracks with mixer settings, clips, markers, buses, and master bus automation/FX.
 struct Pattern
 {
     PatternId id;
@@ -205,6 +219,7 @@ struct Pattern
     int lengthBars = 1;
     int stepsPerBar = kStepsPerBar;
     std::vector<PatternTrack> tracks{1};
+    std::vector<BusChannel> buses;
     std::vector<TimelineMarker> markers;
     std::vector<EnvelopePoint> masterVolumeAutomation; ///< Master bus volume automation (position in steps).
     std::vector<PluginSlot> masterFxChain;             ///< Master bus VST3/AU plugin chain.

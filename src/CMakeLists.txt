@@ -77,6 +77,10 @@ target_sources(TramiLoop PRIVATE
     ui/MainContainer.cpp
 )
 
+if(APPLE)
+    target_sources(TramiLoop PRIVATE engine/PluginThumbnailMac.mm)
+endif()
+
 target_compile_definitions(TramiLoop PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

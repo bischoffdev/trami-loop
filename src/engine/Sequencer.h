@@ -42,11 +42,13 @@ public:
     virtual void processMidiTrack(int /*trackIndex*/,
                                   const MidiBlockEvent* /*events*/, int /*numEvents*/,
                                   float* /*left*/, float* /*right*/, int /*numSamples*/) noexcept {}
+    virtual void processBus(int /*busIndex*/, float* /*left*/, float* /*right*/, int /*numSamples*/) noexcept {}
     virtual void processMaster(float* left, float* right, int numSamples) noexcept = 0;
 
     /// Latency reported by hosted plugin chains (in samples) for Plugin Delay Compensation (PDC).
     virtual int clipLatencySamples(std::uint32_t /*clipId*/) const noexcept { return 0; }
     virtual int trackLatencySamples(int /*trackIndex*/) const noexcept { return 0; }
+    virtual int busLatencySamples(int /*busIndex*/) const noexcept { return 0; }
     virtual int masterLatencySamples() const noexcept { return 0; }
 };
 
@@ -116,11 +118,21 @@ public:
 
     /// Real-time track mixer controls (effective immediately on active and upcoming voices).
     static constexpr int kMaxTracks = 64;
+    static constexpr int kMaxBuses = 16;
     void setTrackMix(int track, float volume, float pan, bool muted, bool solo) noexcept;
     void setTrackVolume(int track, float volume) noexcept;
     void setTrackPan(int track, float pan) noexcept;
     void setTrackMuted(int track, bool muted) noexcept;
     void setTrackSolo(int track, bool solo) noexcept;
+    void setTrackOutputBus(int track, int busIndex) noexcept;
+    void setBusMix(int bus, float volume, float pan, bool muted, bool solo) noexcept;
+    void setBusVolume(int bus, float volume) noexcept;
+    void setBusPan(int bus, float pan) noexcept;
+    void setBusMuted(int bus, bool muted) noexcept;
+    void setBusSolo(int bus, bool solo) noexcept;
+    void setBusCount(int count) noexcept;
+    int busLatencySamples(int bus) const noexcept;
+    std::pair<float, float> busPeakLevels(int bus) const noexcept;
     void setTrackLatencySamples(int track, int latencySamples) noexcept;
     int trackLatencySamples(int track) const noexcept;
     int trackCompensationSamples(int track) const noexcept;
@@ -224,6 +236,17 @@ private:
         std::atomic<bool> midiArmed{false};
         std::atomic<bool> midiMonitor{true};
         std::atomic<int> midiInputChannel{0};
+        std::atomic<int> outputBus{-1};
+    };
+
+    struct BusMixState
+    {
+        std::atomic<float> volume{1.0f};
+        std::atomic<float> pan{0.0f};
+        std::atomic<bool> muted{false};
+        std::atomic<bool> solo{false};
+        std::atomic<int> manualLatencySamples{0};
+        std::atomic<int> fxLatencySamples{0};
     };
 
     struct PreviewItem
@@ -265,7 +288,10 @@ private:
 
     std::array<Voice, kMaxVoices> voices_{};
     std::array<TrackMixState, kMaxTracks> trackMix_{};
+    std::array<BusMixState, kMaxBuses> busMix_{};
+    std::atomic<int> busCount_{0};
     std::atomic<bool> anySolo_{false};
+    std::atomic<bool> anyBusSolo_{false};
     std::int64_t position_ = 0;
 
     AudioData click_;
@@ -292,6 +318,8 @@ private:
     {
         std::vector<float> trackBufL;
         std::vector<float> trackBufR;
+        std::vector<float> busBufL;
+        std::vector<float> busBufR;
         std::vector<float> clipBufL;
         std::vector<float> clipBufR;
         std::vector<float> pdcRingL;
@@ -307,6 +335,8 @@ private:
         ScratchBuffers()
             : trackBufL(static_cast<std::size_t>(kMaxTracks) * kMaxScratchSamples, 0.0f)
             , trackBufR(static_cast<std::size_t>(kMaxTracks) * kMaxScratchSamples, 0.0f)
+            , busBufL(static_cast<std::size_t>(kMaxBuses) * kMaxScratchSamples, 0.0f)
+            , busBufR(static_cast<std::size_t>(kMaxBuses) * kMaxScratchSamples, 0.0f)
             , clipBufL(static_cast<std::size_t>(kMaxScratchSamples), 0.0f)
             , clipBufR(static_cast<std::size_t>(kMaxScratchSamples), 0.0f)
             , pdcRingL(static_cast<std::size_t>(kMaxTracks) * kPdcBufferSize, 0.0f)
@@ -347,6 +377,14 @@ private:
         {
             return trackBufR.data() + static_cast<std::size_t>(track) * kMaxScratchSamples;
         }
+        float* busL(int bus) noexcept
+        {
+            return busBufL.data() + static_cast<std::size_t>(bus) * kMaxScratchSamples;
+        }
+        float* busR(int bus) noexcept
+        {
+            return busBufR.data() + static_cast<std::size_t>(bus) * kMaxScratchSamples;
+        }
         float* ringL(int track) noexcept
         {
             return pdcRingL.data() + static_cast<std::size_t>(track) * kPdcBufferSize;
@@ -384,6 +422,8 @@ private:
     std::unique_ptr<ScratchBuffers> scratch_;
     std::array<std::atomic<float>, kMaxTracks> trackPeakL_{};
     std::array<std::atomic<float>, kMaxTracks> trackPeakR_{};
+    std::array<std::atomic<float>, kMaxBuses> busPeakL_{};
+    std::array<std::atomic<float>, kMaxBuses> busPeakR_{};
     std::atomic<AudioPluginProcessor*> pluginProcessor_{nullptr};
     std::atomic<MidiInputQueue*> midiInputQueue_{nullptr};
 

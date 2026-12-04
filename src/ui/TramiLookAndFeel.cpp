@@ -311,9 +311,10 @@ void TramiLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bo
 
 void TramiLookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& label)
 {
-    label.setBounds(6, 1, std::max(10, box.getWidth() - 24), box.getHeight() - 2);
+    label.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
+    label.setBounds(5, 1, std::max(10, box.getWidth() - 20), box.getHeight() - 2);
     label.setFont(getComboBoxFont(box));
-    label.setMinimumHorizontalScale(1.0f);
+    label.setMinimumHorizontalScale(0.85f);
 }
 
 void TramiLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,

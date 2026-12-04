@@ -98,6 +98,17 @@ struct TrackMixSnapshot
     bool midiArmed = false;        ///< True when MIDI track is armed for recording
     bool midiMonitor = true;       ///< True when MIDI track monitors live MIDI input
     int midiInputChannel = 0;      ///< 0 = Omni, 1..16 = channel filter
+    int outputBus = -1;            ///< -1 = Master, 0..kMaxBuses-1 = Bus index
+};
+
+struct BusMixSnapshot
+{
+    float volume = 1.0f;
+    float pan = 0.0f;
+    bool muted = false;
+    bool solo = false;
+    int manualLatencySamples = 0;
+    int fxLatencySamples = 0;
 };
 
 /// Immutable, fully resolved description of what the audio thread plays.
@@ -113,7 +124,10 @@ struct PlaybackSnapshot
     double samplesPerBeat = 0.0;
     int beatsPerBar = 4;
     inline static constexpr int kMaxTrackMixes = 64;
+    inline static constexpr int kMaxBuses = 16;
     std::array<TrackMixSnapshot, kMaxTrackMixes> trackMixes{};
+    std::array<BusMixSnapshot, kMaxBuses> busMixes{};
+    int busCount = 0;
     bool hasTrackMixes = false;
     bool pdcEnabled = true;
     int masterLatencySamples = 0;

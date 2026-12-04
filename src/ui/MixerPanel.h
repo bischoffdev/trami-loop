@@ -41,12 +41,19 @@ public:
     std::function<void(bool muted)> onMuteAll;
     std::function<void(bool soloed)> onSoloAll;
     std::function<void()> onOpenAudioSettings;
+    std::function<void()> onAddBus;
+    std::function<void(int busIndex)> onDeleteBus;
+    std::function<void(int busIndex)> onBusMixChanged;
+    std::function<void(int busIndex)> onBusFxClicked;
+    std::function<void(int busIndex)> onBusFxBypass;
+    std::function<void(int trackIndex, int busIndex)> onTrackOutputBusChanged;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
 
 private:
     class ChannelStrip;
+    class BusStrip;
     class MasterStrip;
 
     void rebuildStrips();
@@ -54,6 +61,8 @@ private:
     void timerCallback() override;
 
     static constexpr int kStripWidth = 86;
+    static constexpr int kBusStripWidth = 86;
+    static constexpr int kAddBusWidth = 30;
     static constexpr int kMasterWidth = 98;
 
     Song& song_;
@@ -66,6 +75,8 @@ private:
     juce::Viewport stripViewport_;
     juce::Component stripContainer_;
     std::vector<std::unique_ptr<ChannelStrip>> strips_;
+    std::vector<std::unique_ptr<BusStrip>> busStrips_;
+    juce::TextButton addBusButton_{"+B"};
     std::unique_ptr<MasterStrip> masterStrip_;
 };
 

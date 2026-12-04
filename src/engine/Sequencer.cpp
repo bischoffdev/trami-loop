@@ -21,6 +21,11 @@ Sequencer::Sequencer(SnapshotExchange& exchange, double sampleRate)
         trackPeakL_[static_cast<std::size_t>(t)].store(0.0f, std::memory_order_relaxed);
         trackPeakR_[static_cast<std::size_t>(t)].store(0.0f, std::memory_order_relaxed);
     }
+    for (int b = 0; b < kMaxBuses; ++b)
+    {
+        busPeakL_[static_cast<std::size_t>(b)].store(0.0f, std::memory_order_relaxed);
+        busPeakR_[static_cast<std::size_t>(b)].store(0.0f, std::memory_order_relaxed);
+    }
     resetTrackMix();
 }
 
@@ -117,6 +122,127 @@ void Sequencer::setTrackSolo(int track, bool solo) noexcept
     updateAllVoiceGains();
 }
 
+void Sequencer::setTrackOutputBus(int track, int busIndex) noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    const int clamped = (busIndex >= 0 && busIndex < kMaxBuses) ? busIndex : -1;
+    trackMix_[static_cast<std::size_t>(track)].outputBus.store(clamped, std::memory_order_relaxed);
+    updateVoiceGainsForTrack(track);
+}
+
+void Sequencer::setBusCount(int count) noexcept
+{
+    busCount_.store(std::clamp(count, 0, kMaxBuses), std::memory_order_relaxed);
+}
+
+void Sequencer::setBusMix(int bus, float volume, float pan, bool muted, bool solo) noexcept
+{
+    if (bus < 0 || bus >= kMaxBuses)
+        return;
+    auto& bm = busMix_[static_cast<std::size_t>(bus)];
+    bm.volume.store(std::clamp(volume, 0.0f, 2.0f), std::memory_order_relaxed);
+    bm.pan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+    bm.muted.store(muted, std::memory_order_relaxed);
+    bm.solo.store(solo, std::memory_order_relaxed);
+
+    bool anyBus = false;
+    const int bc = busCount_.load(std::memory_order_relaxed);
+    for (int b = 0; b < bc; ++b)
+    {
+        if (busMix_[static_cast<std::size_t>(b)].solo.load(std::memory_order_relaxed))
+        {
+            anyBus = true;
+            break;
+        }
+    }
+    anyBusSolo_.store(anyBus, std::memory_order_relaxed);
+    updateAllVoiceGains();
+}
+
+void Sequencer::setBusVolume(int bus, float volume) noexcept
+{
+    if (bus < 0 || bus >= kMaxBuses)
+        return;
+    busMix_[static_cast<std::size_t>(bus)].volume.store(std::clamp(volume, 0.0f, 2.0f), std::memory_order_relaxed);
+}
+
+void Sequencer::setBusPan(int bus, float pan) noexcept
+{
+    if (bus < 0 || bus >= kMaxBuses)
+        return;
+    busMix_[static_cast<std::size_t>(bus)].pan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void Sequencer::setBusMuted(int bus, bool muted) noexcept
+{
+    if (bus < 0 || bus >= kMaxBuses)
+        return;
+    auto& bm = busMix_[static_cast<std::size_t>(bus)];
+    bm.muted.store(muted, std::memory_order_relaxed);
+    if (muted && bm.solo.load(std::memory_order_relaxed))
+    {
+        bm.solo.store(false, std::memory_order_relaxed);
+        bool anyBus = false;
+        const int bc = busCount_.load(std::memory_order_relaxed);
+        for (int b = 0; b < bc; ++b)
+        {
+            if (busMix_[static_cast<std::size_t>(b)].solo.load(std::memory_order_relaxed))
+            {
+                anyBus = true;
+                break;
+            }
+        }
+        anyBusSolo_.store(anyBus, std::memory_order_relaxed);
+    }
+    updateAllVoiceGains();
+}
+
+void Sequencer::setBusSolo(int bus, bool solo) noexcept
+{
+    if (bus < 0 || bus >= kMaxBuses)
+        return;
+    auto& bm = busMix_[static_cast<std::size_t>(bus)];
+    bm.solo.store(solo, std::memory_order_relaxed);
+    if (solo)
+        bm.muted.store(false, std::memory_order_relaxed);
+
+    bool anyBus = false;
+    const int bc = busCount_.load(std::memory_order_relaxed);
+    for (int b = 0; b < bc; ++b)
+    {
+        if (busMix_[static_cast<std::size_t>(b)].solo.load(std::memory_order_relaxed))
+        {
+            anyBus = true;
+            break;
+        }
+    }
+    anyBusSolo_.store(anyBus, std::memory_order_relaxed);
+    updateAllVoiceGains();
+}
+
+int Sequencer::busLatencySamples(int bus) const noexcept
+{
+    if (bus < 0 || bus >= kMaxBuses)
+        return 0;
+    const auto& bm = busMix_[static_cast<std::size_t>(bus)];
+    const int manualLat = std::max(0, bm.manualLatencySamples.load(std::memory_order_relaxed));
+    const int modelFxLat = std::max(0, bm.fxLatencySamples.load(std::memory_order_relaxed));
+    const AudioPluginProcessor* proc = pluginProcessor_.load(std::memory_order_acquire);
+    const int liveFxLat = (proc != nullptr) ? std::max(0, proc->busLatencySamples(bus)) : 0;
+    return manualLat + std::max(modelFxLat, liveFxLat);
+}
+
+std::pair<float, float> Sequencer::busPeakLevels(int bus) const noexcept
+{
+    if (bus < 0 || bus >= kMaxBuses)
+        return {0.0f, 0.0f};
+    return {
+        busPeakL_[static_cast<std::size_t>(bus)].load(std::memory_order_relaxed),
+        busPeakR_[static_cast<std::size_t>(bus)].load(std::memory_order_relaxed)
+    };
+}
+
 void Sequencer::resetTrackMix() noexcept
 {
     for (int t = 0; t < kMaxTracks; ++t)
@@ -128,8 +254,21 @@ void Sequencer::resetTrackMix() noexcept
         trackMix_[static_cast<std::size_t>(t)].manualLatencySamples.store(0, std::memory_order_relaxed);
         trackMix_[static_cast<std::size_t>(t)].fxLatencySamples.store(0, std::memory_order_relaxed);
         trackMix_[static_cast<std::size_t>(t)].maxClipLatencySamples.store(0, std::memory_order_relaxed);
+        trackMix_[static_cast<std::size_t>(t)].outputBus.store(-1, std::memory_order_relaxed);
     }
+    for (int b = 0; b < kMaxBuses; ++b)
+    {
+        auto& bm = busMix_[static_cast<std::size_t>(b)];
+        bm.volume.store(1.0f, std::memory_order_relaxed);
+        bm.pan.store(0.0f, std::memory_order_relaxed);
+        bm.muted.store(false, std::memory_order_relaxed);
+        bm.solo.store(false, std::memory_order_relaxed);
+        bm.manualLatencySamples.store(0, std::memory_order_relaxed);
+        bm.fxLatencySamples.store(0, std::memory_order_relaxed);
+    }
+    busCount_.store(0, std::memory_order_relaxed);
     anySolo_.store(false, std::memory_order_relaxed);
+    anyBusSolo_.store(false, std::memory_order_relaxed);
     if (scratch_ != nullptr)
         scratch_->clearAllPdc();
     updateAllVoiceGains();
@@ -153,7 +292,11 @@ int Sequencer::trackLatencySamples(int track) const noexcept
     const int modelClipLat = std::max(0, tm.maxClipLatencySamples.load(std::memory_order_relaxed));
     const AudioPluginProcessor* proc = pluginProcessor_.load(std::memory_order_acquire);
     const int liveFxLat = (proc != nullptr) ? std::max(0, proc->trackLatencySamples(track)) : 0;
-    return manualLat + std::max(modelFxLat, liveFxLat) + modelClipLat;
+    const int outBus = tm.outputBus.load(std::memory_order_relaxed);
+    const int busLat = (outBus >= 0 && outBus < busCount_.load(std::memory_order_relaxed))
+                           ? busLatencySamples(outBus)
+                           : 0;
+    return manualLat + std::max(modelFxLat, liveFxLat) + modelClipLat + busLat;
 }
 
 int Sequencer::maxTrackLatencySamples() const noexcept
@@ -238,7 +381,26 @@ void Sequencer::syncTrackMixFromSnapshot() noexcept
         trackMix_[t].midiArmed.store(m.midiArmed, std::memory_order_relaxed);
         trackMix_[t].midiMonitor.store(m.midiMonitor, std::memory_order_relaxed);
         trackMix_[t].midiInputChannel.store(m.midiInputChannel, std::memory_order_relaxed);
+        trackMix_[t].outputBus.store(m.outputBus, std::memory_order_relaxed);
     }
+
+    const int bc = std::clamp(current_->busCount, 0, kMaxBuses);
+    busCount_.store(bc, std::memory_order_relaxed);
+    bool anyBus = false;
+    for (int b = 0; b < bc; ++b)
+    {
+        const auto& src = current_->busMixes[static_cast<std::size_t>(b)];
+        auto& dst = busMix_[static_cast<std::size_t>(b)];
+        dst.volume.store(src.volume, std::memory_order_relaxed);
+        dst.pan.store(src.pan, std::memory_order_relaxed);
+        dst.muted.store(src.muted, std::memory_order_relaxed);
+        dst.solo.store(src.solo, std::memory_order_relaxed);
+        dst.manualLatencySamples.store(src.manualLatencySamples, std::memory_order_relaxed);
+        dst.fxLatencySamples.store(src.fxLatencySamples, std::memory_order_relaxed);
+        if (src.solo && !src.muted)
+            anyBus = true;
+    }
+    anyBusSolo_.store(anyBus, std::memory_order_relaxed);
 
     bool any = false;
     for (int t = 0; t < kMaxTracks; ++t)
@@ -261,6 +423,12 @@ void Sequencer::updateVoiceGainsForTrack(int track) noexcept
     const bool muted = trackMix_[static_cast<std::size_t>(track)].muted.load(std::memory_order_relaxed);
     const bool solo = trackMix_[static_cast<std::size_t>(track)].solo.load(std::memory_order_relaxed);
     const bool anySolo = anySolo_.load(std::memory_order_relaxed);
+    const bool anyBusSolo = anyBusSolo_.load(std::memory_order_relaxed);
+    const int outBus = trackMix_[static_cast<std::size_t>(track)].outputBus.load(std::memory_order_relaxed);
+    const int bc = busCount_.load(std::memory_order_relaxed);
+    const bool targetBusSolo = (outBus >= 0 && outBus < bc) &&
+                               busMix_[static_cast<std::size_t>(outBus)].solo.load(std::memory_order_relaxed);
+    const bool silencedByBusSolo = (!anySolo && anyBusSolo && !targetBusSolo);
     const float vol = trackMix_[static_cast<std::size_t>(track)].volume.load(std::memory_order_relaxed);
     const float pan = trackMix_[static_cast<std::size_t>(track)].pan.load(std::memory_order_relaxed);
     const auto [pL, pR] = SnapshotBuilder::panGains(pan);
@@ -269,7 +437,7 @@ void Sequencer::updateVoiceGainsForTrack(int track) noexcept
     {
         if (v.active && v.track == track)
         {
-            if (muted || (anySolo && !solo))
+            if (muted || (anySolo && !solo) || silencedByBusSolo)
             {
                 v.gainLeft = 0.0f;
                 v.gainRight = 0.0f;
@@ -1155,9 +1323,22 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
     }
 
     // Compute per-channel latencies and maximum channel latency for Plugin Delay Compensation (PDC)
+    const int activeBusCount = std::clamp(busCount_.load(std::memory_order_relaxed), 0, kMaxBuses);
+    std::array<int, kMaxBuses> effBusLat{};
+    for (int b = 0; b < activeBusCount; ++b)
+    {
+        const auto bIdx = static_cast<std::size_t>(b);
+        const auto& bm = busMix_[bIdx];
+        const int bMan = std::max(0, bm.manualLatencySamples.load(std::memory_order_relaxed));
+        const int bMod = std::max(0, bm.fxLatencySamples.load(std::memory_order_relaxed));
+        const int bLive = (pluginProc != nullptr) ? std::max(0, pluginProc->busLatencySamples(b)) : 0;
+        effBusLat[bIdx] = bMan + std::max(bMod, bLive);
+    }
+
     std::array<int, kMaxTracks> effTrackLat{};
     int maxTrackLat = 0;
     const bool anySolo = anySolo_.load(std::memory_order_relaxed);
+    const bool anyBusSolo = anyBusSolo_.load(std::memory_order_relaxed);
     if (pdcOn)
     {
         for (int t = 0; t < kMaxTracks; ++t)
@@ -1174,9 +1355,19 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
             const int liveFxLat = (pluginProc != nullptr) ? std::max(0, pluginProc->trackLatencySamples(t)) : 0;
             const int clipLat = std::max({0, tm.maxClipLatencySamples.load(std::memory_order_relaxed),
                                           activeClipLatOnTrack[idx], scratch_->lastClipLat[idx]});
-            effTrackLat[idx] = manualLat + std::max(modelFxLat, liveFxLat) + clipLat;
+            const int outBus = tm.outputBus.load(std::memory_order_relaxed);
+            const int bLat = (outBus >= 0 && outBus < activeBusCount) ? effBusLat[static_cast<std::size_t>(outBus)] : 0;
+            effTrackLat[idx] = manualLat + std::max(modelFxLat, liveFxLat) + clipLat + bLat;
             maxTrackLat = std::max(maxTrackLat, effTrackLat[idx]);
         }
+    }
+
+    // Clear active bus accumulation buffers
+    std::array<bool, kMaxBuses> busUsed{};
+    for (int b = 0; b < activeBusCount; ++b)
+    {
+        std::fill_n(scratch_->busL(b), n, 0.0f);
+        std::fill_n(scratch_->busR(b), n, 0.0f);
     }
 
     // Process per-track VST3/AU FX (and MIDI instruments), apply per-channel PDC delay line, measure live peak meters, and sum into master bus
@@ -1276,6 +1467,13 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
             scratch_->pdcWritePos[idx] = wPos;
         }
 
+        const int outBus = trackMix_[idx].outputBus.load(std::memory_order_relaxed);
+        const bool routeToBus = (outBus >= 0 && outBus < activeBusCount);
+        float* dstL = routeToBus ? scratch_->busL(outBus) : left;
+        float* dstR = routeToBus ? scratch_->busR(outBus) : right;
+        if (routeToBus)
+            busUsed[static_cast<std::size_t>(outBus)] = true;
+
         float pL = 0.0f;
         float pR = 0.0f;
         for (int i = 0; i < n; ++i)
@@ -1284,11 +1482,61 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
             const float aR = std::abs(tR[i]);
             if (aL > pL) pL = aL;
             if (aR > pR) pR = aR;
-            left[i] += tL[i];
-            right[i] += tR[i];
+            dstL[i] += tL[i];
+            dstR[i] += tR[i];
         }
         trackPeakL_[idx].store(pL, std::memory_order_relaxed);
         trackPeakR_[idx].store(pR, std::memory_order_relaxed);
+    }
+
+    // Process each active Bus channel (VST3/AU bus FX, bus volume/pan/mute/solo, live bus meters) and sum into Master
+    for (int b = 0; b < activeBusCount; ++b)
+    {
+        const auto bIdx = static_cast<std::size_t>(b);
+        float* bL = scratch_->busL(b);
+        float* bR = scratch_->busR(b);
+
+        if (pluginProc != nullptr)
+            pluginProc->processBus(b, bL, bR, n);
+
+        const auto& bm = busMix_[bIdx];
+        const bool muted = bm.muted.load(std::memory_order_relaxed);
+        const bool solo = bm.solo.load(std::memory_order_relaxed);
+        const bool busSilenced = muted || (anyBusSolo && !anySolo && !solo);
+
+        if (busSilenced)
+        {
+            busPeakL_[bIdx].store(0.0f, std::memory_order_relaxed);
+            busPeakR_[bIdx].store(0.0f, std::memory_order_relaxed);
+            continue;
+        }
+
+        const float vol = bm.volume.load(std::memory_order_relaxed);
+        const float pan = bm.pan.load(std::memory_order_relaxed);
+        const auto [panL, panR] = SnapshotBuilder::panGains(pan);
+        const float gL = vol * panL;
+        const float gR = vol * panR;
+
+        float bpL = 0.0f;
+        float bpR = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float sL = bL[i] * gL;
+            const float sR = bR[i] * gR;
+            const float aL = std::abs(sL);
+            const float aR = std::abs(sR);
+            if (aL > bpL) bpL = aL;
+            if (aR > bpR) bpR = aR;
+            left[i] += sL;
+            right[i] += sR;
+        }
+        busPeakL_[bIdx].store(bpL, std::memory_order_relaxed);
+        busPeakR_[bIdx].store(bpR, std::memory_order_relaxed);
+    }
+    for (int b = activeBusCount; b < kMaxBuses; ++b)
+    {
+        busPeakL_[static_cast<std::size_t>(b)].store(0.0f, std::memory_order_relaxed);
+        busPeakR_[static_cast<std::size_t>(b)].store(0.0f, std::memory_order_relaxed);
     }
 
     // Apply Master Bus Volume Automation across the song timeline (compensated for maxTrackLat when PDC is active)

@@ -184,11 +184,11 @@ private:
 class FxRackPanel::RackModuleCard final : public juce::Component
 {
 public:
-    RackModuleCard(int idx, const PluginSlot& slot, juce::Colour accent,
+    RackModuleCard(int idx, const PluginSlot& slot, juce::Colour accent, const PluginHost& host,
                    std::function<void()> onBypass, std::function<void()> onEdit,
                    std::function<void()> onLeft, std::function<void()> onRight,
                    std::function<void()> onRemove, bool canLeft, bool canRight)
-        : index_(idx), slot_(slot), accent_(accent), onEdit_(std::move(onEdit))
+        : index_(idx), slot_(slot), accent_(accent), host_(host), onEdit_(std::move(onEdit))
     {
         powerBtn_.setButtonText(slot.bypassed ? "BYP" : "ON");
         powerBtn_.setClickingTogglesState(true);
@@ -224,6 +224,12 @@ public:
                 onEdit_();
         };
         addAndMakeVisible(editBtn_);
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (previewRect_.contains(e.position) && onEdit_)
+            onEdit_();
     }
 
     void mouseDoubleClick(const juce::MouseEvent&) override
@@ -268,30 +274,72 @@ public:
         g.setColour(Palette::gridLine.withAlpha(0.8f));
         g.drawHorizontalLine(31, b.getX() + 4.0f, b.getRight() - 4.0f);
 
-        // Plugin name (centered in module body)
-        auto body = getLocalBounds().reduced(10, 0).withTop(36).withBottom(getHeight() - 36);
-        g.setColour(slot_.bypassed ? Palette::textDim : Palette::text);
-        g.setFont(Typography::bold(14.0f));
-        g.drawFittedText(juce::String(slot_.name), body.withTrimmedBottom(20), juce::Justification::centred, 2, 0.85f);
+        // Plugin preview image (if cached) or centered name + format badge
+        auto body = getLocalBounds().reduced(8, 0).withTop(35).withBottom(getHeight() - 34);
+        previewRect_ = body.toFloat();
 
-        // Format + Latency pill badge
-        if (!slot_.format.empty() || slot_.latencySamples > 0)
+        const std::string key = !slot_.identifierString.empty()
+                                    ? slot_.identifierString
+                                    : (slot_.format + ":" + slot_.fileOrIdentifier + ":" + slot_.name);
+        const juce::Image thumb = host_.pluginThumbnail(key);
+
+        if (thumb.isValid())
         {
-            juce::String fmt = juce::String(slot_.format).containsIgnoreCase("AudioUnit") ? "AU" : juce::String(slot_.format);
-            if (slot_.latencySamples > 0)
+            const auto frame = body.toFloat();
+            g.setColour(juce::Colours::black.withAlpha(0.75f));
+            g.fillRoundedRectangle(frame, 4.0f);
+
             {
-                if (fmt.isNotEmpty())
-                    fmt += " | ";
-                fmt += juce::String(slot_.latencySamples) + " smp";
+                juce::Graphics::ScopedSaveState ss(g);
+                juce::Path clip;
+                clip.addRoundedRectangle(frame.reduced(1.0f), 3.5f);
+                g.reduceClipRegion(clip);
+
+                g.setOpacity(slot_.bypassed ? 0.36f : 0.96f);
+                g.drawImage(thumb, frame.reduced(1.0f), juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
+                g.setOpacity(1.0f);
+
+                // Subtle bottom scrim so plugin title stays readable over any plugin UI
+                const auto scrim = frame.withTop(frame.getBottom() - 22.0f);
+                juce::ColourGradient scrimGrad(juce::Colours::black.withAlpha(0.0f), 0.0f, scrim.getY(),
+                                               juce::Colours::black.withAlpha(0.82f), 0.0f, scrim.getBottom(), false);
+                g.setGradientFill(scrimGrad);
+                g.fillRect(scrim);
+
+                g.setColour(slot_.bypassed ? juce::Colour(0xffcbd5e1) : juce::Colours::white);
+                g.setFont(Typography::bold(10.5f));
+                g.drawFittedText(juce::String(slot_.name), scrim.reduced(4.0f, 1.0f).toNearestInt(),
+                                 juce::Justification::centredBottom, 1, 0.85f);
             }
-            const float pillW = (slot_.latencySamples > 0) ? 104.0f : 50.0f;
-            const auto pill = juce::Rectangle<float>(static_cast<float>(getWidth()) * 0.5f - pillW * 0.5f,
-                                                     static_cast<float>(body.getBottom() - 18), pillW, 16.0f);
-            g.setColour(Palette::background.withAlpha(0.85f));
-            g.fillRoundedRectangle(pill, 3.0f);
-            g.setColour(Palette::textDim);
-            g.setFont(Typography::bold(10.0f));
-            g.drawText(fmt, pill.toNearestInt(), juce::Justification::centred, false);
+
+            g.setColour(slot_.bypassed ? Palette::gridLine : accent_.withAlpha(0.5f));
+            g.drawRoundedRectangle(frame, 4.0f, 1.0f);
+        }
+        else
+        {
+            g.setColour(slot_.bypassed ? Palette::textDim : Palette::text);
+            g.setFont(Typography::bold(13.5f));
+            g.drawFittedText(juce::String(slot_.name), body.withTrimmedBottom(20), juce::Justification::centred, 2, 0.85f);
+
+            // Format + Latency pill badge
+            if (!slot_.format.empty() || slot_.latencySamples > 0)
+            {
+                juce::String fmt = juce::String(slot_.format).containsIgnoreCase("AudioUnit") ? "AU" : juce::String(slot_.format);
+                if (slot_.latencySamples > 0)
+                {
+                    if (fmt.isNotEmpty())
+                        fmt += " | ";
+                    fmt += juce::String(slot_.latencySamples) + " smp";
+                }
+                const float pillW = (slot_.latencySamples > 0) ? 104.0f : 50.0f;
+                const auto pill = juce::Rectangle<float>(static_cast<float>(getWidth()) * 0.5f - pillW * 0.5f,
+                                                         static_cast<float>(body.getBottom() - 18), pillW, 16.0f);
+                g.setColour(Palette::background.withAlpha(0.85f));
+                g.fillRoundedRectangle(pill, 3.0f);
+                g.setColour(Palette::textDim);
+                g.setFont(Typography::bold(10.0f));
+                g.drawText(fmt, pill.toNearestInt(), juce::Justification::centred, false);
+            }
         }
     }
 
@@ -313,6 +361,8 @@ private:
     int index_ = 0;
     PluginSlot slot_;
     juce::Colour accent_;
+    const PluginHost& host_;
+    juce::Rectangle<float> previewRect_;
     std::function<void()> onEdit_;
 
     juce::TextButton powerBtn_;
@@ -410,6 +460,10 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
     clipScopeBtn_.onClick = [this]() { setScope(Scope::Clip); };
     addAndMakeVisible(clipScopeBtn_);
 
+    busScopeBtn_.setTooltip("Show and edit Bus channel FX chain");
+    busScopeBtn_.onClick = [this]() { setScope(Scope::Bus); };
+    addAndMakeVisible(busScopeBtn_);
+
     masterScopeBtn_.setTooltip("Show and edit Master Bus FX chain");
     masterScopeBtn_.onClick = [this]() { setScope(Scope::Master); };
     addAndMakeVisible(masterScopeBtn_);
@@ -424,6 +478,11 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
         if (scope_ == Scope::Track && id > 0)
         {
             targetTrack_ = id - 1;
+            loadChainFromModel();
+        }
+        else if (scope_ == Scope::Bus && id > 0)
+        {
+            targetBus_ = id - 1;
             loadChainFromModel();
         }
         else if (scope_ == Scope::Clip && id > 0 && id <= static_cast<int>(clipChoices_.size()))
@@ -540,10 +599,23 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
 
     refreshAvailablePlugins();
     setScope(Scope::Track);
+
+    juce::Component::SafePointer<FxRackPanel> safeThis(this);
+    engine_.pluginHost().onThumbnailUpdated = [safeThis]()
+    {
+        if (safeThis != nullptr)
+        {
+            for (auto& card : safeThis->moduleCards_)
+                if (card != nullptr)
+                    card->repaint();
+            safeThis->repaint();
+        }
+    };
 }
 
 FxRackPanel::~FxRackPanel()
 {
+    engine_.pluginHost().onThumbnailUpdated = nullptr;
     stopTimer();
     if (engine_.pluginHost().isScanning())
         engine_.pluginHost().finishPluginScan();
@@ -578,6 +650,12 @@ void FxRackPanel::showClipFx(ClipId clipId)
     if (trk >= 0)
         targetTrack_ = trk;
     setScope(Scope::Clip);
+}
+
+void FxRackPanel::showBusFx(int busIndex)
+{
+    targetBus_ = std::max(0, busIndex);
+    setScope(Scope::Bus);
 }
 
 void FxRackPanel::showMasterFx()
@@ -616,10 +694,12 @@ void FxRackPanel::setScope(Scope newScope)
 
     const bool isTrk = (scope_ == Scope::Track);
     const bool isClp = (scope_ == Scope::Clip);
+    const bool isBus = (scope_ == Scope::Bus);
     const bool isMst = (scope_ == Scope::Master);
 
     trackScopeBtn_.setColour(juce::TextButton::buttonColourId, isTrk ? Palette::accent.withAlpha(0.32f) : Palette::surface);
     clipScopeBtn_.setColour(juce::TextButton::buttonColourId, isClp ? juce::Colour(0xff22d3ee).withAlpha(0.32f) : Palette::surface);
+    busScopeBtn_.setColour(juce::TextButton::buttonColourId, isBus ? juce::Colour(0xff14b8a6).withAlpha(0.36f) : Palette::surface);
     masterScopeBtn_.setColour(juce::TextButton::buttonColourId, isMst ? juce::Colour(0xffef4444).withAlpha(0.38f) : Palette::surface);
 
     targetSelector_.setVisible(!isMst);
@@ -657,6 +737,8 @@ bool FxRackPanel::hasValidTarget() const
         return false;
     if (scope_ == Scope::Master)
         return true;
+    if (scope_ == Scope::Bus)
+        return targetBus_ >= 0 && targetBus_ < static_cast<int>(pat->buses.size());
     if (scope_ == Scope::Track)
         return targetTrack_ >= 0 && targetTrack_ < static_cast<int>(pat->tracks.size());
     return targetClip_.isValid() && song_.findClip(patternId_, targetClip_) != nullptr;
@@ -666,6 +748,8 @@ PluginHost::TargetKind FxRackPanel::currentHostTargetKind() const
 {
     if (scope_ == Scope::Clip)
         return PluginHost::TargetKind::Clip;
+    if (scope_ == Scope::Bus)
+        return PluginHost::TargetKind::Bus;
     if (scope_ == Scope::Master)
         return PluginHost::TargetKind::Master;
     return PluginHost::TargetKind::Track;
@@ -675,6 +759,8 @@ std::uint32_t FxRackPanel::currentHostTargetId() const
 {
     if (scope_ == Scope::Clip)
         return targetClip_.value;
+    if (scope_ == Scope::Bus)
+        return static_cast<std::uint32_t>(std::max(0, targetBus_));
     if (scope_ == Scope::Master)
         return 0;
     return static_cast<std::uint32_t>(std::max(0, targetTrack_));
@@ -684,6 +770,14 @@ juce::Colour FxRackPanel::currentAccentColour() const
 {
     if (scope_ == Scope::Master)
         return juce::Colour(0xffef4444);
+    if (scope_ == Scope::Bus)
+    {
+        const auto* pat = song_.findPattern(patternId_);
+        if (pat != nullptr && targetBus_ >= 0 && targetBus_ < static_cast<int>(pat->buses.size()) &&
+            pat->buses[static_cast<std::size_t>(targetBus_)].colorArgb != 0)
+            return juce::Colour(pat->buses[static_cast<std::size_t>(targetBus_)].colorArgb);
+        return juce::Colour(0xff14b8a6);
+    }
 
     static constexpr std::uint32_t kModernPalette[] = {
         0xff63d988, 0xffb4a2f0, 0xff72c4fa, 0xfff2bf66, 0xfff294ab,
@@ -715,6 +809,16 @@ juce::String FxRackPanel::currentSummaryText() const
     const auto* pat = song_.findPattern(patternId_);
     if (pat == nullptr)
         return "FX";
+
+    if (scope_ == Scope::Bus)
+    {
+        if (targetBus_ >= 0 && targetBus_ < static_cast<int>(pat->buses.size()))
+        {
+            const auto& b = pat->buses[static_cast<std::size_t>(targetBus_)];
+            return "Bus FX: " + juce::String::fromUTF8(b.name.c_str());
+        }
+        return "Bus FX (No Bus Created)";
+    }
 
     if (scope_ == Scope::Track)
     {
@@ -780,6 +884,26 @@ void FxRackPanel::rebuildTargetSelector()
             if (targetTrack_ >= 0 && targetTrack_ < n)
                 targetSelector_.setSelectedId(targetTrack_ + 1, juce::dontSendNotification);
         }
+        else if (scope_ == Scope::Bus)
+        {
+            const int n = static_cast<int>(pat->buses.size());
+            if (n > 0)
+                targetBus_ = std::clamp(targetBus_, 0, n - 1);
+            else
+                targetBus_ = -1;
+
+            for (int b = 0; b < n; ++b)
+            {
+                const auto& bus = pat->buses[static_cast<std::size_t>(b)];
+                juce::String entry = bus.name.empty() ? ("Bus " + juce::String(b + 1))
+                                                      : juce::String::fromUTF8(bus.name.c_str());
+                if (!bus.fxChain.empty())
+                    entry += "  [" + juce::String(bus.fxChain.size()) + " FX]";
+                targetSelector_.addItem(entry, b + 1);
+            }
+            if (targetBus_ >= 0 && targetBus_ < n)
+                targetSelector_.setSelectedId(targetBus_ + 1, juce::dontSendNotification);
+        }
         else if (scope_ == Scope::Clip)
         {
             int selectedItemId = 0;
@@ -837,6 +961,8 @@ void FxRackPanel::loadChainFromModel()
     {
         if (scope_ == Scope::Master)
             chain_ = pat->masterFxChain;
+        else if (scope_ == Scope::Bus && targetBus_ >= 0 && targetBus_ < static_cast<int>(pat->buses.size()))
+            chain_ = pat->buses[static_cast<std::size_t>(targetBus_)].fxChain;
         else if (scope_ == Scope::Track && targetTrack_ >= 0 && targetTrack_ < static_cast<int>(pat->tracks.size()))
             chain_ = pat->tracks[static_cast<std::size_t>(targetTrack_)].fxChain;
         else if (scope_ == Scope::Clip && targetClip_.isValid())
@@ -864,6 +990,8 @@ void FxRackPanel::commitChain(std::vector<PluginSlot> newChain)
 
     if (scope_ == Scope::Master)
         song_.setMasterFxChain(patternId_, chain_);
+    else if (scope_ == Scope::Bus)
+        song_.setBusFxChain(patternId_, targetBus_, chain_);
     else if (scope_ == Scope::Track)
         song_.setTrackFxChain(patternId_, targetTrack_, chain_);
     else if (scope_ == Scope::Clip)
@@ -875,6 +1003,8 @@ void FxRackPanel::commitChain(std::vector<PluginSlot> newChain)
         engine_.pluginHost().syncLatenciesIntoPattern(*pat);
         if (scope_ == Scope::Master)
             chain_ = pat->masterFxChain;
+        else if (scope_ == Scope::Bus && targetBus_ >= 0 && targetBus_ < static_cast<int>(pat->buses.size()))
+            chain_ = pat->buses[static_cast<std::size_t>(targetBus_)].fxChain;
         else if (scope_ == Scope::Track && targetTrack_ >= 0 && targetTrack_ < static_cast<int>(pat->tracks.size()))
             chain_ = pat->tracks[static_cast<std::size_t>(targetTrack_)].fxChain;
         else if (scope_ == Scope::Clip && targetClip_.isValid())
@@ -1027,7 +1157,7 @@ void FxRackPanel::rebuildRackModules()
     for (int i = 0; i < static_cast<int>(chain_.size()); ++i)
     {
         auto card = std::make_unique<RackModuleCard>(
-            i, chain_[static_cast<std::size_t>(i)], accent,
+            i, chain_[static_cast<std::size_t>(i)], accent, engine_.pluginHost(),
             [this, i]()
             {
                 if (i < static_cast<int>(chain_.size()))
@@ -1080,11 +1210,15 @@ void FxRackPanel::rebuildRackModules()
     {
         emptyMsg = (scope_ == Scope::Clip)
                        ? "No clip selected. Click a clip on the timeline to edit its Clip FX rack."
-                       : "No track available. Add a track to edit its Track FX rack.";
+                       : (scope_ == Scope::Bus)
+                             ? "No bus channel yet. Click +B in the Mixer to add a Bus channel."
+                             : "No track available. Add a track to edit its Track FX rack.";
     }
     else
     {
-        emptyMsg = "Empty " + juce::String(scope_ == Scope::Clip ? "Clip" : (scope_ == Scope::Master ? "Master" : "Track")) +
+        emptyMsg = "Empty " + juce::String(scope_ == Scope::Clip ? "Clip"
+                                           : (scope_ == Scope::Bus ? "Bus"
+                                              : (scope_ == Scope::Master ? "Master" : "Track"))) +
                    " FX Rack\nDouble-click a plugin in the browser on the left (or click +) to insert it into the rack.";
     }
 
@@ -1188,6 +1322,8 @@ void FxRackPanel::resized()
     trackScopeBtn_.setBounds(topBar.removeFromLeft(74));
     topBar.removeFromLeft(3);
     clipScopeBtn_.setBounds(topBar.removeFromLeft(68));
+    topBar.removeFromLeft(3);
+    busScopeBtn_.setBounds(topBar.removeFromLeft(64));
     topBar.removeFromLeft(3);
     masterScopeBtn_.setBounds(topBar.removeFromLeft(80));
     topBar.removeFromLeft(10);

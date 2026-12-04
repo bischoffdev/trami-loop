@@ -205,6 +205,11 @@ public:
         inputButton_.onSelectInputChannel = [this]() { showInputMenu(); };
         addAndMakeVisible(inputButton_);
 
+        outputButton_.setButtonText("Master");
+        outputButton_.setTooltip("Track Output Routing (Master or Bus channel)");
+        outputButton_.onClick = [this]() { showOutputMenu(); };
+        addAndMakeVisible(outputButton_);
+
         panSlider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
         panSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         panSlider_.setRange(-1.0, 1.0, 0.01);
@@ -498,6 +503,26 @@ public:
             tip += ", Latency: " + juce::String(chLat) + " smp, PDC Comp: +" + juce::String(chComp) + " smp";
         tip += ") - Right-click to bypass";
         fxButton_.setTooltip(tip);
+
+        const int outBus = (trk.outputBus >= 0 && trk.outputBus < static_cast<int>(pat->buses.size())) ? trk.outputBus : -1;
+        if (outBus >= 0)
+        {
+            const auto& bus = pat->buses[static_cast<std::size_t>(outBus)];
+            const juce::String bName = bus.name.empty() ? ("Bus " + juce::String(outBus + 1))
+                                                        : juce::String::fromUTF8(bus.name.c_str());
+            outputButton_.setButtonText(bName);
+            const juce::Colour bCol(bus.colorArgb != 0 ? bus.colorArgb : 0xff14b8a6);
+            outputButton_.setColour(juce::TextButton::buttonColourId, bCol.withAlpha(0.28f));
+            outputButton_.setColour(juce::TextButton::textColourOffId, Palette::text);
+            outputButton_.setTooltip("Output routed to " + bName + " (click to change)");
+        }
+        else
+        {
+            outputButton_.setButtonText("Master");
+            outputButton_.setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.05f));
+            outputButton_.setColour(juce::TextButton::textColourOffId, Palette::textDim);
+            outputButton_.setTooltip("Output routed to Master (click to route to a Bus)");
+        }
         repaint();
     }
 
@@ -607,6 +632,10 @@ public:
         armButton_.setBounds(inRow.removeFromLeft(19));
         inRow.removeFromLeft(3);
         inputButton_.setBounds(inRow);
+        area.removeFromTop(2);
+
+        // Output routing selector (Master / Bus)
+        outputButton_.setBounds(area.removeFromTop(17));
         area.removeFromTop(3);
 
         // Pan rotary knob + editable readout
@@ -669,6 +698,58 @@ private:
                         });
     }
 
+    void showOutputMenu()
+    {
+        const auto* pat = owner_.song_.findPattern(owner_.patternId_);
+        if (pat == nullptr || trackIndex_ < 0 || trackIndex_ >= static_cast<int>(pat->tracks.size()))
+            return;
+
+        const int curBus = pat->tracks[static_cast<std::size_t>(trackIndex_)].outputBus;
+        juce::PopupMenu m;
+        m.addItem(1, "Master", true, curBus < 0);
+        if (!pat->buses.empty())
+            m.addSeparator();
+        for (int b = 0; b < static_cast<int>(pat->buses.size()); ++b)
+        {
+            const auto& bus = pat->buses[static_cast<std::size_t>(b)];
+            const juce::String bName = bus.name.empty() ? ("Bus " + juce::String(b + 1))
+                                                        : juce::String::fromUTF8(bus.name.c_str());
+            m.addItem(100 + b, bName, true, curBus == b);
+        }
+        if (static_cast<int>(pat->buses.size()) < kMaxBuses)
+        {
+            m.addSeparator();
+            m.addItem(999, "+ New Bus & Route Here");
+        }
+
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&outputButton_),
+                        [this](int res)
+                        {
+                            if (res == 0)
+                                return;
+                            int targetBus = -1;
+                            if (res == 999)
+                            {
+                                if (owner_.onAddBus)
+                                    owner_.onAddBus();
+                                const auto* pNow = owner_.song_.findPattern(owner_.patternId_);
+                                if (pNow == nullptr || pNow->buses.empty())
+                                    return;
+                                targetBus = static_cast<int>(pNow->buses.size()) - 1;
+                            }
+                            else if (res >= 100)
+                            {
+                                targetBus = res - 100;
+                            }
+                            for (int idx : owner_.targetTracksFor(trackIndex_))
+                            {
+                                if (owner_.onTrackOutputBusChanged)
+                                    owner_.onTrackOutputBusChanged(idx, targetBus);
+                            }
+                            owner_.refreshFromModel();
+                        });
+    }
+
     MixerPanel& owner_;
     int trackIndex_ = 0;
     bool selected_ = false;
@@ -682,6 +763,7 @@ private:
     DAWSoloButton soloButton_;
     DAWArmButton armButton_;
     DAWInputButton inputButton_;
+    juce::TextButton outputButton_;
     juce::Slider panSlider_;
     juce::Label panLabel_;
     juce::Slider fader_;
@@ -692,6 +774,298 @@ private:
     float dragAnchorPan_ = 0.0f;
     juce::Time lastHandledMouseTime_;
 
+    juce::Rectangle<float> meterRect_;
+    float peakL_ = 0.0f;
+    float peakR_ = 0.0f;
+};
+
+// ============================================================================
+// Submix / Group Bus Channel Strip
+// ============================================================================
+class MixerPanel::BusStrip final : public juce::Component
+{
+public:
+    BusStrip(MixerPanel& owner, int busIndex)
+        : owner_(owner), busIndex_(busIndex)
+    {
+        nameLabel_.setFont(Typography::bold(10.5f));
+        nameLabel_.setColour(juce::Label::textColourId, Palette::text);
+        nameLabel_.setColour(juce::Label::backgroundWhenEditingColourId, Palette::tone(0xff101015));
+        nameLabel_.setColour(juce::Label::textWhenEditingColourId, Palette::ink());
+        nameLabel_.setJustificationType(juce::Justification::centredLeft);
+        nameLabel_.setEditable(false, true, false);
+        nameLabel_.setTooltip("Double-click to rename Bus; right-click strip for options");
+        nameLabel_.onTextChange = [this]()
+        {
+            const auto text = nameLabel_.getText().trim();
+            if (text.isNotEmpty())
+            {
+                owner_.song_.renameBus(owner_.patternId_, busIndex_, text.toStdString());
+                if (owner_.onBusMixChanged)
+                    owner_.onBusMixChanged(busIndex_);
+                owner_.refreshFromModel();
+            }
+        };
+        addAndMakeVisible(nameLabel_);
+
+        fxButton_.setButtonText("FX");
+        fxButton_.onClick = [this]()
+        {
+            if (owner_.onBusFxClicked)
+                owner_.onBusFxClicked(busIndex_);
+        };
+        fxButton_.onBypassToggle = [this]()
+        {
+            if (owner_.onBusFxBypass)
+                owner_.onBusFxBypass(busIndex_);
+        };
+        addAndMakeVisible(fxButton_);
+
+        muteButton_.setTooltip("Mute Bus");
+        muteButton_.onClick = [this]()
+        {
+            owner_.song_.setBusMuted(owner_.patternId_, busIndex_, muteButton_.getToggleState());
+            if (owner_.onBusMixChanged)
+                owner_.onBusMixChanged(busIndex_);
+            owner_.refreshFromModel();
+        };
+        addAndMakeVisible(muteButton_);
+
+        soloButton_.setTooltip("Solo Bus (hears all tracks routed to this bus)");
+        soloButton_.onClick = [this]()
+        {
+            owner_.song_.setBusSolo(owner_.patternId_, busIndex_, soloButton_.getToggleState());
+            if (owner_.onBusMixChanged)
+                owner_.onBusMixChanged(busIndex_);
+            owner_.refreshFromModel();
+        };
+        addAndMakeVisible(soloButton_);
+
+        panSlider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+        panSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        panSlider_.setRange(-1.0, 1.0, 0.01);
+        panSlider_.setDoubleClickReturnValue(true, 0.0);
+        panSlider_.setScrollWheelEnabled(false);
+        panSlider_.setTooltip("Bus Pan (double-click to center)");
+        panSlider_.onValueChange = [this]()
+        {
+            const float pan = static_cast<float>(panSlider_.getValue());
+            if (const auto* pat = owner_.song_.findPattern(owner_.patternId_))
+            {
+                if (busIndex_ >= 0 && busIndex_ < static_cast<int>(pat->buses.size()))
+                {
+                    owner_.song_.setBusMix(owner_.patternId_, busIndex_,
+                                           pat->buses[static_cast<std::size_t>(busIndex_)].mix.volume, pan);
+                    if (owner_.onBusMixChanged)
+                        owner_.onBusMixChanged(busIndex_);
+                }
+            }
+            panLabel_.setText(formatPan(pan), juce::dontSendNotification);
+        };
+        addAndMakeVisible(panSlider_);
+
+        panLabel_.setFont(Typography::bold(9.5f));
+        panLabel_.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
+        panLabel_.setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+        panLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+        panLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+        panLabel_.setJustificationType(juce::Justification::centred);
+        addAndMakeVisible(panLabel_);
+
+        fader_.setSliderStyle(juce::Slider::LinearVertical);
+        fader_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        fader_.setRange(0.0, 2.0, 0.01);
+        fader_.setDoubleClickReturnValue(true, 1.0);
+        fader_.setScrollWheelEnabled(false);
+        fader_.setTooltip("Bus Volume (double-click to reset to 0.0 dB)");
+        fader_.onValueChange = [this]()
+        {
+            const float vol = static_cast<float>(fader_.getValue());
+            if (const auto* pat = owner_.song_.findPattern(owner_.patternId_))
+            {
+                if (busIndex_ >= 0 && busIndex_ < static_cast<int>(pat->buses.size()))
+                {
+                    owner_.song_.setBusMix(owner_.patternId_, busIndex_,
+                                           vol, pat->buses[static_cast<std::size_t>(busIndex_)].mix.pan);
+                    if (owner_.onBusMixChanged)
+                        owner_.onBusMixChanged(busIndex_);
+                }
+            }
+            volLabel_.setText(formatDb(vol), juce::dontSendNotification);
+        };
+        addAndMakeVisible(fader_);
+
+        volLabel_.setFont(Typography::bold(9.5f));
+        volLabel_.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
+        volLabel_.setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+        volLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+        volLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+        volLabel_.setJustificationType(juce::Justification::centred);
+        addAndMakeVisible(volLabel_);
+
+        syncFromModel();
+    }
+
+    int busIndex() const noexcept { return busIndex_; }
+
+    void setMeterLevels(float l, float r)
+    {
+        float nextL = std::max(l, peakL_ * 0.82f);
+        float nextR = std::max(r, peakR_ * 0.82f);
+        if (nextL < 0.001f) nextL = 0.0f;
+        if (nextR < 0.001f) nextR = 0.0f;
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f)
+        {
+            peakL_ = nextL;
+            peakR_ = nextR;
+            repaint(meterRect_.toNearestInt().expanded(1));
+        }
+    }
+
+    void syncFromModel()
+    {
+        const auto* pat = owner_.song_.findPattern(owner_.patternId_);
+        if (pat == nullptr || busIndex_ < 0 || busIndex_ >= static_cast<int>(pat->buses.size()))
+            return;
+        const auto& bus = pat->buses[static_cast<std::size_t>(busIndex_)];
+        accent_ = juce::Colour(bus.colorArgb != 0 ? bus.colorArgb : 0xff14b8a6);
+        const juce::String bName = bus.name.empty() ? ("Bus " + juce::String(busIndex_ + 1))
+                                                    : juce::String::fromUTF8(bus.name.c_str());
+        if (!nameLabel_.isBeingEdited())
+            nameLabel_.setText(bName, juce::dontSendNotification);
+
+        muteButton_.setToggleState(bus.muted, juce::dontSendNotification);
+        soloButton_.setToggleState(bus.solo, juce::dontSendNotification);
+
+        if (!panSlider_.isMouseButtonDown())
+            panSlider_.setValue(bus.mix.pan, juce::dontSendNotification);
+        panLabel_.setText(formatPan(bus.mix.pan), juce::dontSendNotification);
+
+        if (!fader_.isMouseButtonDown())
+            fader_.setValue(bus.mix.volume, juce::dontSendNotification);
+        volLabel_.setText(formatDb(bus.mix.volume), juce::dontSendNotification);
+
+        const bool hasFx = !bus.fxChain.empty();
+        const bool allBypassed = hasFx && std::all_of(bus.fxChain.begin(), bus.fxChain.end(),
+                                                      [](const PluginSlot& s) { return s.bypassed; });
+        fxButton_.setButtonText(hasFx ? ("FX (" + juce::String(bus.fxChain.size()) + ")") : "FX");
+        if (hasFx && !allBypassed)
+        {
+            fxButton_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff14b8a6).withAlpha(0.36f));
+            fxButton_.setColour(juce::TextButton::textColourOffId, juce::Colour(0xff2dd4bf));
+        }
+        else if (allBypassed)
+        {
+            fxButton_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xffb45309).withAlpha(0.45f));
+            fxButton_.setColour(juce::TextButton::textColourOffId, juce::Colour(0xfffbbf24));
+        }
+        else
+        {
+            fxButton_.setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
+            fxButton_.setColour(juce::TextButton::textColourOffId, Palette::textDim);
+        }
+        fxButton_.setTooltip("Bus FX Chain (" + juce::String(bus.fxChain.size()) + " plugins) - Right-click to bypass");
+        repaint();
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu m;
+            m.addItem(1, "Rename Bus");
+            m.addItem(2, "Open Bus FX");
+            m.addSeparator();
+            m.addItem(3, "Delete Bus");
+            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+                            [this](int res)
+                            {
+                                if (res == 1)
+                                    nameLabel_.showEditor();
+                                else if (res == 2 && owner_.onBusFxClicked)
+                                    owner_.onBusFxClicked(busIndex_);
+                                else if (res == 3 && owner_.onDeleteBus)
+                                    owner_.onDeleteBus(busIndex_);
+                            });
+        }
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto b = getLocalBounds();
+        g.setColour(Palette::tone(0xff20262a));
+        g.fillRect(b);
+
+        // Bus accent bar
+        g.setColour(accent_);
+        g.fillRect(0, 0, b.getWidth(), 4);
+
+        // Subtle left divider on first bus strip
+        if (busIndex_ == 0)
+        {
+            g.setColour(accent_.withAlpha(0.55f));
+            g.drawVerticalLine(0, 0.0f, static_cast<float>(b.getHeight()));
+        }
+
+        // Right strip divider
+        g.setColour(Palette::gridLine);
+        g.drawVerticalLine(b.getWidth() - 1, 0.0f, static_cast<float>(b.getHeight()));
+
+        // "BUS" pill tag
+        g.setColour(accent_.withAlpha(0.24f));
+        g.fillRoundedRectangle(5.0f, 24.0f, static_cast<float>(b.getWidth() - 10), 14.0f, 3.0f);
+        g.setColour(accent_);
+        g.setFont(Typography::bold(8.5f));
+        g.drawText("BUS " + juce::String(busIndex_ + 1) + " -> MST",
+                   5, 24, b.getWidth() - 10, 14, juce::Justification::centred, false);
+
+        if (!meterRect_.isEmpty())
+            drawVerticalStereoMeter(g, meterRect_, peakL_, peakR_);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(5, 4);
+        nameLabel_.setBounds(area.removeFromTop(18).withTrimmedTop(2));
+        area.removeFromTop(18); // BUS pill
+
+        fxButton_.setBounds(area.removeFromTop(18));
+        area.removeFromTop(3);
+
+        auto msRow = area.removeFromTop(18);
+        const int halfW = (msRow.getWidth() - 3) / 2;
+        muteButton_.setBounds(msRow.removeFromLeft(halfW));
+        msRow.removeFromLeft(3);
+        soloButton_.setBounds(msRow);
+        area.removeFromTop(4);
+
+        auto panRow = area.removeFromTop(24);
+        panSlider_.setBounds(panRow.removeFromLeft(24));
+        panRow.removeFromLeft(4);
+        panLabel_.setBounds(panRow.reduced(0, 2));
+        area.removeFromTop(3);
+
+        volLabel_.setBounds(area.removeFromBottom(17));
+        area.removeFromBottom(3);
+
+        const int meterW = 14;
+        meterRect_ = area.removeFromRight(meterW).toFloat().reduced(0.0f, 2.0f);
+        area.removeFromRight(4);
+        fader_.setBounds(area);
+    }
+
+private:
+    MixerPanel& owner_;
+    int busIndex_ = 0;
+    juce::Colour accent_{0xff14b8a6};
+    juce::Label nameLabel_;
+    MixerFxButton fxButton_;
+    DAWMuteButton muteButton_;
+    DAWSoloButton soloButton_;
+    juce::Slider panSlider_;
+    juce::Label panLabel_;
+    juce::Slider fader_;
+    juce::Label volLabel_;
     juce::Rectangle<float> meterRect_;
     float peakL_ = 0.0f;
     float peakR_ = 0.0f;
@@ -938,6 +1312,15 @@ MixerPanel::MixerPanel(Song& song, AudioEngine& engine, PatternId patternId)
     stripViewport_.setScrollBarsShown(false, true, false, true);
     addAndMakeVisible(stripViewport_);
 
+    addBusButton_.setTooltip("Add a new Bus channel (Group / Submix Bus)");
+    addBusButton_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff14b8a6).withAlpha(0.22f));
+    addBusButton_.setColour(juce::TextButton::textColourOffId, juce::Colour(0xff2dd4bf));
+    addBusButton_.onClick = [this]()
+    {
+        if (onAddBus)
+            onAddBus();
+    };
+
     masterStrip_ = std::make_unique<MasterStrip>(*this);
     addAndMakeVisible(masterStrip_.get());
 
@@ -963,8 +1346,9 @@ void MixerPanel::refreshFromModel()
 {
     const auto* pat = song_.findPattern(patternId_);
     const int numTracks = (pat != nullptr) ? static_cast<int>(pat->tracks.size()) : 0;
+    const int numBuses = (pat != nullptr) ? static_cast<int>(pat->buses.size()) : 0;
 
-    if (numTracks != static_cast<int>(strips_.size()))
+    if (numTracks != static_cast<int>(strips_.size()) || numBuses != static_cast<int>(busStrips_.size()))
     {
         rebuildStrips();
         return;
@@ -975,6 +1359,8 @@ void MixerPanel::refreshFromModel()
         s->setSelected(selectedTracks_.count(s->trackIndex()) > 0);
         s->syncFromModel();
     }
+    for (auto& b : busStrips_)
+        b->syncFromModel();
     if (masterStrip_ != nullptr)
         masterStrip_->syncFromModel();
 }
@@ -1053,10 +1439,12 @@ void MixerPanel::setMasterMeterLevels(float l, float r, bool clipped)
 void MixerPanel::rebuildStrips()
 {
     strips_.clear();
+    busStrips_.clear();
     stripContainer_.removeAllChildren();
 
     const auto* pat = song_.findPattern(patternId_);
     const int numTracks = (pat != nullptr) ? static_cast<int>(pat->tracks.size()) : 0;
+    const int numBuses = (pat != nullptr) ? static_cast<int>(pat->buses.size()) : 0;
 
     for (int i = 0; i < numTracks; ++i)
     {
@@ -1065,6 +1453,16 @@ void MixerPanel::rebuildStrips()
         stripContainer_.addAndMakeVisible(strip.get());
         strips_.push_back(std::move(strip));
     }
+
+    for (int b = 0; b < numBuses; ++b)
+    {
+        auto bStrip = std::make_unique<BusStrip>(*this, b);
+        stripContainer_.addAndMakeVisible(bStrip.get());
+        busStrips_.push_back(std::move(bStrip));
+    }
+
+    if (numBuses < kMaxBuses)
+        stripContainer_.addAndMakeVisible(addBusButton_);
 
     if (masterStrip_ != nullptr)
         masterStrip_->syncFromModel();
@@ -1076,11 +1474,25 @@ void MixerPanel::rebuildStrips()
 void MixerPanel::layoutStrips()
 {
     const int viewH = std::max(100, stripViewport_.getMaximumVisibleHeight());
-    const int totalW = std::max(stripViewport_.getWidth(), static_cast<int>(strips_.size()) * kStripWidth);
+    const int tracksW = static_cast<int>(strips_.size()) * kStripWidth;
+    const int busesW = static_cast<int>(busStrips_.size()) * kBusStripWidth;
+    const int addW = (static_cast<int>(busStrips_.size()) < kMaxBuses) ? (kAddBusWidth + 8) : 0;
+    const int totalW = std::max(stripViewport_.getWidth(), tracksW + busesW + addW);
     stripContainer_.setSize(totalW, viewH);
 
+    int x = 0;
     for (int i = 0; i < static_cast<int>(strips_.size()); ++i)
-        strips_[static_cast<std::size_t>(i)]->setBounds(i * kStripWidth, 0, kStripWidth, viewH);
+    {
+        strips_[static_cast<std::size_t>(i)]->setBounds(x, 0, kStripWidth, viewH);
+        x += kStripWidth;
+    }
+    for (int b = 0; b < static_cast<int>(busStrips_.size()); ++b)
+    {
+        busStrips_[static_cast<std::size_t>(b)]->setBounds(x, 0, kBusStripWidth, viewH);
+        x += kBusStripWidth;
+    }
+    if (addBusButton_.getParentComponent() == &stripContainer_)
+        addBusButton_.setBounds(x + 4, 6, kAddBusWidth, 26);
 }
 
 void MixerPanel::timerCallback()
@@ -1102,6 +1514,11 @@ void MixerPanel::timerCallback()
             const auto [l, r] = engine_.sequencer().trackPeakLevels(idx);
             s->setMeterLevels(l, r);
         }
+    }
+    for (auto& b : busStrips_)
+    {
+        const auto [l, r] = engine_.sequencer().busPeakLevels(b->busIndex());
+        b->setMeterLevels(l, r);
     }
 }
 

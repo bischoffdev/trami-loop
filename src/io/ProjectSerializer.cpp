@@ -461,6 +461,8 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
                 trackObj->setProperty("colorArgb", static_cast<juce::int64>(t.colorArgb));
             if (t.latencySamples > 0)
                 trackObj->setProperty("latencySamples", t.latencySamples);
+            if (t.outputBus >= 0)
+                trackObj->setProperty("outputBus", t.outputBus);
             if (!t.volumeAutomation.empty())
                 trackObj->setProperty("volumeAutomation", serializeEnvelope(t.volumeAutomation));
             if (!t.panAutomation.empty())
@@ -507,6 +509,27 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
             trackList.add(trackObj.get());
         }
         patObj->setProperty("tracks", trackList);
+        if (!p.buses.empty())
+        {
+            juce::Array<juce::var> busList;
+            for (const auto& b : p.buses)
+            {
+                juce::DynamicObject::Ptr bObj = new juce::DynamicObject();
+                bObj->setProperty("name", juce::String(b.name));
+                bObj->setProperty("volume", b.mix.volume);
+                bObj->setProperty("pan", b.mix.pan);
+                bObj->setProperty("muted", b.muted);
+                bObj->setProperty("solo", b.solo);
+                if (b.colorArgb != 0)
+                    bObj->setProperty("colorArgb", static_cast<juce::int64>(b.colorArgb));
+                if (b.latencySamples > 0)
+                    bObj->setProperty("latencySamples", b.latencySamples);
+                if (!b.fxChain.empty())
+                    bObj->setProperty("fxChain", serializeFxChain(b.fxChain));
+                busList.add(bObj.get());
+            }
+            patObj->setProperty("buses", busList);
+        }
         if (!p.masterVolumeAutomation.empty())
             patObj->setProperty("masterVolumeAutomation", serializeEnvelope(p.masterVolumeAutomation));
         if (!p.masterFxChain.empty())
@@ -844,6 +867,8 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                             trk.colorArgb = static_cast<std::uint32_t>(static_cast<juce::int64>(tVar["colorArgb"]));
                         if (tVar.hasProperty("latencySamples"))
                             trk.latencySamples = std::max(0, static_cast<int>(tVar["latencySamples"]));
+                        if (tVar.hasProperty("outputBus"))
+                            trk.outputBus = static_cast<int>(tVar["outputBus"]);
                         if (tVar.hasProperty("volumeAutomation"))
                             trk.volumeAutomation = deserializeEnvelope(tVar["volumeAutomation"]);
                         if (tVar.hasProperty("panAutomation"))
@@ -927,6 +952,34 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
 
             if (Pattern* pat = song.findPattern(newPatId))
             {
+                if (const auto* busesVar = pVar["buses"].getArray())
+                {
+                    pat->buses.clear();
+                    for (const auto& bVar : *busesVar)
+                    {
+                        if (static_cast<int>(pat->buses.size()) >= kMaxBuses)
+                            break;
+                        BusChannel b;
+                        b.name = bVar.getProperty("name", "Bus").toString().toStdString();
+                        b.mix.volume = std::clamp(static_cast<float>(bVar.getProperty("volume", 1.0f)), 0.0f, 2.0f);
+                        b.mix.pan = std::clamp(static_cast<float>(bVar.getProperty("pan", 0.0f)), -1.0f, 1.0f);
+                        b.muted = static_cast<bool>(bVar.getProperty("muted", false));
+                        b.solo = static_cast<bool>(bVar.getProperty("solo", false));
+                        if (bVar.hasProperty("colorArgb"))
+                            b.colorArgb = static_cast<std::uint32_t>(static_cast<juce::int64>(bVar["colorArgb"]));
+                        if (bVar.hasProperty("latencySamples"))
+                            b.latencySamples = std::max(0, static_cast<int>(bVar["latencySamples"]));
+                        if (bVar.hasProperty("fxChain"))
+                            b.fxChain = deserializeFxChain(bVar["fxChain"]);
+                        pat->buses.push_back(std::move(b));
+                    }
+                    // Clamp any out-of-range track outputBus references
+                    for (auto& trk : pat->tracks)
+                    {
+                        if (trk.outputBus >= static_cast<int>(pat->buses.size()))
+                            trk.outputBus = -1;
+                    }
+                }
                 if (pVar.hasProperty("masterVolumeAutomation"))
                     pat->masterVolumeAutomation = deserializeEnvelope(pVar["masterVolumeAutomation"]);
                 if (pVar.hasProperty("masterFxChain"))

@@ -1231,6 +1231,12 @@ void BottomDockPanel::showClipFx(ClipId clipId)
     setActiveTab(Tab::Fx);
 }
 
+void BottomDockPanel::showBusFx(int busIndex)
+{
+    fxRack_->showBusFx(busIndex);
+    setActiveTab(Tab::Fx);
+}
+
 void BottomDockPanel::showMasterFx()
 {
     fxRack_->showMasterFx();

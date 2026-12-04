@@ -131,6 +131,19 @@ public:
     bool patternTrackInputStereo(PatternId pattern, int trackIndex) const noexcept;
     bool setPatternTrackMidiInput(PatternId pattern, int trackIndex, std::string deviceId, int channel, bool monitor);
 
+    // --- Bus Channels --------------------------------------------------------
+    int addBusToPattern(PatternId pattern, std::string name = {});
+    bool removeBusFromPattern(PatternId pattern, int busIndex);
+    bool renameBus(PatternId pattern, int busIndex, std::string name);
+    bool setBusColor(PatternId pattern, int busIndex, std::uint32_t colorArgb);
+    bool setBusMix(PatternId pattern, int busIndex, float volume, float pan);
+    bool setBusMuted(PatternId pattern, int busIndex, bool muted);
+    bool setBusSolo(PatternId pattern, int busIndex, bool solo);
+    bool setBusFxChain(PatternId pattern, int busIndex, std::vector<PluginSlot> chain);
+    bool setTrackOutputBus(PatternId pattern, int trackIndex, int busIndex);
+    int trackOutputBus(PatternId pattern, int trackIndex) const noexcept;
+    int busLatencySamples(PatternId pattern, int busIndex) const noexcept;
+
     // --- Arrangement ---------------------------------------------------------
     std::optional<BlockId> placeBlock(int arrangerTrack, PatternId pattern, int startBar);
     bool moveBlock(BlockId block, int newTrack, int newStartBar);

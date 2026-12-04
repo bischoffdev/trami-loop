@@ -789,7 +789,7 @@ void MainContainer::showKeyboardShortcutsDialog()
                 "  Double-click Grid     Add / Delete Note (Single-click paints in Drum Mode)\n"
                 "  Shift + Drag Note     Bypass Grid Snap temporarily\n"
                 "  Q                     Quantize Notes\n"
-                "  Alt + Scroll / Scroll on Keys   Vertical Zoom\n"
+                "  Alt + Scroll          Vertical Zoom\n"
                 "  " + mod + " + Scroll / Drag Ruler        Horizontal Zoom\n"
                 "  Right-click Note      Context Menu (Select All on Note/Drum, Quantize)\n"
                 "\n"

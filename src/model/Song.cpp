@@ -867,7 +867,11 @@ int Song::channelLatencySamples(PatternId patternId, int trackIndex) const noexc
         ? std::max(0, trk.instrument->latencySamples)
         : 0;
 
-    return std::max(0, trk.latencySamples) + instLat + activeChainLatencySamples(trk.fxChain) + maxClipLat;
+    int busLat = 0;
+    if (trk.outputBus >= 0 && trk.outputBus < static_cast<int>(pattern->buses.size()))
+        busLat = busLatencySamples(patternId, trk.outputBus);
+
+    return std::max(0, trk.latencySamples) + instLat + activeChainLatencySamples(trk.fxChain) + maxClipLat + busLat;
 }
 
 int Song::maxChannelLatencySamples(PatternId patternId) const noexcept
@@ -921,6 +925,126 @@ int Song::totalProjectLatencySamples(PatternId patternId) const noexcept
 {
     const int pdcLat = pdcEnabled_ ? (maxChannelLatencySamples(patternId) + masterLatencySamples(patternId)) : 0;
     return pdcLat + std::max(0, projectLatencySamples_);
+}
+
+int Song::addBusToPattern(PatternId patternId, std::string name)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || static_cast<int>(pattern->buses.size()) >= kMaxBuses)
+        return -1;
+
+    BusChannel bus;
+    const int idx = static_cast<int>(pattern->buses.size());
+    bus.name = name.empty() ? ("Bus " + std::to_string(idx + 1)) : std::move(name);
+    static constexpr std::array<std::uint32_t, 8> kBusPalette = {
+        0xff14b8a6, 0xfff59e0b, 0xff06b6d4, 0xffa855f7,
+        0xff22c55e, 0xffec4899, 0xff3b82f6, 0xfff97316
+    };
+    bus.colorArgb = kBusPalette[static_cast<std::size_t>(idx) % kBusPalette.size()];
+    pattern->buses.push_back(std::move(bus));
+    return idx;
+}
+
+bool Song::removeBusFromPattern(PatternId patternId, int busIndex)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+
+    pattern->buses.erase(pattern->buses.begin() + busIndex);
+    for (auto& trk : pattern->tracks)
+    {
+        if (trk.outputBus == busIndex)
+            trk.outputBus = -1;
+        else if (trk.outputBus > busIndex)
+            --trk.outputBus;
+    }
+    return true;
+}
+
+bool Song::renameBus(PatternId patternId, int busIndex, std::string name)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+    pattern->buses[static_cast<std::size_t>(busIndex)].name = std::move(name);
+    return true;
+}
+
+bool Song::setBusColor(PatternId patternId, int busIndex, std::uint32_t colorArgb)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+    pattern->buses[static_cast<std::size_t>(busIndex)].colorArgb = colorArgb;
+    return true;
+}
+
+bool Song::setBusMix(PatternId patternId, int busIndex, float volume, float pan)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+    auto& b = pattern->buses[static_cast<std::size_t>(busIndex)];
+    b.mix.volume = std::clamp(volume, 0.0f, 2.0f);
+    b.mix.pan = std::clamp(pan, -1.0f, 1.0f);
+    return true;
+}
+
+bool Song::setBusMuted(PatternId patternId, int busIndex, bool muted)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+    pattern->buses[static_cast<std::size_t>(busIndex)].muted = muted;
+    return true;
+}
+
+bool Song::setBusSolo(PatternId patternId, int busIndex, bool solo)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+    pattern->buses[static_cast<std::size_t>(busIndex)].solo = solo;
+    return true;
+}
+
+bool Song::setBusFxChain(PatternId patternId, int busIndex, std::vector<PluginSlot> chain)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+    pattern->buses[static_cast<std::size_t>(busIndex)].fxChain = std::move(chain);
+    return true;
+}
+
+bool Song::setTrackOutputBus(PatternId patternId, int trackIndex, int busIndex)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return false;
+    if (busIndex < -1 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return false;
+    pattern->tracks[static_cast<std::size_t>(trackIndex)].outputBus = busIndex;
+    return true;
+}
+
+int Song::trackOutputBus(PatternId patternId, int trackIndex) const noexcept
+{
+    const Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return -1;
+    const int b = pattern->tracks[static_cast<std::size_t>(trackIndex)].outputBus;
+    return (b >= 0 && b < static_cast<int>(pattern->buses.size())) ? b : -1;
+}
+
+int Song::busLatencySamples(PatternId patternId, int busIndex) const noexcept
+{
+    const Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pattern->buses.size()))
+        return 0;
+    const auto& b = pattern->buses[static_cast<std::size_t>(busIndex)];
+    return std::max(0, b.latencySamples) + activeChainLatencySamples(b.fxChain);
 }
 
 int Song::addMarker(PatternId patternId, double step, std::string name)

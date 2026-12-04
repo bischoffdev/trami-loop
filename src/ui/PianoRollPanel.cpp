@@ -740,19 +740,19 @@ void PianoRollPanel::timerCallback()
 void PianoRollPanel::resized()
 {
     auto top = getLocalBounds().removeFromTop(kToolbarH).reduced(8, 3);
-    auditionBtn_.setBounds(top.removeFromRight(38));
+    auditionBtn_.setBounds(top.removeFromRight(44));
     top.removeFromRight(4);
-    snapBtn_.setBounds(top.removeFromRight(44));
+    snapBtn_.setBounds(top.removeFromRight(48));
     top.removeFromRight(6);
-    quantizeModeBtn_.setBounds(top.removeFromRight(20));
+    quantizeModeBtn_.setBounds(top.removeFromRight(22));
     top.removeFromRight(1);
-    quantizeBtn_.setBounds(top.removeFromRight(62));
+    quantizeBtn_.setBounds(top.removeFromRight(68));
     top.removeFromRight(6);
-    gridCombo_.setBounds(top.removeFromRight(54));
+    gridCombo_.setBounds(top.removeFromRight(68));
     top.removeFromRight(6);
-    scaleMenuBtn_.setBounds(top.removeFromRight(isDrumMode() ? 58 : 88));
+    scaleMenuBtn_.setBounds(top.removeFromRight(isDrumMode() ? 66 : 96));
     top.removeFromRight(6);
-    modeCombo_.setBounds(top.removeFromRight(62));
+    modeCombo_.setBounds(top.removeFromRight(78));
     top.removeFromRight(8);
     titleLabel_.setBounds(top);
 }
@@ -1505,7 +1505,7 @@ void PianoRollPanel::mouseDoubleClick(const juce::MouseEvent& e)
 
 void PianoRollPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (e.mods.isAltDown() || keyboardArea().contains(e.getPosition()))
+    if (e.mods.isAltDown())
     {
         const float factor = (wheel.deltaY > 0.0f) ? 1.16f : 0.86f;
         zoomAroundY(rowHeight_ * factor, static_cast<float>(e.y));

@@ -10,8 +10,89 @@
 namespace trami
 {
 
+#if JUCE_MAC
+juce::Image captureNativeComponentSnapshotMac(juce::Component& comp);
+#endif
+
 namespace
 {
+bool isImageNonBlank(const juce::Image& img)
+{
+    if (!img.isValid() || img.getWidth() < 8 || img.getHeight() < 8)
+        return false;
+    const juce::Colour first = img.getPixelAt(img.getWidth() / 4, img.getHeight() / 4);
+    const int stepX = std::max(1, img.getWidth() / 12);
+    const int stepY = std::max(1, img.getHeight() / 12);
+    for (int y = stepY; y < img.getHeight() - stepY; y += stepY)
+    {
+        for (int x = stepX; x < img.getWidth() - stepX; x += stepX)
+        {
+            const juce::Colour c = img.getPixelAt(x, y);
+            if (std::abs(c.getRed() - first.getRed()) +
+                    std::abs(c.getGreen() - first.getGreen()) +
+                    std::abs(c.getBlue() - first.getBlue()) > 14)
+                return true;
+        }
+    }
+    return false;
+}
+
+juce::Image captureEditorSnapshot(juce::Component& windowOrEditor)
+{
+    juce::Image img;
+#if JUCE_MAC
+    img = captureNativeComponentSnapshotMac(windowOrEditor);
+#elif JUCE_WINDOWS
+    if (auto* peer = windowOrEditor.getPeer())
+    {
+        if (HWND hwnd = static_cast<HWND>(peer->getNativeHandle()))
+        {
+            RECT rc{};
+            if (GetClientRect(hwnd, &rc))
+            {
+                const int w = rc.right - rc.left;
+                const int h = rc.bottom - rc.top;
+                if (w > 4 && h > 4)
+                {
+                    HDC hdcWindow = GetDC(hwnd);
+                    HDC hdcMem = CreateCompatibleDC(hdcWindow);
+                    BITMAPINFO bmi{};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = w;
+                    bmi.bmiHeader.biHeight = -h;
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    void* bits = nullptr;
+                    if (HBITMAP hbm = CreateDIBSection(hdcWindow, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0))
+                    {
+                        HGDIOBJ old = SelectObject(hdcMem, hbm);
+                        if (PrintWindow(hwnd, hdcMem, PW_CLIENTONLY | 0x00000002) && bits != nullptr)
+                        {
+                            img = juce::Image(juce::Image::ARGB, w, h, true);
+                            juce::Image::BitmapData dst(img, juce::Image::BitmapData::writeOnly);
+                            const auto* src = static_cast<const std::uint8_t*>(bits);
+                            for (int y = 0; y < h; ++y)
+                            {
+                                const std::uint8_t* row = src + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4;
+                                for (int x = 0; x < w; ++x)
+                                    dst.setPixelColour(x, y, juce::Colour::fromRGBA(row[x * 4 + 2], row[x * 4 + 1], row[x * 4 + 0], 255));
+                            }
+                        }
+                        SelectObject(hdcMem, old);
+                        DeleteObject(hbm);
+                    }
+                    DeleteDC(hdcMem);
+                    ReleaseDC(hwnd, hdcWindow);
+                }
+            }
+        }
+    }
+#endif
+    if (!isImageNonBlank(img))
+        img = windowOrEditor.createComponentSnapshot(windowOrEditor.getLocalBounds(), true, 1.0f);
+    return img;
+}
 #if JUCE_WINDOWS
 // Plain function with no C++ objects requiring stack unwinding so MSVC allows __try/__except (no C2712).
 bool scanNextFileProtectedSEH(juce::PluginDirectoryScanner* scanner, juce::String* outName, bool* outHasMore)
@@ -32,15 +113,19 @@ bool scanNextFileProtectedSEH(juce::PluginDirectoryScanner* scanner, juce::Strin
 #endif
 } // namespace
 
-class PluginHost::EditorWindow final : public juce::DocumentWindow
+class PluginHost::EditorWindow final : public juce::DocumentWindow, private juce::Timer
 {
 public:
     EditorWindow(const juce::String& title,
                  juce::AudioProcessorEditor* editor,
                  juce::AudioPluginInstance* ownerInstance,
+                 std::string pluginKey,
+                 std::function<void(const std::string&, const juce::Image&)> onSnapshot,
                  std::function<void(EditorWindow*)> onClose)
         : juce::DocumentWindow(title, juce::Colour(0xff1e1e24), juce::DocumentWindow::closeButton),
           ownerInstance_(ownerInstance),
+          pluginKey_(std::move(pluginKey)),
+          onSnapshot_(std::move(onSnapshot)),
           onClose_(std::move(onClose))
     {
         setUsingNativeTitleBar(true);
@@ -50,18 +135,43 @@ public:
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
         toFront(true);
+
+        if (!pluginKey_.empty())
+            startTimer(450);
     }
+
+    ~EditorWindow() override { stopTimer(); }
 
     juce::AudioPluginInstance* ownerInstance() const noexcept { return ownerInstance_; }
 
+    void captureNow()
+    {
+        if (pluginKey_.empty() || !onSnapshot_ || !isVisible())
+            return;
+        auto* target = getContentComponent() != nullptr ? getContentComponent() : static_cast<juce::Component*>(this);
+        const juce::Image snap = captureEditorSnapshot(*target);
+        if (isImageNonBlank(snap))
+            onSnapshot_(pluginKey_, snap);
+    }
+
     void closeButtonPressed() override
     {
+        stopTimer();
+        captureNow();
         if (onClose_)
             onClose_(this);
     }
 
 private:
+    void timerCallback() override
+    {
+        stopTimer();
+        captureNow();
+    }
+
     juce::AudioPluginInstance* ownerInstance_ = nullptr;
+    std::string pluginKey_;
+    std::function<void(const std::string&, const juce::Image&)> onSnapshot_;
     std::function<void(EditorWindow*)> onClose_;
 };
 
@@ -104,6 +214,8 @@ void PluginHost::prepareToPlay(double sampleRate, int maxBlockSize)
         prepChain(ch);
     for (auto& [t, ch] : trackChains_)
         prepChain(ch);
+    for (auto& [b, ch] : busChains_)
+        prepChain(ch);
     for (auto& [t, inst] : trackInstruments_)
         prepSlot(inst);
     prepChain(masterChain_);
@@ -120,6 +232,8 @@ void PluginHost::releaseResources()
     for (auto& [id, ch] : clipChains_)
         relChain(ch);
     for (auto& [t, ch] : trackChains_)
+        relChain(ch);
+    for (auto& [b, ch] : busChains_)
         relChain(ch);
     for (auto& [t, inst] : trackInstruments_)
         if (inst.instance != nullptr)
@@ -514,6 +628,50 @@ void PluginHost::syncMasterChain(const std::vector<PluginSlot>& modelChain)
     closeEditorsForChain(retired);
 }
 
+void PluginHost::syncBusChain(int busIndex, const std::vector<PluginSlot>& modelChain)
+{
+    std::vector<HostedSlot> emptyChain;
+    const auto existingIt = busChains_.find(busIndex);
+    const auto& currentRef = (existingIt != busChains_.end()) ? existingIt->second : emptyChain;
+
+    std::vector<std::unique_ptr<juce::AudioPluginInstance>> dummy;
+    auto nextChain = buildNextChain(currentRef, modelChain, dummy);
+    std::vector<HostedSlot> retired;
+
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        auto it = busChains_.find(busIndex);
+        if (it != busChains_.end())
+        {
+            for (auto& slot : nextChain)
+            {
+                if (slot.instance == nullptr)
+                {
+                    for (auto& existing : it->second)
+                    {
+                        if (existing.instance != nullptr && existing.identifierString == slot.identifierString)
+                        {
+                            slot.instance = std::move(existing.instance);
+                            break;
+                        }
+                    }
+                }
+            }
+            retired = std::move(it->second);
+            if (nextChain.empty())
+                busChains_.erase(it);
+            else
+                it->second = std::move(nextChain);
+        }
+        else if (!nextChain.empty())
+        {
+            busChains_.emplace(busIndex, std::move(nextChain));
+        }
+    }
+
+    closeEditorsForChain(retired);
+}
+
 void PluginHost::syncTrackChain(int trackIndex, const std::vector<PluginSlot>& modelChain)
 {
     std::vector<HostedSlot> emptyChain;
@@ -668,6 +826,17 @@ void PluginHost::syncFromPattern(const Pattern& pattern)
     // 1. Master chain
     syncMasterChain(pattern.masterFxChain);
 
+    // 1b. Bus chains
+    const int numBuses = static_cast<int>(pattern.buses.size());
+    std::vector<int> staleBuses;
+    for (const auto& [b, ch] : busChains_)
+        if (b < 0 || b >= numBuses)
+            staleBuses.push_back(b);
+    for (int b : staleBuses)
+        syncBusChain(b, {});
+    for (int b = 0; b < numBuses; ++b)
+        syncBusChain(b, pattern.buses[static_cast<std::size_t>(b)].fxChain);
+
     // 2. Track chains & instruments (sync active tracks + prune any removed higher-index tracks)
     const int numTracks = static_cast<int>(pattern.tracks.size());
     std::vector<int> staleTracks;
@@ -743,6 +912,11 @@ void PluginHost::syncLatenciesIntoPattern(Pattern& pattern) const
 {
     const juce::SpinLock::ScopedLockType lock(audioLock_);
     syncChainLatencies(masterChain_, pattern.masterFxChain);
+    for (std::size_t b = 0; b < pattern.buses.size(); ++b)
+    {
+        if (auto it = busChains_.find(static_cast<int>(b)); it != busChains_.end())
+            syncChainLatencies(it->second, pattern.buses[b].fxChain);
+    }
     for (std::size_t t = 0; t < pattern.tracks.size(); ++t)
     {
         if (auto it = trackInstruments_.find(static_cast<int>(t));
@@ -763,6 +937,11 @@ void PluginHost::syncLatenciesIntoPattern(Pattern& pattern) const
 void PluginHost::captureStatesIntoPattern(Pattern& pattern)
 {
     captureChainStates(masterChain_, pattern.masterFxChain);
+    for (std::size_t b = 0; b < pattern.buses.size(); ++b)
+    {
+        if (auto it = busChains_.find(static_cast<int>(b)); it != busChains_.end())
+            captureChainStates(it->second, pattern.buses[b].fxChain);
+    }
     for (std::size_t t = 0; t < pattern.tracks.size(); ++t)
     {
         if (auto it = trackInstruments_.find(static_cast<int>(t));
@@ -783,7 +962,7 @@ void PluginHost::captureStatesIntoPattern(Pattern& pattern)
     }
 }
 
-bool PluginHost::openInstanceEditor(juce::AudioPluginInstance* instance, bool toggleIfOpen)
+bool PluginHost::openInstanceEditor(juce::AudioPluginInstance* instance, const std::string& pluginKey, bool toggleIfOpen)
 {
     if (instance == nullptr)
         return false;
@@ -793,7 +972,10 @@ bool PluginHost::openInstanceEditor(juce::AudioPluginInstance* instance, bool to
         if (*it != nullptr && (*it)->ownerInstance() == instance)
         {
             if (toggleIfOpen)
+            {
+                (*it)->captureNow();
                 openEditors_.erase(it);
+            }
             else
                 (*it)->toFront(true);
             return true;
@@ -810,6 +992,10 @@ bool PluginHost::openInstanceEditor(juce::AudioPluginInstance* instance, bool to
         instance->getName(),
         editor,
         instance,
+        pluginKey,
+        [this](const std::string& key, const juce::Image& snap) {
+            savePluginThumbnail(key, snap);
+        },
         [this](EditorWindow* toClose) {
             openEditors_.erase(
                 std::remove_if(openEditors_.begin(), openEditors_.end(),
@@ -820,12 +1006,67 @@ bool PluginHost::openInstanceEditor(juce::AudioPluginInstance* instance, bool to
     return true;
 }
 
+juce::File PluginHost::thumbnailFileForKey(const std::string& identifierString)
+{
+    const auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                         .getChildFile("TramiLoop")
+                         .getChildFile("plugin_thumbnails");
+    const std::size_t h = std::hash<std::string>{}(identifierString);
+    return dir.getChildFile(juce::String::toHexString(static_cast<juce::uint64>(h)) + ".png");
+}
+
+juce::Image PluginHost::pluginThumbnail(const std::string& identifierString) const
+{
+    if (identifierString.empty())
+        return {};
+    if (auto it = thumbnailCache_.find(identifierString); it != thumbnailCache_.end())
+        return it->second;
+
+    const auto file = thumbnailFileForKey(identifierString);
+    juce::Image loaded;
+    if (file.existsAsFile())
+        loaded = juce::ImageFileFormat::loadFrom(file);
+    thumbnailCache_[identifierString] = loaded;
+    return loaded;
+}
+
+void PluginHost::savePluginThumbnail(const std::string& identifierString, const juce::Image& snapshot)
+{
+    if (identifierString.empty() || !snapshot.isValid() || snapshot.getWidth() <= 0 || snapshot.getHeight() <= 0)
+        return;
+
+    constexpr int kMaxW = 320;
+    constexpr int kMaxH = 180;
+    const double scale = std::min({1.0,
+                                   static_cast<double>(kMaxW) / static_cast<double>(snapshot.getWidth()),
+                                   static_cast<double>(kMaxH) / static_cast<double>(snapshot.getHeight())});
+    const int tw = std::max(1, static_cast<int>(std::round(snapshot.getWidth() * scale)));
+    const int th = std::max(1, static_cast<int>(std::round(snapshot.getHeight() * scale)));
+    const juce::Image scaled = snapshot.rescaled(tw, th, juce::Graphics::highResamplingQuality);
+
+    thumbnailCache_[identifierString] = scaled;
+
+    const auto file = thumbnailFileForKey(identifierString);
+    file.getParentDirectory().createDirectory();
+    juce::FileOutputStream out(file);
+    if (out.openedOk())
+    {
+        out.setPosition(0);
+        out.truncate();
+        juce::PNGImageFormat png;
+        png.writeImageToStream(scaled, out);
+    }
+
+    if (onThumbnailUpdated)
+        onThumbnailUpdated();
+}
+
 bool PluginHost::openInstrumentEditor(int trackIndex, bool toggleIfOpen)
 {
     auto it = trackInstruments_.find(trackIndex);
     if (it == trackInstruments_.end() || it->second.instance == nullptr)
         return false;
-    return openInstanceEditor(it->second.instance.get(), toggleIfOpen);
+    return openInstanceEditor(it->second.instance.get(), it->second.identifierString, toggleIfOpen);
 }
 
 bool PluginHost::openPluginEditor(TargetKind kind, std::uint32_t targetId, int slotIndex, bool toggleIfOpen)
@@ -839,6 +1080,12 @@ bool PluginHost::openPluginEditor(TargetKind kind, std::uint32_t targetId, int s
         if (it != trackChains_.end())
             chain = &it->second;
     }
+    else if (kind == TargetKind::Bus)
+    {
+        auto it = busChains_.find(static_cast<int>(targetId));
+        if (it != busChains_.end())
+            chain = &it->second;
+    }
     else if (kind == TargetKind::Clip)
     {
         auto it = clipChains_.find(targetId);
@@ -849,7 +1096,8 @@ bool PluginHost::openPluginEditor(TargetKind kind, std::uint32_t targetId, int s
     if (chain == nullptr || slotIndex < 0 || slotIndex >= static_cast<int>(chain->size()))
         return false;
 
-    return openInstanceEditor((*chain)[static_cast<std::size_t>(slotIndex)].instance.get(), toggleIfOpen);
+    auto& slot = (*chain)[static_cast<std::size_t>(slotIndex)];
+    return openInstanceEditor(slot.instance.get(), slot.identifierString, toggleIfOpen);
 }
 
 void PluginHost::closeAllEditors()
@@ -863,6 +1111,7 @@ void PluginHost::clearAllChains()
     const juce::SpinLock::ScopedLockType lock(audioLock_);
     clipChains_.clear();
     trackChains_.clear();
+    busChains_.clear();
     trackInstruments_.clear();
     masterChain_.clear();
 }
@@ -993,6 +1242,16 @@ void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, 
         processChain(fxIt->second, left, right, n);
 }
 
+void PluginHost::processBus(int busIndex, float* left, float* right, int numSamples) noexcept
+{
+    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
+    if (!tryLock.isLocked())
+        return;
+    auto it = busChains_.find(busIndex);
+    if (it != busChains_.end())
+        processChain(it->second, left, right, numSamples);
+}
+
 void PluginHost::processMaster(float* left, float* right, int numSamples) noexcept
 {
     const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
@@ -1041,6 +1300,15 @@ int PluginHost::trackLatencySamples(int trackIndex) const noexcept
     if (auto it = trackChains_.find(trackIndex); it != trackChains_.end())
         total += computeChainLatency(it->second);
     return total;
+}
+
+int PluginHost::busLatencySamples(int busIndex) const noexcept
+{
+    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
+    if (!tryLock.isLocked())
+        return 0;
+    auto it = busChains_.find(busIndex);
+    return (it != busChains_.end()) ? computeChainLatency(it->second) : 0;
 }
 
 int PluginHost::masterLatencySamples() const noexcept

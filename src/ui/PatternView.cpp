@@ -1784,6 +1784,87 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     dockPanel_->mixer().onMasterFxClicked = [this]() { openMasterFxDialog(); };
     dockPanel_->mixer().onMasterFxBypass = [this]() { toggleMasterFxBypass(); };
+    dockPanel_->mixer().onAddBus = [this]()
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+        const int newIdx = song_.addBusToPattern(currentPattern_);
+        if (newIdx >= 0)
+        {
+            syncAllTrackMixes();
+            if (auto* pat = song_.findPattern(currentPattern_))
+                engine_.pluginHost().syncFromPattern(*pat);
+            if (dockPanel_ != nullptr)
+                dockPanel_->refreshFromModel();
+            publishSnapshotQuick();
+            if (onShowToast_)
+                onShowToast_("Added Bus " + juce::String(newIdx + 1));
+        }
+    };
+    dockPanel_->mixer().onDeleteBus = [this](int busIndex)
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+        if (song_.removeBusFromPattern(currentPattern_, busIndex))
+        {
+            syncAllTrackMixes();
+            if (auto* pat = song_.findPattern(currentPattern_))
+                engine_.pluginHost().syncFromPattern(*pat);
+            if (dockPanel_ != nullptr)
+                dockPanel_->refreshFromModel();
+            publishSnapshotQuick();
+            if (onShowToast_)
+                onShowToast_("Deleted Bus " + juce::String(busIndex + 1));
+        }
+    };
+    dockPanel_->mixer().onBusMixChanged = [this](int busIndex)
+    {
+        if (const auto* pat = song_.findPattern(currentPattern_))
+        {
+            if (busIndex >= 0 && busIndex < static_cast<int>(pat->buses.size()))
+            {
+                const auto& b = pat->buses[static_cast<std::size_t>(busIndex)];
+                engine_.sequencer().setBusMix(busIndex, b.mix.volume, b.mix.pan, b.muted, b.solo);
+            }
+        }
+        publishSnapshotQuick();
+    };
+    dockPanel_->mixer().onBusFxClicked = [this](int busIndex)
+    {
+        if (dockPanel_ != nullptr)
+        {
+            setDockVisible(true);
+            dockPanel_->showBusFx(busIndex);
+        }
+    };
+    dockPanel_->mixer().onBusFxBypass = [this](int busIndex)
+    {
+        auto* pat = song_.findPattern(currentPattern_);
+        if (pat == nullptr || busIndex < 0 || busIndex >= static_cast<int>(pat->buses.size()))
+            return;
+        auto& chain = pat->buses[static_cast<std::size_t>(busIndex)].fxChain;
+        if (chain.empty())
+            return;
+        if (onPushUndo_)
+            onPushUndo_();
+        const bool allBypassed = std::all_of(chain.begin(), chain.end(), [](const PluginSlot& s) { return s.bypassed; });
+        for (auto& s : chain)
+            s.bypassed = !allBypassed;
+        engine_.pluginHost().syncFromPattern(*pat);
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
+        publishSnapshotQuick();
+    };
+    dockPanel_->mixer().onTrackOutputBusChanged = [this](int trackIndex, int busIndex)
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+        if (song_.setTrackOutputBus(currentPattern_, trackIndex, busIndex))
+        {
+            engine_.sequencer().setTrackOutputBus(trackIndex, busIndex);
+            publishSnapshotQuick();
+        }
+    };
     dockPanel_->mixer().onMasterMixChanged = [this]()
     {
         if (masterBusLane_ != nullptr)
@@ -2870,10 +2951,19 @@ void PatternView::syncAllTrackMixes()
     if (pat == nullptr)
         return;
 
+    const int numBuses = std::min<int>(static_cast<int>(pat->buses.size()), Sequencer::kMaxBuses);
+    engine_.sequencer().setBusCount(numBuses);
+    for (int b = 0; b < numBuses; ++b)
+    {
+        const auto& bus = pat->buses[static_cast<std::size_t>(b)];
+        engine_.sequencer().setBusMix(b, bus.mix.volume, bus.mix.pan, bus.muted, bus.solo);
+    }
+
     for (std::size_t t = 0; t < pat->tracks.size() && t < PlaybackSnapshot::kMaxTrackMixes; ++t)
     {
         const auto& trk = pat->tracks[t];
         engine_.sequencer().setTrackMix(static_cast<int>(t), trk.mix.volume, trk.mix.pan, trk.muted, trk.solo);
+        engine_.sequencer().setTrackOutputBus(static_cast<int>(t), trk.outputBus);
     }
     if (dockPanel_ != nullptr)
         dockPanel_->mixer().refreshFromModel();

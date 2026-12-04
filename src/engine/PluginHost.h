@@ -24,7 +24,8 @@ public:
     {
         Clip,
         Track,
-        Master
+        Master,
+        Bus
     };
 
     PluginHost();
@@ -68,6 +69,15 @@ public:
     /// Closes all open plugin editor windows.
     void closeAllEditors();
 
+    /// Returns a cached preview thumbnail image for a plugin (invalid Image if not yet captured).
+    juce::Image pluginThumbnail(const std::string& identifierString) const;
+
+    /// Saves a downscaled preview thumbnail for `identifierString` to disk and updates the in-memory cache.
+    void savePluginThumbnail(const std::string& identifierString, const juce::Image& snapshot);
+
+    /// Called on the message thread whenever a plugin preview thumbnail is captured or updated.
+    std::function<void()> onThumbnailUpdated;
+
     /// Clears all hosted plugin chains (e.g. when loading a new project).
     void clearAllChains();
 
@@ -76,10 +86,12 @@ public:
     void processTrack(int trackIndex, float* left, float* right, int numSamples) noexcept override;
     void processMidiTrack(int trackIndex, const MidiBlockEvent* events, int numEvents,
                           float* left, float* right, int numSamples) noexcept override;
+    void processBus(int busIndex, float* left, float* right, int numSamples) noexcept override;
     void processMaster(float* left, float* right, int numSamples) noexcept override;
 
     int clipLatencySamples(std::uint32_t clipId) const noexcept override;
     int trackLatencySamples(int trackIndex) const noexcept override;
+    int busLatencySamples(int busIndex) const noexcept override;
     int masterLatencySamples() const noexcept override;
 
 private:
@@ -103,10 +115,12 @@ private:
                                            const std::vector<PluginSlot>& modelChain,
                                            std::vector<std::unique_ptr<juce::AudioPluginInstance>>& newlyCreated);
     void syncMasterChain(const std::vector<PluginSlot>& modelChain);
+    void syncBusChain(int busIndex, const std::vector<PluginSlot>& modelChain);
     void syncTrackChain(int trackIndex, const std::vector<PluginSlot>& modelChain);
     void syncTrackInstrument(int trackIndex, const std::optional<PluginSlot>& modelInst);
     void syncClipChain(std::uint32_t clipId, const std::vector<PluginSlot>& modelChain);
-    bool openInstanceEditor(juce::AudioPluginInstance* instance, bool toggleIfOpen);
+    bool openInstanceEditor(juce::AudioPluginInstance* instance, const std::string& pluginKey, bool toggleIfOpen);
+    static juce::File thumbnailFileForKey(const std::string& identifierString);
     void captureChainStates(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static void syncChainLatencies(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static int computeChainLatency(const std::vector<HostedSlot>& chain) noexcept;
@@ -121,6 +135,7 @@ private:
     mutable juce::SpinLock audioLock_;
     std::unordered_map<std::uint32_t, std::vector<HostedSlot>> clipChains_;
     std::unordered_map<int, std::vector<HostedSlot>> trackChains_;
+    std::unordered_map<int, std::vector<HostedSlot>> busChains_;
     std::unordered_map<int, HostedSlot> trackInstruments_;
     std::vector<HostedSlot> masterChain_;
 
@@ -130,6 +145,7 @@ private:
     juce::MidiBuffer liveMidi_;
 
     std::vector<std::unique_ptr<EditorWindow>> openEditors_;
+    mutable std::unordered_map<std::string, juce::Image> thumbnailCache_;
 
     // Incremental scan state
     bool scanActive_ = false;

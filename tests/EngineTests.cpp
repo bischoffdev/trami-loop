@@ -1488,3 +1488,85 @@ TEST_CASE("Sequencer preview supports initialReadPosition and continuous loopPre
     REQUIRE(seq.isPreviewActive());
     REQUIRE(seq.previewProgress() == Catch::Approx(600.0 / 1000.0).margin(0.01));
 }
+
+TEST_CASE("Bus channels sum routed tracks, apply bus FX/volume/mute/solo, and clean up on removal")
+{
+    constexpr double rate = 44100.0;
+    Song song;
+    song.setBpm(120.0);
+
+    Sample s;
+    s.name = "Tone";
+    s.fileName = "Tone.wav";
+    s.kind = SampleKind::OneShot;
+    s.durationSeconds = 0.5;
+    const auto sid = song.addSample(s);
+
+    auto pat = song.addPattern("BusTest", 1);
+    song.addTrackToPattern(pat, sid); // Track 1
+    song.placeClip(pat, 0, sid, 0);
+    song.placeClip(pat, 1, sid, 0);
+
+    const int bus0 = song.addBusToPattern(pat, "Drums");
+    REQUIRE(bus0 == 0);
+    REQUIRE(song.setTrackOutputBus(pat, 0, bus0));
+    REQUIRE(song.setBusMix(pat, bus0, 0.5f, 0.0f)); // -6 dB on Bus 0
+    // Track 1 stays routed to Master (-1)
+
+    AudioData dc;
+    dc.channels.assign(2, std::vector<float>(2048, 0.4f));
+    SampleBank bank;
+    bank[sid] = std::make_shared<const AudioData>(dc);
+
+    struct BusGainFx final : public AudioPluginProcessor
+    {
+        int busCalls = 0;
+        void processClip(std::uint32_t, float*, float*, int) noexcept override {}
+        void processTrack(int, float*, float*, int) noexcept override {}
+        void processBus(int busIndex, float* l, float* r, int n) noexcept override
+        {
+            if (busIndex == 0)
+            {
+                ++busCalls;
+                for (int i = 0; i < n; ++i)
+                {
+                    l[i] *= 2.0f;
+                    r[i] *= 2.0f;
+                }
+            }
+        }
+        void processMaster(float*, float*, int) noexcept override {}
+    } busFx;
+
+    SnapshotExchange exchange;
+    exchange.publish(SnapshotBuilder::buildPattern(song, pat, bank, rate));
+    Sequencer seq(exchange, rate);
+    seq.setPluginProcessor(&busFx);
+    seq.requestPlaying(true);
+
+    std::vector<float> outL(256, 0.0f), outR(256, 0.0f);
+    seq.process(outL.data(), outR.data(), 256);
+
+    REQUIRE(busFx.busCalls == 1);
+    // Track 0 (0.4) -> Bus 0 FX (*2.0 = 0.8) -> Bus 0 vol (*0.5 = 0.4) + Track 1 (0.4) = 0.8
+    REQUIRE(outL[64] == Catch::Approx(0.8f).margin(0.02f));
+    REQUIRE(seq.busPeakLevels(0).first == Catch::Approx(0.4f).margin(0.02f));
+
+    // Mute Bus 0 -> only Track 1 (0.4) remains
+    seq.setBusMuted(0, true);
+    std::fill(outL.begin(), outL.end(), 0.0f);
+    std::fill(outR.begin(), outR.end(), 0.0f);
+    seq.process(outL.data(), outR.data(), 256);
+    REQUIRE(outL[64] == Catch::Approx(0.4f).margin(0.02f));
+
+    // Solo Bus 0 -> only Track 0 (through Bus 0 = 0.4) is heard, Track 1 is silenced
+    seq.setBusSolo(0, true);
+    std::fill(outL.begin(), outL.end(), 0.0f);
+    std::fill(outR.begin(), outR.end(), 0.0f);
+    seq.process(outL.data(), outR.data(), 256);
+    REQUIRE(outL[64] == Catch::Approx(0.4f).margin(0.02f));
+
+    // Removing Bus 0 resets Track 0's outputBus back to Master (-1)
+    REQUIRE(song.removeBusFromPattern(pat, bus0));
+    REQUIRE(song.trackOutputBus(pat, 0) == -1);
+}

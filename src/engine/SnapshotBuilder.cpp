@@ -158,6 +158,18 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
             anySolo = true;
     }
 
+    snapshot->busCount = std::min<int>(static_cast<int>(p->buses.size()), PlaybackSnapshot::kMaxBuses);
+    bool anyBusSolo = false;
+    for (int b = 0; b < snapshot->busCount; ++b)
+    {
+        const auto& bus = p->buses[static_cast<std::size_t>(b)];
+        snapshot->busMixes[static_cast<std::size_t>(b)] = {
+            bus.mix.volume, bus.mix.pan, bus.muted, bus.solo,
+            std::max(0, bus.latencySamples), activeChainLatencySamples(bus.fxChain)};
+        if (bus.solo && !bus.muted)
+            anyBusSolo = true;
+    }
+
     const double stepDurationSamples = timing.samplesPerStep();
     const std::int64_t patternEndSample = timing.stepToSample(p->lengthSteps());
 
@@ -170,6 +182,7 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
         const int instLat = (trk.instrument.has_value() && !trk.instrument->bypassed)
             ? std::max(0, trk.instrument->latencySamples)
             : 0;
+        const int outBus = (trk.outputBus >= 0 && trk.outputBus < snapshot->busCount) ? trk.outputBus : -1;
         snapshot->trackMixes[t] = {trk.mix.volume, trk.mix.pan, trk.muted, trk.solo,
                                    std::max(0, trk.latencySamples),
                                    instLat + activeChainLatencySamples(trk.fxChain),
@@ -177,9 +190,11 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
                                    trk.isMidi(),
                                    trk.isMidi() && trk.armed,
                                    trk.isMidi() && trk.midiMonitor,
-                                   trk.midiInputChannel};
+                                   trk.midiInputChannel,
+                                   outBus};
 
-        if (anySolo ? (!trk.solo || trk.muted) : trk.muted)
+        const bool busSilenced = (!anySolo && anyBusSolo) && (outBus < 0 || !snapshot->busMixes[static_cast<std::size_t>(outBus)].solo);
+        if (anySolo ? (!trk.solo || trk.muted) : (trk.muted || busSilenced))
             continue;
 
         if (trk.isMidi())
