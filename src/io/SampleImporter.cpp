@@ -131,6 +131,13 @@ std::optional<ImportResult> SampleImporter::importFile(const std::filesystem::pa
     Sample sample;
     sample.name = pathToUtf8(sourceFile.stem());
     sample.fileName = finalFileName;
+    // Reference library files in place (no duplication); the project only embeds them on "Collect All and Save".
+    if (!projectDir.has_value())
+    {
+        std::error_code absEc;
+        const auto absPath = std::filesystem::absolute(sourceFile, absEc);
+        sample.sourcePath = pathToUtf8(absEc ? sourceFile : absPath);
+    }
     sample.kind = kind;
     sample.loopBars = std::max(1, loopBars);
     sample.durationSeconds = static_cast<double>(audio.numFrames()) / targetSampleRate;

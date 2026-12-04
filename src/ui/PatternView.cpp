@@ -40,14 +40,14 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto b = getLocalBounds().toFloat();
-        g.setColour(juce::Colour(0xff141418));
+        g.setColour(Palette::tone(0xff141418));
         g.fillRect(b);
 
         const auto thumb = thumbBounds();
         const bool active = (dragMode_ != DragMode::None || hoverZone_ != DragMode::None);
-        g.setColour(active ? juce::Colour(0xff5a5a68) : juce::Colour(0xff42424d));
+        g.setColour(active ? Palette::tone(0xff5a5a68) : Palette::tone(0xff42424d));
         g.fillRoundedRectangle(thumb, 4.0f);
-        g.setColour(juce::Colours::white.withAlpha(active ? 0.22f : 0.10f));
+        g.setColour(Palette::ink().withAlpha(active ? 0.22f : 0.10f));
         g.drawRoundedRectangle(thumb, 4.0f, 1.0f);
 
         // Draw crisp draggable zoom end-caps at both ends of the thumb
@@ -59,11 +59,11 @@ public:
             const float cy = thumb.getCentreY();
             const float xL = thumb.getX() + 4.5f;
             const float xR = thumb.getRight() - 4.5f;
-            g.setColour(startLit ? Palette::accent : juce::Colours::white.withAlpha(0.55f));
+            g.setColour(startLit ? Palette::accent : Palette::ink().withAlpha(0.55f));
             g.drawVerticalLine(juce::roundToInt(xL), cy - 3.5f, cy + 3.5f);
             g.drawVerticalLine(juce::roundToInt(xL + 2.5f), cy - 2.5f, cy + 2.5f);
 
-            g.setColour(endLit ? Palette::accent : juce::Colours::white.withAlpha(0.55f));
+            g.setColour(endLit ? Palette::accent : Palette::ink().withAlpha(0.55f));
             g.drawVerticalLine(juce::roundToInt(xR), cy - 3.5f, cy + 3.5f);
             g.drawVerticalLine(juce::roundToInt(xR - 2.5f), cy - 2.5f, cy + 2.5f);
         }
@@ -72,11 +72,11 @@ public:
             const float cx = thumb.getCentreX();
             const float yT = thumb.getY() + 4.5f;
             const float yB = thumb.getBottom() - 4.5f;
-            g.setColour(startLit ? Palette::accent : juce::Colours::white.withAlpha(0.55f));
+            g.setColour(startLit ? Palette::accent : Palette::ink().withAlpha(0.55f));
             g.drawHorizontalLine(juce::roundToInt(yT), cx - 3.5f, cx + 3.5f);
             g.drawHorizontalLine(juce::roundToInt(yT + 2.5f), cx - 2.5f, cx + 2.5f);
 
-            g.setColour(endLit ? Palette::accent : juce::Colours::white.withAlpha(0.55f));
+            g.setColour(endLit ? Palette::accent : Palette::ink().withAlpha(0.55f));
             g.drawHorizontalLine(juce::roundToInt(yB), cx - 3.5f, cx + 3.5f);
             g.drawHorizontalLine(juce::roundToInt(yB - 2.5f), cx - 2.5f, cx + 2.5f);
         }
@@ -326,13 +326,13 @@ class PatternView::HeaderCorner : public juce::Component
 
     void paint(juce::Graphics& g) override
     {
-        juce::ColourGradient grad(juce::Colour(0xff34343a), 0.0f, 0.0f, juce::Colour(0xff222226), 0.0f,
+        juce::ColourGradient grad(Palette::tone(0xff34343a), 0.0f, 0.0f, Palette::tone(0xff222226), 0.0f,
                                   static_cast<float>(getHeight()), false);
         g.setGradientFill(grad);
         g.fillRect(getLocalBounds());
-        g.setColour(juce::Colours::white.withAlpha(0.08f));
+        g.setColour(Palette::ink().withAlpha(0.08f));
         g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
-        g.setColour(juce::Colour(0xff141417));
+        g.setColour(Palette::tone(0xff141417));
         g.drawHorizontalLine(getHeight() - 1, 0.0f, static_cast<float>(getWidth()));
         g.drawVerticalLine(getWidth() - 1, 0.0f, static_cast<float>(getHeight()));
     }
@@ -603,11 +603,11 @@ class PatternView::MasterBusLane : public juce::Component
 
         volLabel_.setFont(Typography::bold(9.5f));
         volLabel_.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
-        volLabel_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff16161b));
-        volLabel_.setColour(juce::Label::outlineColourId, juce::Colour(0xff32323c));
-        volLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffd8d8e4));
-        volLabel_.setColour(juce::Label::backgroundWhenEditingColourId, juce::Colour(0xff101015));
-        volLabel_.setColour(juce::Label::textWhenEditingColourId, juce::Colours::white);
+        volLabel_.setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+        volLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+        volLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+        volLabel_.setColour(juce::Label::backgroundWhenEditingColourId, Palette::tone(0xff101015));
+        volLabel_.setColour(juce::Label::textWhenEditingColourId, Palette::ink());
         volLabel_.setJustificationType(juce::Justification::centred);
         volLabel_.setEditable(true, true, false);
         volLabel_.setMouseCursor(juce::MouseCursor::IBeamCursor);
@@ -787,7 +787,7 @@ class PatternView::MasterBusLane : public juce::Component
 
         // 1. Left Master Header
         {
-            juce::ColourGradient hdrGrad(juce::Colour(0xff312c32), 0.0f, 0.0f, juce::Colour(0xff232025), 0.0f,
+            juce::ColourGradient hdrGrad(Palette::tone(0xff312c32), 0.0f, 0.0f, Palette::tone(0xff232025), 0.0f,
                                          static_cast<float>(h), false);
             g.setGradientFill(hdrGrad);
             g.fillRect(0, 0, headerWidth_, h);
@@ -798,12 +798,12 @@ class PatternView::MasterBusLane : public juce::Component
             g.fillRect(0, 0, kStripWidth, h);
 
             // Top & bottom borders
-            g.setColour(juce::Colour(0xff52525b));
+            g.setColour(Palette::tone(0xff52525b));
             g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
-            g.setColour(juce::Colour(0xff141418));
+            g.setColour(Palette::tone(0xff141418));
             g.drawHorizontalLine(h - 1, 0.0f, static_cast<float>(getWidth()));
 
-            g.setColour(juce::Colour(0xfff4f4f8));
+            g.setColour(Palette::tone(0xfff4f4f8));
             g.setFont(Typography::bold(12.5f));
             g.drawText("Master", kStripWidth + 8, 4, std::max(40, headerWidth_ - kStripWidth - 92), 20, juce::Justification::centredLeft, true);
 
@@ -816,7 +816,7 @@ class PatternView::MasterBusLane : public juce::Component
             const float chanH = 3.5f;
             const float gapH = 1.5f;
             const float troughH = chanH * 2.0f + gapH + 2.0f;
-            g.setColour(juce::Colour(0xff111115));
+            g.setColour(Palette::tone(0xff111115));
             g.fillRoundedRectangle(meterX, meterY - 1.0f, meterW, troughH, 2.0f);
 
             auto drawChan = [&](float cy, float level, float hold)
@@ -841,7 +841,7 @@ class PatternView::MasterBusLane : public juce::Component
                     const float hdb = 20.0f * std::log10(std::max(1e-5f, hold));
                     const float hnorm = std::clamp((hdb + 48.0f) / 51.0f, 0.0f, 1.0f);
                     const float hx = meterX + 1.0f + std::max(0.0f, (meterW - 3.0f) * hnorm);
-                    g.setColour(hold >= 0.99f ? juce::Colour(0xffef4444) : juce::Colours::white.withAlpha(0.85f));
+                    g.setColour(hold >= 0.99f ? juce::Colour(0xffef4444) : Palette::ink().withAlpha(0.85f));
                     g.fillRect(hx, cy, 1.8f, chanH);
                 }
             };
@@ -860,18 +860,18 @@ class PatternView::MasterBusLane : public juce::Component
             }
             else
             {
-                g.setColour(juce::Colour(0xff18181d));
+                g.setColour(Palette::tone(0xff18181d));
                 g.fillRoundedRectangle(clipRect, 2.0f);
-                g.setColour(juce::Colour(0xff2c2c34));
+                g.setColour(Palette::tone(0xff2c2c34));
                 g.drawRoundedRectangle(clipRect, 2.0f, 0.8f);
-                g.setColour(juce::Colour(0xff52525e));
+                g.setColour(Palette::tone(0xff52525e));
             }
             g.setFont(Typography::bold(8.0f));
             g.drawText("CLIP", clipRect.toNearestInt(), juce::Justification::centred, false);
         }
 
         // Splitter divider
-        g.setColour(juce::Colour(0xff18181d));
+        g.setColour(Palette::tone(0xff18181d));
         g.fillRect(headerWidth_, 0, splitterWidth_, h);
 
         // 2. Right Master Automation Timeline Lane
@@ -881,14 +881,14 @@ class PatternView::MasterBusLane : public juce::Component
         juce::Graphics::ScopedSaveState save(g);
         g.reduceClipRegion(laneX, 0, laneW, h);
 
-        g.setColour(juce::Colour(0xff1b1b20));
+        g.setColour(Palette::tone(0xff1b1b20));
         g.fillRect(laneX, 0, laneW, h);
-        g.setColour(juce::Colour(0xff52525b));
+        g.setColour(Palette::tone(0xff52525b));
         g.drawHorizontalLine(0, static_cast<float>(laneX), static_cast<float>(laneX + laneW));
 
         // Unity 0 dB center reference dashed line
         const float unityY = valueToY(1.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.10f));
+        g.setColour(Palette::ink().withAlpha(0.10f));
         g.drawHorizontalLine(juce::roundToInt(unityY), static_cast<float>(laneX), static_cast<float>(laneX + laneW));
 
         const auto* pat = song_.findPattern(getPatternId_());
@@ -909,10 +909,10 @@ class PatternView::MasterBusLane : public juce::Component
                 const int bx1 = laneX + grid_.stepToX(static_cast<double>((bar + 1) * spb)) - scrollX_;
                 if ((bar % 2) == 1 && bx1 > bx0)
                 {
-                    g.setColour(juce::Colours::white.withAlpha(0.045f));
+                    g.setColour(Palette::ink().withAlpha(0.045f));
                     g.fillRect(bx0, 1, bx1 - bx0, h - 2);
                 }
-                g.setColour(juce::Colours::white.withAlpha(0.08f));
+                g.setColour(Palette::ink().withAlpha(0.08f));
                 g.drawVerticalLine(bx0, 1.0f, static_cast<float>(h - 1));
             }
         }
@@ -968,15 +968,15 @@ class PatternView::MasterBusLane : public juce::Component
                 const float py = valueToY(pts[static_cast<std::size_t>(i)].value);
                 const bool active = (i == dragPointIndex_);
                 const float r = active ? 4.5f : 3.5f;
-                g.setColour(juce::Colour(0xff141418));
+                g.setColour(Palette::tone(0xff141418));
                 g.fillEllipse(px - r - 1.0f, py - r - 1.0f, (r + 1.0f) * 2.0f, (r + 1.0f) * 2.0f);
-                g.setColour(active ? juce::Colours::white : juce::Colour(0xfffacc15));
+                g.setColour(active ? Palette::ink() : juce::Colour(0xfffacc15));
                 g.fillEllipse(px - r, py - r, r * 2.0f, r * 2.0f);
             }
         }
         else
         {
-            g.setColour(juce::Colours::white.withAlpha(0.24f));
+            g.setColour(Palette::ink().withAlpha(0.24f));
             g.setFont(Typography::regular(11.0f));
             g.drawText("Master Volume Automation - Click to add automation point", laneX + 12, 0, laneW - 24, h,
                        juce::Justification::centredLeft, true);
@@ -1210,11 +1210,11 @@ class PatternView::ResizeSplitter final : public juce::Component, public juce::S
     {
         const auto r = getLocalBounds().toFloat();
         g.setColour(isDragging_ ? Palette::accent.withAlpha(0.45f)
-                                : (isHovered_ ? juce::Colour(0xff42424c) : juce::Colour(0xff18181d)));
+                                : (isHovered_ ? Palette::tone(0xff42424c) : Palette::tone(0xff18181d)));
         g.fillRect(r);
 
         // Subtle centered grip dots / pill
-        g.setColour(isDragging_ ? Palette::accent : (isHovered_ ? juce::Colour(0xffb4b4c2) : juce::Colour(0xff52525e)));
+        g.setColour(isDragging_ ? Palette::accent : (isHovered_ ? Palette::tone(0xffb4b4c2) : Palette::tone(0xff52525e)));
         const float cx = r.getCentreX();
         const float cy = r.getCentreY();
         if (isVertical_)
@@ -1272,6 +1272,85 @@ class PatternView::ResizeSplitter final : public juce::Component, public juce::S
     juce::Point<int> dragStartScreen_;
 };
 
+class PatternView::EdgeDockOpenButton final : public juce::Button
+{
+public:
+    enum class Edge { Left, Right, Bottom };
+
+    EdgeDockOpenButton(Edge edge, const juce::String& tooltip)
+        : juce::Button("EdgeDockOpen"), edge_(edge)
+    {
+        setTooltip(tooltip);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void setLabels(juce::StringArray labels)
+    {
+        if (labels_ != labels)
+        {
+            labels_ = std::move(labels);
+            repaint();
+        }
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto b = getLocalBounds().toFloat();
+        g.setColour(down ? Palette::panelHeader.brighter(0.18f)
+                         : (highlighted ? Palette::panelHeader.brighter(0.08f) : Palette::panelBackground));
+        g.fillRect(b);
+
+        g.setColour(Palette::gridLine);
+        if (edge_ == Edge::Left)
+            g.drawVerticalLine(getWidth() - 1, 0.0f, b.getHeight());
+        else if (edge_ == Edge::Right)
+            g.drawVerticalLine(0, 0.0f, b.getHeight());
+        else
+            g.drawHorizontalLine(0, 0.0f, b.getWidth());
+
+        const float cx = b.getCentreX();
+        const float cy = (edge_ == Edge::Bottom) ? b.getCentreY() : 14.0f;
+        const float r = 3.8f;
+        juce::Path p;
+        if (edge_ == Edge::Left)
+        {
+            p.startNewSubPath(cx - r * 0.45f, cy - r);
+            p.lineTo(cx + r * 0.55f, cy);
+            p.lineTo(cx - r * 0.45f, cy + r);
+        }
+        else if (edge_ == Edge::Right)
+        {
+            p.startNewSubPath(cx + r * 0.45f, cy - r);
+            p.lineTo(cx - r * 0.55f, cy);
+            p.lineTo(cx + r * 0.45f, cy + r);
+        }
+        else
+        {
+            p.startNewSubPath(cx - r, cy + r * 0.45f);
+            p.lineTo(cx, cy - r * 0.55f);
+            p.lineTo(cx + r, cy + r * 0.45f);
+        }
+        g.setColour(highlighted ? Palette::text : Palette::textDim.brighter(0.15f));
+        g.strokePath(p, juce::PathStrokeType(1.65f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+
+        if ((edge_ == Edge::Left || edge_ == Edge::Right) && !labels_.isEmpty())
+        {
+            const juce::String joined = labels_.joinIntoString("  |  ");
+            juce::Graphics::ScopedSaveState ss(g);
+            g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, cx, b.getCentreY() + 10.0f));
+            g.setFont(Typography::bold(11.0f));
+            g.setColour(highlighted ? Palette::text : Palette::textDim);
+            const int span = std::max(80, getHeight() - 40);
+            g.drawText(joined, static_cast<int>(cx) - span / 2, static_cast<int>(b.getCentreY() + 10.0f) - 10,
+                       span, 20, juce::Justification::centred, true);
+        }
+    }
+
+private:
+    Edge edge_;
+    juce::StringArray labels_;
+};
+
 PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchCache)
     : song_(song), engine_(engine), stretchCache_(stretchCache)
 {
@@ -1304,22 +1383,22 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     addAndMakeVisible(saveAsButton_);
 
-    // Per-dock reopen buttons (shown cleanly along the edge only when a dock has tabs and is collapsed)
-    leftDockOpenBtn_.setTooltip("Open Left Dock");
-    leftDockOpenBtn_.onClick = [this]() { showLeftDock_ = true; resized(); };
-    addChildComponent(leftDockOpenBtn_);
+    // Per-dock reopen buttons (sleek vector chevron strips along the edge when collapsed)
+    leftDockOpenBtn_ = std::make_unique<EdgeDockOpenButton>(EdgeDockOpenButton::Edge::Left, "Open Left Dock");
+    leftDockOpenBtn_->onClick = [this]() { showLeftDock_ = true; resized(); };
+    addChildComponent(leftDockOpenBtn_.get());
 
-    rightDockOpenBtn_.setTooltip("Open Right Dock");
-    rightDockOpenBtn_.onClick = [this]() { showRightDock_ = true; resized(); };
-    addChildComponent(rightDockOpenBtn_);
+    rightDockOpenBtn_ = std::make_unique<EdgeDockOpenButton>(EdgeDockOpenButton::Edge::Right, "Open Right Dock");
+    rightDockOpenBtn_->onClick = [this]() { showRightDock_ = true; resized(); };
+    addChildComponent(rightDockOpenBtn_.get());
 
-    bottomDockOpenBtn_.setTooltip("Open Bottom Dock (B)");
-    bottomDockOpenBtn_.onClick = [this]() { setDockVisible(true); };
-    addChildComponent(bottomDockOpenBtn_);
+    bottomDockOpenBtn_ = std::make_unique<EdgeDockOpenButton>(EdgeDockOpenButton::Edge::Bottom, "Open Bottom Dock (B)");
+    bottomDockOpenBtn_->onClick = [this]() { setDockVisible(true); };
+    addChildComponent(bottomDockOpenBtn_.get());
 
     // Song Title (placed above Track Controls in HeaderCorner)
     patternTitle_.setFont(Typography::bold(14.0f));
-    patternTitle_.setColour(juce::Label::textColourId, juce::Colour(0xffeeeef5));
+    patternTitle_.setColour(juce::Label::textColourId, Palette::tone(0xffeeeef5));
     patternTitle_.setJustificationType(juce::Justification::centredLeft);
     patternTitle_.setEditable(false, true, false);
     patternTitle_.setTooltip("Song Name (Double-click to rename)");
@@ -1359,14 +1438,90 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterCombo_.setTooltip("Grid Snap Resolution (1 to 1/32)");
     addAndMakeVisible(rasterCombo_);
 
-    // Add Track / Add MIDI Track Buttons
-    addTrackButton_.setTooltip("Add a new audio track to this song");
-    addTrackButton_.onClick = [this]() { addTrack(); };
+    // Add Track dropdown button (Audio Track / MIDI Track)
+    addTrackButton_.setTooltip("Add a new Audio or MIDI track");
+    addTrackButton_.onClick = [this]()
+    {
+        juce::PopupMenu menu;
+        menu.addItem(1, "Add Audio Track");
+        menu.addItem(2, "Add MIDI Track");
+        juce::Component::SafePointer<PatternView> safeThis(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addTrackButton_),
+                           [safeThis](int res)
+                           {
+                               if (safeThis == nullptr)
+                                   return;
+                               if (res == 1)      safeThis->addTrack();
+                               else if (res == 2) safeThis->addMidiTrack();
+                           });
+    };
     addAndMakeVisible(addTrackButton_);
 
-    addMidiTrackButton_.setTooltip("Add a new MIDI instrument track to this song");
-    addMidiTrackButton_.onClick = [this]() { addMidiTrack(); };
-    addAndMakeVisible(addMidiTrackButton_);
+    // Kept hidden (merged into + Track menu)
+    addMidiTrackButton_.setVisible(false);
+    openProjectButton_.setVisible(false);
+    saveAsButton_.setVisible(false);
+
+    // Compact Options menu button (Auto-Crossfade, Envelope Lock, Ripple Edit, Waveform Scale)
+    optionsButton_.setButtonText("Options " + juce::String::fromUTF8("\xe2\x96\xbe"));
+    optionsButton_.setTooltip("Edit Modes (Auto-Crossfade, Envelope Lock, Ripple Edit) & Waveform Display Scale");
+    optionsButton_.onClick = [this]()
+    {
+        juce::PopupMenu menu;
+        menu.addItem(1, "Auto-Crossfade", true, song_.autoCrossfadeEnabled());
+        menu.addItem(2, "Envelope Lock", true, song_.envelopeLockEnabled());
+        menu.addItem(3, "Ripple Edit", true, song_.rippleEditEnabled());
+        menu.addSeparator();
+
+        juce::PopupMenu waveMenu;
+        const double curGain = waveScaleSlider_.getValue();
+        static constexpr double kScales[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
+        for (int i = 0; i < static_cast<int>(std::size(kScales)); ++i)
+        {
+            const juce::String lbl = juce::String(kScales[i], 1) + "x" + (kScales[i] == 1.0 ? " (Default)" : "");
+            waveMenu.addItem(10 + i, lbl, true, std::abs(curGain - kScales[i]) < 0.08);
+        }
+        menu.addSubMenu("Waveform Scale", waveMenu);
+
+        juce::Component::SafePointer<PatternView> safeThis(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&optionsButton_),
+                           [safeThis](int res)
+                           {
+                               if (safeThis == nullptr)
+                                   return;
+                               if (res == 1)
+                               {
+                                   const bool on = !safeThis->song_.autoCrossfadeEnabled();
+                                   safeThis->song_.setAutoCrossfadeEnabled(on);
+                                   safeThis->syncToolbarTogglesFromSong();
+                                   safeThis->publishSnapshotQuick();
+                                   if (safeThis->grid_ != nullptr) safeThis->grid_->repaint();
+                                   if (safeThis->onShowToast_) safeThis->onShowToast_(on ? "Auto-Crossfade: ON" : "Auto-Crossfade: OFF");
+                               }
+                               else if (res == 2)
+                               {
+                                   const bool on = !safeThis->song_.envelopeLockEnabled();
+                                   safeThis->song_.setEnvelopeLockEnabled(on);
+                                   safeThis->syncToolbarTogglesFromSong();
+                                   if (safeThis->onShowToast_) safeThis->onShowToast_(on ? "Envelope Lock: ON" : "Envelope Lock: OFF");
+                               }
+                               else if (res == 3)
+                               {
+                                   const bool on = !safeThis->song_.rippleEditEnabled();
+                                   safeThis->song_.setRippleEditEnabled(on);
+                                   safeThis->syncToolbarTogglesFromSong();
+                                   if (safeThis->onShowToast_) safeThis->onShowToast_(on ? "Ripple Edit: ON" : "Ripple Edit: OFF");
+                               }
+                               else if (res >= 10 && res < 16)
+                               {
+                                   static constexpr double kVals[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
+                                   const double v = kVals[res - 10];
+                                   safeThis->waveScaleSlider_.setValue(v, juce::sendNotificationSync);
+                                   if (safeThis->onShowToast_) safeThis->onShowToast_("Waveform Scale: " + juce::String(v, 1) + "x");
+                               }
+                           });
+    };
+    addAndMakeVisible(optionsButton_);
 
     // Follow Playhead Toggle
     followToggle_.setFlat(true);
@@ -2084,12 +2239,12 @@ void PatternView::setPattern(PatternId patternId, bool forceReload)
         loopStartStep_ = std::clamp(loopStartStep_, 0, std::max(0, patSteps - 1));
         loopEndStep_ = std::clamp(loopEndStep_, loopStartStep_ + 1, patSteps);
     }
+    trackHeaders_->setPattern(patternId);
+    grid_->setPattern(patternId);
     if (grid_ != nullptr)
         grid_->setLoopRegion(loopStartStep_, loopEndStep_);
     if (onLoopRegionChanged_)
         onLoopRegionChanged_(loopStartStep_, loopEndStep_);
-    trackHeaders_->setPattern(patternId);
-    grid_->setPattern(patternId);
     if (ruler_ != nullptr)
         ruler_->repaint();
     if (!isSamePattern)
@@ -2134,7 +2289,10 @@ void PatternView::ensureDockVisible()
     {
         showBrowser_ = true;
         if (dockPanel_ != nullptr)
+        {
+            dockPanel_->setCollapsed(false);
             dockPanel_->setVisible(true);
+        }
         resized();
     }
 }
@@ -2349,7 +2507,7 @@ void PatternView::setDockVisible(bool visible)
 {
     showBrowser_ = visible;
     if (dockPanel_ != nullptr)
-        dockPanel_->setVisible(showBrowser_);
+        dockPanel_->setCollapsed(!showBrowser_);
     resized();
     if (onDockStateChanged_)
         onDockStateChanged_();
@@ -2371,6 +2529,40 @@ void PatternView::setRightDockWidth(int w)
 {
     rightDockWidth_ = std::clamp(w, 200, 640);
     resized();
+}
+
+void PatternView::setLeftDockVisible(bool visible)
+{
+    showLeftDock_ = visible;
+    resized();
+}
+
+void PatternView::setRightDockVisible(bool visible)
+{
+    showRightDock_ = visible;
+    resized();
+}
+
+void PatternView::setTrackHeaderWidth(int w)
+{
+    trackHeaderWidth_ = std::clamp(w, TrackHeaderList::kMinHeaderWidth, TrackHeaderList::kMaxHeaderWidth);
+    resized();
+}
+
+void PatternView::setRasterSteps(int steps)
+{
+    const int valid = (steps == 32 || steps == 16 || steps == 8 || steps == 4 || steps == 2 || steps == 1) ? steps : 2;
+    rasterCombo_.setSelectedId(valid, juce::dontSendNotification);
+    if (grid_ != nullptr)
+        grid_->setRasterSteps(valid);
+}
+
+void PatternView::setWaveformScale(double scale)
+{
+    const double clamped = std::clamp(scale, 0.5, 4.0);
+    waveScaleSlider_.setValue(clamped, juce::dontSendNotification);
+    if (grid_ != nullptr)
+        grid_->setWaveformDisplayGain(static_cast<float>(clamped));
 }
 
 void PatternView::setFollowPlayhead(bool enabled)
@@ -2728,8 +2920,6 @@ void PatternView::onTimeSignatureChanged()
     {
         loopStartStep_ = 0;
         loopEndStep_ = pat->lengthSteps();
-        if (grid_ != nullptr)
-            grid_->setLoopRegion(loopStartStep_, loopEndStep_);
         if (onLoopRegionChanged_)
             onLoopRegionChanged_(loopStartStep_, loopEndStep_);
     }
@@ -2737,6 +2927,7 @@ void PatternView::onTimeSignatureChanged()
     if (grid_ != nullptr)
     {
         grid_->setPattern(currentPattern_);
+        grid_->setLoopRegion(loopStartStep_, loopEndStep_);
         grid_->resized();
     }
     if (gridViewport_ != nullptr)
@@ -3678,7 +3869,7 @@ void PatternView::markerRenameRequested(int markerId)
             addAndMakeVisible(stepEditor);
 
             saveBtn.setColour(juce::TextButton::buttonColourId, Palette::accent.withAlpha(0.35f));
-            saveBtn.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+            saveBtn.setColour(juce::TextButton::textColourOffId, Palette::ink());
             addAndMakeVisible(saveBtn);
 
             deleteBtn.setColour(juce::TextButton::buttonColourId, Palette::danger.withAlpha(0.28f));
@@ -5394,14 +5585,14 @@ void PatternView::paint(juce::Graphics& g)
 
     constexpr int kToolbarHeight = 42;
     // Sleek dark brushed-metal unified workspace toolbar
-    juce::ColourGradient barGrad(juce::Colour(0xff38383f), 0.0f, 0.0f, juce::Colour(0xff232328), 0.0f,
+    juce::ColourGradient barGrad(Palette::tone(0xff38383f), 0.0f, 0.0f, Palette::tone(0xff232328), 0.0f,
                                  static_cast<float>(kToolbarHeight), false);
     g.setGradientFill(barGrad);
     g.fillRect(0, 0, getWidth(), kToolbarHeight);
 
-    g.setColour(juce::Colours::white.withAlpha(0.08f));
+    g.setColour(Palette::ink().withAlpha(0.08f));
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
-    g.setColour(juce::Colour(0xff141418));
+    g.setColour(Palette::tone(0xff141418));
     g.drawHorizontalLine(kToolbarHeight - 1, 0.0f, static_cast<float>(getWidth()));
 
     // Calm recessed segmented troughs (no nested button borders or loud outlines)
@@ -5412,16 +5603,16 @@ void PatternView::paint(juce::Graphics& g)
         const auto rf = pill.bounds.toFloat();
         g.setColour(juce::Colours::black.withAlpha(0.28f));
         g.fillRoundedRectangle(rf, 5.5f);
-        g.setColour(juce::Colours::white.withAlpha(0.07f));
+        g.setColour(Palette::ink().withAlpha(0.07f));
         g.drawRoundedRectangle(rf.reduced(0.5f), 5.5f, 1.0f);
 
-        g.setColour(juce::Colours::white.withAlpha(0.07f));
+        g.setColour(Palette::ink().withAlpha(0.07f));
         for (int dx : pill.dividerXs)
             g.drawVerticalLine(dx, rf.getY() + 5.0f, rf.getBottom() - 5.0f);
     }
 
     // Subtle vertical separators on the right side
-    g.setColour(juce::Colours::white.withAlpha(0.10f));
+    g.setColour(Palette::ink().withAlpha(0.10f));
     for (int sx : toolbarSepXs_)
         g.drawVerticalLine(sx, 10.0f, static_cast<float>(kToolbarHeight - 10));
 }
@@ -5441,31 +5632,23 @@ void PatternView::resized()
         return pill.reduced(3, 2);
     };
 
-    // Group 1: Project File (Open / Save As)
+    // Group 1: Icon-only Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
     {
-        auto g = makeTrough(62 + 1 + 76);
-        openProjectButton_.setBounds(g.removeFromLeft(62));
+        constexpr int kToolW = 32;
+        auto g = makeTrough(kToolW * 4 + 3);
+        selectToolButton_.setBounds(g.removeFromLeft(kToolW));
         toolbarGroupRects_.back().dividerXs.push_back(g.getX());
         g.removeFromLeft(1);
-        saveAsButton_.setBounds(g.removeFromLeft(64));
+        paintToolButton_.setBounds(g.removeFromLeft(kToolW));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        eraseToolButton_.setBounds(g.removeFromLeft(kToolW));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        splitButton_.setBounds(g.removeFromLeft(kToolW));
     }
 
-    // Group 2: Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
-    {
-        auto g = makeTrough(68 + 1 + 64 + 1 + 64 + 1 + 60);
-        selectToolButton_.setBounds(g.removeFromLeft(68));
-        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
-        g.removeFromLeft(1);
-        paintToolButton_.setBounds(g.removeFromLeft(64));
-        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
-        g.removeFromLeft(1);
-        eraseToolButton_.setBounds(g.removeFromLeft(64));
-        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
-        g.removeFromLeft(1);
-        splitButton_.setBounds(g.removeFromLeft(60));
-    }
-
-    // Group 3: Actions (Join / Marker)
+    // Group 2: Actions (Join / Marker)
     {
         auto g = makeTrough(58 + 1 + 68);
         joinButton_.setBounds(g.removeFromLeft(58));
@@ -5474,35 +5657,17 @@ void PatternView::resized()
         markerButton_.setBounds(g.removeFromLeft(68));
     }
 
-    // Group 4: Edit Modes (X-Fade / Env Lock / Ripple — Soft Violet active)
-    {
-        auto g = makeTrough(68 + 1 + 80 + 1 + 64);
-        autoCrossfadeToggle_.setBounds(g.removeFromLeft(68));
-        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
-        g.removeFromLeft(1);
-        envLockToggle_.setBounds(g.removeFromLeft(80));
-        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
-        g.removeFromLeft(1);
-        rippleEditToggle_.setBounds(g.removeFromLeft(64));
-    }
+    // Group 3: Compact Options dropdown (Edit Modes + Waveform Scale)
+    optionsButton_.setBounds(toolbar.removeFromLeft(82).reduced(0, 2));
 
-    // Right side (clean, borderless controls with subtle hairlines)
-    if (toolbar.getWidth() >= 380)
-    {
-        waveScaleSlider_.setVisible(true);
-        waveScaleLabel_.setVisible(true);
-        waveScaleSlider_.setBounds(toolbar.removeFromRight(76));
-        toolbar.removeFromRight(2);
-        waveScaleLabel_.setBounds(toolbar.removeFromRight(36));
-        toolbar.removeFromRight(8);
-        toolbarSepXs_.push_back(toolbar.getRight());
-        toolbar.removeFromRight(8);
-    }
-    else
-    {
-        waveScaleSlider_.setVisible(false);
-        waveScaleLabel_.setVisible(false);
-    }
+    // Keep legacy inline controls hidden (accessible via File menu & Options menu)
+    openProjectButton_.setVisible(false);
+    saveAsButton_.setVisible(false);
+    autoCrossfadeToggle_.setVisible(false);
+    envLockToggle_.setVisible(false);
+    rippleEditToggle_.setVisible(false);
+    waveScaleSlider_.setVisible(false);
+    waveScaleLabel_.setVisible(false);
 
     // View toggle (Follow — Soft Blue active)
     {
@@ -5529,15 +5694,14 @@ void PatternView::resized()
     constexpr int kSideSplitterW = 6;
 
     // Optional Left and Right Dock zones (each with its own open/close button)
-    constexpr int kEdgeOpenStripW = 20;
-    constexpr int kBottomOpenStripH = 20;
+    constexpr int kEdgeOpenStripW = 24;
     int centerX = 0;
     int rightEdge = getWidth();
 
     const bool hasLeftDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Left));
     if (hasLeftDock && showLeftDock_)
     {
-        leftDockOpenBtn_.setVisible(false);
+        if (leftDockOpenBtn_ != nullptr) leftDockOpenBtn_->setVisible(false);
         const int maxLeftW = std::max(200, getWidth() * 38 / 100);
         const int lw = std::clamp(leftDockWidth_, 200, maxLeftW);
         if (auto* leftDock = dockPanel_->leftDockComponent())
@@ -5558,13 +5722,17 @@ void PatternView::resized()
             dockPanel_->leftDockComponent()->setVisible(false);
         if (leftDockSplitter_ != nullptr)
             leftDockSplitter_->setVisible(false);
-        leftDockOpenBtn_.setVisible(true);
-        leftDockOpenBtn_.setBounds(0, contentY, kEdgeOpenStripW, totalH);
+        if (leftDockOpenBtn_ != nullptr)
+        {
+            leftDockOpenBtn_->setLabels(dockPanel_->tabTitlesInZone(BottomDockPanel::DockZone::Left));
+            leftDockOpenBtn_->setVisible(true);
+            leftDockOpenBtn_->setBounds(0, contentY, kEdgeOpenStripW, totalH);
+        }
         centerX = kEdgeOpenStripW;
     }
     else
     {
-        leftDockOpenBtn_.setVisible(false);
+        if (leftDockOpenBtn_ != nullptr) leftDockOpenBtn_->setVisible(false);
         if (dockPanel_ != nullptr && dockPanel_->leftDockComponent() != nullptr)
             dockPanel_->leftDockComponent()->setVisible(false);
         if (leftDockSplitter_ != nullptr)
@@ -5574,7 +5742,7 @@ void PatternView::resized()
     const bool hasRightDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Right));
     if (hasRightDock && showRightDock_)
     {
-        rightDockOpenBtn_.setVisible(false);
+        if (rightDockOpenBtn_ != nullptr) rightDockOpenBtn_->setVisible(false);
         const int availForRight = std::max(200, (rightEdge - centerX) * 42 / 100);
         const int rw = std::clamp(rightDockWidth_, 200, availForRight);
         if (auto* rightDock = dockPanel_->rightDockComponent())
@@ -5595,13 +5763,17 @@ void PatternView::resized()
             dockPanel_->rightDockComponent()->setVisible(false);
         if (rightDockSplitter_ != nullptr)
             rightDockSplitter_->setVisible(false);
-        rightDockOpenBtn_.setVisible(true);
-        rightDockOpenBtn_.setBounds(rightEdge - kEdgeOpenStripW, contentY, kEdgeOpenStripW, totalH);
+        if (rightDockOpenBtn_ != nullptr)
+        {
+            rightDockOpenBtn_->setLabels(dockPanel_->tabTitlesInZone(BottomDockPanel::DockZone::Right));
+            rightDockOpenBtn_->setVisible(true);
+            rightDockOpenBtn_->setBounds(rightEdge - kEdgeOpenStripW, contentY, kEdgeOpenStripW, totalH);
+        }
         rightEdge -= kEdgeOpenStripW;
     }
     else
     {
-        rightDockOpenBtn_.setVisible(false);
+        if (rightDockOpenBtn_ != nullptr) rightDockOpenBtn_->setVisible(false);
         if (dockPanel_ != nullptr && dockPanel_->rightDockComponent() != nullptr)
             dockPanel_->rightDockComponent()->setVisible(false);
         if (rightDockSplitter_ != nullptr)
@@ -5613,9 +5785,13 @@ void PatternView::resized()
     int timelineH = totalH;
     const bool hasBottomTabs = (dockPanel_ != nullptr &&
                                 dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Bottom));
+    const bool hasBottomBar = (dockPanel_ != nullptr &&
+                               (hasBottomTabs || dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Floating)));
+    if (bottomDockOpenBtn_ != nullptr)
+        bottomDockOpenBtn_->setVisible(false);
+
     if (hasBottomTabs && showBrowser_)
     {
-        bottomDockOpenBtn_.setVisible(false);
         const int maxBrowserH = std::max(140, totalH * 65 / 100);
         const int clampedBrowserH = std::clamp(browserHeight_, 140, maxBrowserH);
         timelineH = std::max(100, totalH - clampedBrowserH - kBrowserSplitterH);
@@ -5625,22 +5801,24 @@ void PatternView::resized()
             browserSplitter_->setVisible(true);
             browserSplitter_->setBounds(centerX, contentY + timelineH, centerW, kBrowserSplitterH);
         }
+        dockPanel_->setCollapsed(false);
         dockPanel_->setVisible(true);
         dockPanel_->setBounds(centerX, contentY + timelineH + kBrowserSplitterH, centerW,
                               std::max(0, totalH - timelineH - kBrowserSplitterH));
     }
-    else if (hasBottomTabs && !showBrowser_)
+    else if (hasBottomBar)
     {
+        // Keep the 28px Bottom Dock tab bar visible along the bottom when collapsed so Explorer / Mixer / MIDI
+        // tabs remain immediately discoverable and clickable in a single click!
         if (browserSplitter_ != nullptr)
             browserSplitter_->setVisible(false);
-        dockPanel_->setVisible(false);
-        timelineH = std::max(100, totalH - kBottomOpenStripH);
-        bottomDockOpenBtn_.setVisible(true);
-        bottomDockOpenBtn_.setBounds(centerX, contentY + timelineH, centerW, kBottomOpenStripH);
+        timelineH = std::max(100, totalH - BottomDockPanel::kTabBarHeight);
+        dockPanel_->setCollapsed(true);
+        dockPanel_->setVisible(true);
+        dockPanel_->setBounds(centerX, contentY + timelineH, centerW, BottomDockPanel::kTabBarHeight);
     }
     else
     {
-        bottomDockOpenBtn_.setVisible(false);
         if (browserSplitter_ != nullptr)
             browserSplitter_->setVisible(false);
         if (dockPanel_ != nullptr)
@@ -5678,15 +5856,11 @@ void PatternView::resized()
     if (headerCorner_ != nullptr)
     {
         headerCorner_->setBounds(centerX, contentY, headerW, PatternGrid::kRulerHeight);
-        constexpr int kAddTrackW = 70;
-        constexpr int kAddMidiW = 58;
-        constexpr int kBtnGap = 4;
-        const int rightBtnsW = kAddTrackW + kBtnGap + kAddMidiW;
-        patternTitle_.setBounds(centerX + 10, contentY + 4, std::max(40, headerW - rightBtnsW - 22), PatternGrid::kRulerHeight - 8);
+        constexpr int kAddTrackW = 76;
+        patternTitle_.setBounds(centerX + 10, contentY + 4, std::max(40, headerW - kAddTrackW - 22), PatternGrid::kRulerHeight - 8);
         patternTitle_.toFront(false);
-        addMidiTrackButton_.setBounds(centerX + headerW - kAddMidiW - 6, contentY + 5, kAddMidiW, PatternGrid::kRulerHeight - 10);
-        addMidiTrackButton_.toFront(false);
-        addTrackButton_.setBounds(centerX + headerW - rightBtnsW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
+        addMidiTrackButton_.setVisible(false);
+        addTrackButton_.setBounds(centerX + headerW - kAddTrackW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
         addTrackButton_.toFront(false);
     }
 
@@ -5728,12 +5902,21 @@ void PatternView::resized()
                 const int finalGridH = std::max(timelineH, neededGridHeight);
                 trackHeaders_->setTrackHeight(grid_->trackHeight());
                 grid_->setSize(std::max(gridW, neededGridWidth), finalGridH);
-    gridViewport_->syncZoomBars();
                 gridViewport_->syncZoomBars();
                 trackHeaders_->setSize(headerW, finalGridH + StudioOneZoomCorner::kThickness);
                 gridViewport_->setViewPosition(std::max(0, juce::roundToInt(static_cast<float>(prevVpX) * scale)),
                                                gridViewport_->getViewPositionY());
                 trackHeadersViewport_->setViewPosition(0, gridViewport_->getViewPositionY());
+                if (ruler_ != nullptr)
+                {
+                    ruler_->setScrollX(gridViewport_->getViewPositionX());
+                    ruler_->repaint();
+                }
+                if (masterBusLane_ != nullptr)
+                {
+                    masterBusLane_->setScrollX(gridViewport_->getViewPositionX());
+                    masterBusLane_->repaint();
+                }
                 return;
             }
         }

@@ -14,6 +14,8 @@ AudioEngine::AudioEngine()
 AudioEngine::~AudioEngine()
 {
     stopTimer();
+    deviceManager_.removeChangeListener(this);
+    saveDeviceSettings();
     deviceManager_.removeMidiInputDeviceCallback({}, this);
     deviceManager_.removeAudioCallback(this);
     deviceManager_.closeAudioDevice();
@@ -27,14 +29,45 @@ AudioEngine::~AudioEngine()
     sequencer_.reset();
 }
 
+juce::File AudioEngine::deviceSettingsFile()
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("TramiLoop")
+        .getChildFile("audio_midi_settings.xml");
+}
+
+void AudioEngine::saveDeviceSettings() const
+{
+    if (auto xml = deviceManager_.createStateXml())
+    {
+        const auto file = deviceSettingsFile();
+        file.getParentDirectory().createDirectory();
+        xml->writeTo(file);
+    }
+}
+
+void AudioEngine::changeListenerCallback(juce::ChangeBroadcaster* source)
+{
+    if (source == &deviceManager_)
+        saveDeviceSettings();
+}
+
 juce::String AudioEngine::start()
 {
-    // Try to open with up to 32 inputs and 2 outputs; fall back to 2 inputs or 0 inputs if no mic available
-    auto error = deviceManager_.initialiseWithDefaultDevices(32, 2);
+    std::unique_ptr<juce::XmlElement> savedXml;
+    const auto settingsFile = deviceSettingsFile();
+    if (settingsFile.existsAsFile())
+        savedXml = juce::XmlDocument::parse(settingsFile);
+    const bool hasSavedState = (savedXml != nullptr);
+
+    // Restore saved Audio/MIDI device setup if present; fall back gracefully if hardware changed
+    auto error = deviceManager_.initialise(32, 2, savedXml.get(), true);
     if (error.isNotEmpty())
+        error = deviceManager_.initialise(2, 2, savedXml.get(), true);
+    if (error.isNotEmpty())
+        error = deviceManager_.initialise(0, 2, savedXml.get(), true);
+    if (error.isNotEmpty() && hasSavedState)
         error = deviceManager_.initialiseWithDefaultDevices(2, 2);
-    if (error.isNotEmpty())
-        error = deviceManager_.initialiseWithDefaultDevices(0, 2);
     if (error.isNotEmpty())
         return error;
 
@@ -49,7 +82,9 @@ juce::String AudioEngine::start()
     pluginHost_.prepareToPlay(sampleRate_, device->getCurrentBufferSizeSamples());
     deviceManager_.addAudioCallback(this);
     deviceManager_.addMidiInputDeviceCallback({}, this);
-    enableAllAvailableMidiInputs();
+    if (!hasSavedState)
+        enableAllAvailableMidiInputs();
+    deviceManager_.addChangeListener(this);
     startTimerHz(10);
     return {};
 }
@@ -162,6 +197,7 @@ void AudioEngine::setMidiInputEnabled(const juce::String& identifier, bool enabl
     if (identifier.isEmpty())
         return;
     deviceManager_.setMidiInputDeviceEnabled(identifier, enabled);
+    saveDeviceSettings();
 }
 
 void AudioEngine::enableAllAvailableMidiInputs()

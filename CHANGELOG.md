@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.6.0] - Unreleased
 
 ### Added
+- Hybrid sample storage: imported library files are referenced in place (no more copying every WAV into the project); recordings, edited waves and slices are still stored in `samples/`. `File → Collect All Samples and Save` makes a project fully self-contained.
+- `File → Find Missing Samples...` searches a folder (recursively) and relinks missing audio; offered automatically when opening a project with missing samples.
 - **MIDI Tracks, External VST3/AU Instruments & Piano Roll / Drum Editor**:
   - Added pure-C++ MIDI track model (`TrackType::Midi`, `MidiNote`, `MidiCCEvent`, per-track `instrument` slot, MIDI input device/channel routing, and per-track `drumMode`), backwards-compatible `.trami` JSON serialization, and offline WAV export support.
   - Added external VST3/AU instrument hosting (`PluginHost`), lock-free `MidiInputQueue`, hardware/virtual MIDI input configuration (`Settings → MIDI Settings...`), live real-time MIDI recording with live note preview on the timeline clip, and live instrument monitoring even when a MIDI track is unarmed.

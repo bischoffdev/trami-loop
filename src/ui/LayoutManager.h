@@ -22,15 +22,43 @@ struct ViewLayout
     juce::String name;
     juce::Rectangle<int> mainWindowBounds;
     bool dockVisible = true;
+    bool leftDockVisible = true;
+    bool rightDockVisible = true;
     int dockHeight = 250;
     int leftDockWidth = 270;
     int rightDockWidth = 270;
+    int trackHeaderWidth = 400;
     juce::String activeDockTab = "explorer";
     juce::String activeLeftTab;
     juce::String activeRightTab;
     bool virtualKeyboardVisible = false;
     juce::Rectangle<int> virtualKeyboardBounds;
     std::map<juce::String, PanelLayoutState> panels;
+};
+
+struct ToolPreferences
+{
+    bool followPlayhead = true;
+    int gridRasterSteps = 2;
+    double waveformScale = 1.0;
+    bool autoCrossfade = true;
+    bool envelopeLock = true;
+    bool rippleEdit = false;
+    bool preCountEnabled = false;
+    bool lightTheme = false;
+
+    bool pianoSnap = true;
+    bool pianoAudition = true;
+    int pianoGridId = 3;
+    int pianoQuantizeModeId = 1;
+    int pianoScaleRootId = 1;
+    int pianoScaleId = 1;
+    bool pianoFold = false;
+
+    juce::String explorerDirectory;
+    bool explorerAutoPreview = true;
+    bool explorerSyncPreview = true;
+    int explorerTreeWidth = 230;
 };
 
 /// Stores and recalls named workspace view configurations (main window bounds,
@@ -42,7 +70,11 @@ public:
     explicit LayoutManager(juce::File storageFile = defaultStorageFile());
 
     static juce::File defaultStorageFile();
+    static juce::File defaultPreferencesFile();
     static std::vector<ViewLayout> builtInPresets();
+
+    static ToolPreferences loadPreferences(juce::File prefsFile = defaultPreferencesFile());
+    static bool savePreferences(const ToolPreferences& prefs, juce::File prefsFile = defaultPreferencesFile());
 
     static juce::var toVar(const ViewLayout& layout);
     static std::optional<ViewLayout> fromVar(const juce::var& v);

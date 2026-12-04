@@ -229,6 +229,86 @@ std::vector<MidiCCEvent> deserializeMidiCC(const juce::var& v)
 }
 } // namespace
 
+int ProjectSerializer::relinkMissingSamples(Song& song, StretchCache& stretchCache, SampleImporter& importer,
+                                            double sampleRate, const std::filesystem::path& searchRoot)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_directory(searchRoot, ec))
+        return 0;
+
+    std::vector<SampleId> missingIds;
+    for (const auto& s : song.samples())
+        if (s.missing)
+            missingIds.push_back(s.id);
+    if (missingIds.empty())
+        return 0;
+
+    auto lower = [](const std::string& str) {
+        return juce::String::fromUTF8(str.c_str()).toLowerCase().toStdString();
+    };
+    auto nameOf = [](const std::filesystem::path& p) {
+        const auto u8 = p.filename().u8string();
+        return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    };
+
+    // Index every supported audio file below searchRoot by lower-case file name.
+    std::unordered_map<std::string, std::filesystem::path> index;
+    for (std::filesystem::recursive_directory_iterator it(
+             searchRoot, std::filesystem::directory_options::skip_permission_denied, ec),
+         end;
+         it != end; it.increment(ec))
+    {
+        if (ec)
+            break;
+        std::error_code fe;
+        if (it->is_regular_file(fe) && importer.isSupportedFormat(it->path()))
+            index.emplace(lower(nameOf(it->path())), it->path());
+    }
+
+    int relinked = 0;
+    for (const auto id : missingIds)
+    {
+        Sample* s = song.findSample(id);
+        if (s == nullptr)
+            continue;
+
+        std::vector<std::string> candidates;
+        if (!s->fileName.empty())
+            candidates.push_back(lower(s->fileName));
+        if (!s->sourcePath.empty())
+            candidates.push_back(lower(nameOf(std::filesystem::path(s->sourcePath))));
+        if (!s->name.empty())
+            candidates.push_back(lower(s->name + ".wav"));
+
+        std::filesystem::path found;
+        for (const auto& c : candidates)
+        {
+            const auto it = index.find(c);
+            if (it != index.end())
+            {
+                found = it->second;
+                break;
+            }
+        }
+        if (found.empty())
+            continue;
+
+        auto audio = importer.loadAudioData(found, sampleRate);
+        if (!audio.has_value() || audio->numFrames() <= 0)
+            continue;
+
+        s->durationSeconds = static_cast<double>(audio->numFrames()) / sampleRate;
+        s->missing = false;
+        const auto abs = std::filesystem::absolute(found, ec);
+        const auto u8 = (ec ? found : abs).u8string();
+        s->sourcePath = std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+        stretchCache.setRawAudio(id, std::make_shared<const AudioData>(std::move(*audio)));
+        stretchCache.invalidateSample(id);
+        ++relinked;
+    }
+    return relinked;
+}
+
 bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretchCache,
                                     const std::filesystem::path& projectDir)
 {
@@ -255,6 +335,12 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
     root->setProperty("patternZoomY", song.patternZoomY());
     root->setProperty("arrangerZoomX", song.arrangerZoomX());
     root->setProperty("arrangerZoomY", song.arrangerZoomY());
+    root->setProperty("loopEnabled", song.loopEnabled());
+    if (song.loopEndStep() > song.loopStartStep())
+    {
+        root->setProperty("loopStartStep", song.loopStartStep());
+        root->setProperty("loopEndStep", song.loopEndStep());
+    }
 
     // 1. Samples
     juce::Array<juce::var> sampleList;
@@ -275,6 +361,8 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
             obj->setProperty("acidBpm", s.acidBpm);
         if (s.missing)
             obj->setProperty("missing", true);
+        if (!s.sourcePath.empty())
+            obj->setProperty("sourcePath", juce::String::fromUTF8(s.sourcePath.c_str()));
         if (!s.stretchMarkers.empty())
         {
             juce::Array<juce::var> markersArr;
@@ -296,7 +384,14 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
 
         // Save raw audio to samples/ folder at its actual in-memory sample rate (and overwrite if an existing file has a mismatched header/duration)
         const auto dest = projectDir / "samples" / s.fileName;
-        if (raw != nullptr && raw->numFrames() > 0)
+        // External library files are referenced in place (no duplication) while they still exist.
+        bool externalAvailable = false;
+        if (!s.sourcePath.empty())
+        {
+            std::error_code extEc;
+            externalAvailable = std::filesystem::is_regular_file(std::filesystem::path(s.sourcePath), extEc);
+        }
+        if (!externalAvailable && raw != nullptr && raw->numFrames() > 0)
         {
             bool needsWrite = !std::filesystem::exists(dest);
             if (!needsWrite)
@@ -521,6 +616,14 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
     const float azy = static_cast<float>(json.getProperty("arrangerZoomY", 1.0));
     song.setArrangerZoom(azx > 0.05f ? azx : 1.0f, azy > 0.05f ? azy : 1.0f);
 
+    if (json.hasProperty("loopEnabled"))
+        song.setLoopEnabled(static_cast<bool>(json.getProperty("loopEnabled", true)));
+    if (json.hasProperty("loopStartStep") && json.hasProperty("loopEndStep"))
+    {
+        song.setLoopRange(static_cast<int>(json.getProperty("loopStartStep", 0)),
+                          static_cast<int>(json.getProperty("loopEndStep", -1)));
+    }
+
     std::unordered_map<std::uint32_t, SampleId> sampleIdMap;
     std::unordered_map<std::uint32_t, PatternId> patternIdMap;
 
@@ -557,19 +660,34 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                 s.comments = sVar["comments"].toString().toStdString();
 
             // Load decoded audio into stretchCache (check samples/ subfolder first, then project directory)
+            if (sVar.hasProperty("sourcePath"))
+                s.sourcePath = sVar["sourcePath"].toString().toStdString();
+
             std::filesystem::path sampleFilePath = baseDir / "samples" / s.fileName;
             std::error_code ec;
+            bool usingExternal = false;
             if (!std::filesystem::exists(sampleFilePath, ec))
             {
                 const auto altPath = baseDir / s.fileName;
                 if (std::filesystem::exists(altPath, ec))
+                {
                     sampleFilePath = altPath;
+                }
+                else if (!s.sourcePath.empty())
+                {
+                    const std::filesystem::path extPath(s.sourcePath);
+                    if (std::filesystem::is_regular_file(extPath, ec))
+                    {
+                        sampleFilePath = extPath;
+                        usingExternal = true;
+                    }
+                }
             }
 
             std::optional<AudioData> audioOpt;
 
             // Detect and auto-repair legacy .trami projects where 48kHz (or device-rate) samples were saved with a 44.1kHz WAV header
-            if (s.durationSeconds > 0.05 && std::filesystem::exists(sampleFilePath, ec))
+            if (!usingExternal && s.durationSeconds > 0.05 && std::filesystem::exists(sampleFilePath, ec))
             {
                 juce::File jSampleFile(juce::String::fromUTF8(sampleFilePath.string().c_str()));
                 juce::WavAudioFormat wavFmt;
@@ -762,6 +880,18 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                                         song.setClipMidiNotes(newPatId, *placedClipId, deserializeMidiNotes(cVar["midiNotes"]));
                                     if (cVar.hasProperty("midiCC"))
                                         song.setClipMidiCC(newPatId, *placedClipId, deserializeMidiCC(cVar["midiCC"]));
+                                    const float gain = static_cast<float>(cVar.getProperty("gain", 1.0f));
+                                    const float fadeIn = static_cast<float>(cVar.getProperty("fadeInSteps", 0.0f));
+                                    const float fadeOut = static_cast<float>(cVar.getProperty("fadeOutSteps", 0.0f));
+                                    if (gain != 1.0f || fadeIn > 0.0f || fadeOut > 0.0f)
+                                        song.setClipEnvelope(newPatId, *placedClipId, gain, fadeIn, fadeOut);
+                                    const int transpose = static_cast<int>(cVar.getProperty("transposeSemitones", 0));
+                                    if (transpose != 0)
+                                        song.setClipTranspose(newPatId, *placedClipId, transpose);
+                                    if (cVar.hasProperty("volumeEnvelope"))
+                                        song.setClipVolumeEnvelope(newPatId, *placedClipId, deserializeEnvelope(cVar["volumeEnvelope"]));
+                                    if (cVar.hasProperty("panEnvelope"))
+                                        song.setClipPanEnvelope(newPatId, *placedClipId, deserializeEnvelope(cVar["panEnvelope"]));
                                     if (cVar.hasProperty("fxChain"))
                                         song.setClipFxChain(newPatId, *placedClipId, deserializeFxChain(cVar["fxChain"]));
                                 }

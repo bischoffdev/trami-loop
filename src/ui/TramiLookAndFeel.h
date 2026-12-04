@@ -1,7 +1,9 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace trami
@@ -21,36 +23,113 @@ inline constexpr std::array<std::uint32_t, 32> kTrackColors = {
     // Row 4: Purples / Pinks / Neutrals
     0xff8b5cf6, 0xffa78bfa, 0xffa855f7, 0xffd946ef, 0xffec4899, 0xfff472b6, 0xff94a3b8, 0xffcbd5e1
 };
-inline const juce::Colour background{0xff1c1c1f};
-inline const juce::Colour surface{0xff2a2a2f};
-inline const juce::Colour panelBackground{0xff222226};
-inline const juce::Colour panelHeader{0xff2f2f35};
-inline const juce::Colour trackHeaderSurface{0xff28282d};
-inline const juce::Colour topBarBackground{0xff2b2b30};
-inline const juce::Colour transportBackground{0xff2b2b30};
-inline const juce::Colour gridFloor{0xff252529};
-inline const juce::Colour gridLaneAlt{0xff2b2b30};
-inline const juce::Colour gridLine{0xff323238};
-inline const juce::Colour gridBeatLine{0xff3a3a42};
-inline const juce::Colour gridBarLine{0xff4a4a54};
-inline const juce::Colour text{0xfff0f0f5};
-inline const juce::Colour textDim{0xffa4a4b0}; // WCAG AA compliant contrast on dark panels
-inline const juce::Colour accent{0xff5ac8fa};
-inline const juce::Colour loopRegion{0xff5ac8fa};
-inline const juce::Colour danger{0xffe53935};
+enum class Theme
+{
+    Dark,
+    Light
+};
 
-inline const juce::Colour patternAccent{0xff5ac8fa};
-inline const juce::Colour patternHeaderBg{0xff2d2d33};
-inline const juce::Colour patternTrackSurface{0xff26262b};
-inline const juce::Colour patternTrackAlt{0xff2c2c32};
+inline Theme currentTheme = Theme::Dark;
+inline bool isLight() noexcept { return currentTheme == Theme::Light; }
 
-inline const juce::Colour arrangerAccent{0xffb388ff};
-inline const juce::Colour arrangerHeaderBg{0xff2a2634};
-inline const juce::Colour arrangerTrackSurface{0xff25222e};
-inline const juce::Colour arrangerTrackAlt{0xff2b2736};
+/// Maps a colour designed for the dark theme into the active theme. Dark: unchanged.
+/// Light: perceptually inverts lightness (HSL) while keeping hue/saturation/alpha, so dark
+/// panels become light panels and light text becomes dark text.
+inline juce::Colour tone(juce::Colour c) noexcept
+{
+    if (!isLight())
+        return c;
+    const float r = c.getFloatRed(), g = c.getFloatGreen(), b = c.getFloatBlue();
+    const float mx = std::max({r, g, b}), mn = std::min({r, g, b});
+    const float l = (mx + mn) * 0.5f;
+    const float d = mx - mn;
+    float h = 0.0f, s = 0.0f;
+    if (d > 1e-6f)
+    {
+        s = d / (1.0f - std::abs(2.0f * l - 1.0f));
+        if (mx == r)
+            h = std::fmod((g - b) / d, 6.0f);
+        else if (mx == g)
+            h = (b - r) / d + 2.0f;
+        else
+            h = (r - g) / d + 4.0f;
+        h /= 6.0f;
+        if (h < 0.0f)
+            h += 1.0f;
+    }
+    return juce::Colour::fromHSL(h, std::min(1.0f, s), 1.0f - l, c.getFloatAlpha());
+}
+inline juce::Colour tone(std::uint32_t argb) noexcept { return tone(juce::Colour(argb)); }
 
-inline const juce::Colour sidebarBackground{0xff1e1e22};
-inline const juce::Colour sidebarHeader{0xff2a2a30};
+/// Relative luminance (WCAG) of a colour, 0..1.
+inline float relativeLuminance(juce::Colour c) noexcept
+{
+    auto lin = [](float v) { return v <= 0.03928f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+    return 0.2126f * lin(c.getFloatRed()) + 0.7152f * lin(c.getFloatGreen()) + 0.0722f * lin(c.getFloatBlue());
+}
+
+/// Strong foreground (replaces Colours::white for text/icons drawn on UI chrome).
+inline juce::Colour ink() noexcept { return isLight() ? juce::Colour(0xff0f1115) : juce::Colours::white; }
+
+/// Text/icon colour with the best contrast on an arbitrary (e.g. track-coloured) fill.
+inline juce::Colour onColour(juce::Colour bg) noexcept
+{
+    const juce::Colour dark(0xff111318);
+    const float L = relativeLuminance(bg.withAlpha(1.0f));
+    const float whiteContrast = 1.05f / (L + 0.05f);
+    const float darkContrast = (L + 0.05f) / (relativeLuminance(dark) + 0.05f);
+    return whiteContrast >= darkContrast ? juce::Colours::white : dark;
+}
+
+#define TRAMI_PALETTE(X) \
+    X(background, 0xff1c1c1f) \
+    X(surface, 0xff2a2a2f) \
+    X(panelBackground, 0xff222226) \
+    X(panelHeader, 0xff2f2f35) \
+    X(trackHeaderSurface, 0xff28282d) \
+    X(topBarBackground, 0xff2b2b30) \
+    X(transportBackground, 0xff2b2b30) \
+    X(gridFloor, 0xff252529) \
+    X(gridLaneAlt, 0xff2b2b30) \
+    X(gridLine, 0xff323238) \
+    X(gridBeatLine, 0xff3a3a42) \
+    X(gridBarLine, 0xff4a4a54) \
+    X(text, 0xfff0f0f5) \
+    X(textDim, 0xffa4a4b0) \
+    X(accent, 0xff5ac8fa) \
+    X(loopRegion, 0xff5ac8fa) \
+    X(danger, 0xffe53935) \
+    X(patternAccent, 0xff5ac8fa) \
+    X(patternHeaderBg, 0xff2d2d33) \
+    X(patternTrackSurface, 0xff26262b) \
+    X(patternTrackAlt, 0xff2c2c32) \
+    X(arrangerAccent, 0xffb388ff) \
+    X(arrangerHeaderBg, 0xff2a2634) \
+    X(arrangerTrackSurface, 0xff25222e) \
+    X(arrangerTrackAlt, 0xff2b2736) \
+    X(sidebarBackground, 0xff1e1e22) \
+    X(sidebarHeader, 0xff2a2a30)
+
+#define TRAMI_DECLARE_COLOUR(name, argb) inline juce::Colour name{argb};
+TRAMI_PALETTE(TRAMI_DECLARE_COLOUR)
+#undef TRAMI_DECLARE_COLOUR
+
+/// Switches every palette colour to the given theme.
+inline void setTheme(Theme t) noexcept
+{
+    currentTheme = t;
+#define TRAMI_ASSIGN_COLOUR(name, argb) name = tone(juce::Colour(argb));
+    TRAMI_PALETTE(TRAMI_ASSIGN_COLOUR)
+#undef TRAMI_ASSIGN_COLOUR
+    if (t == Theme::Light)
+    {
+        accent = juce::Colour(0xff0a7ac2);
+        loopRegion = accent;
+        patternAccent = accent;
+        arrangerAccent = juce::Colour(0xff7043d6);
+        danger = juce::Colour(0xffc62828);
+    }
+}
 } // namespace Palette
 
 /// Consistent, modern, readable typography.
@@ -72,6 +151,9 @@ class TramiLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     TramiLookAndFeel();
+
+    /// Re-applies all palette-derived colours (call after Palette::setTheme()).
+    void refreshColours();
 
     juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
     juce::Font getLabelFont(juce::Label&) override;

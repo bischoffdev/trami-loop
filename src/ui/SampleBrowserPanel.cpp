@@ -128,7 +128,7 @@ public:
             }
             else if (isHovered)
             {
-                g.setColour(juce::Colours::white.withAlpha(0.07f));
+                g.setColour(Palette::ink().withAlpha(0.07f));
                 g.fillRoundedRectangle(cell.toFloat(), 3.0f);
             }
 
@@ -141,7 +141,7 @@ public:
             else
                 drawAudioFileIcon(g, cell.getX() + 4, cell.getCentreY(), isSelected);
 
-            g.setColour(isSelected ? juce::Colours::white : (isDir ? juce::Colour(0xfffde68a) : Palette::text));
+            g.setColour(isSelected ? Palette::onColour(Palette::accent) : (isDir ? juce::Colour(0xfffde68a) : Palette::text));
             g.setFont((isSelected || isDir) ? Typography::bold(14.0f) : Typography::regular(14.0f));
             g.drawText(entry.getFileName(),
                        cell.withTrimmedLeft(22).withTrimmedRight(4),
@@ -333,7 +333,7 @@ private:
         const float fy = static_cast<float>(cy - 6);
 
         // Document page outline
-        g.setColour(selected ? juce::Colour(0xffcbd5e1) : juce::Colour(0xff64748b));
+        g.setColour(selected ? Palette::tone(0xffcbd5e1) : Palette::tone(0xff64748b));
         g.drawRect(fx + 3.0f, fy, 10.0f, 12.0f, 1.0f);
 
         // Speaker triangle on left overlapping page
@@ -350,7 +350,7 @@ private:
         g.fillPath(speaker);
 
         // Tiny sound wave bars inside document
-        g.setColour(selected ? juce::Colours::white.withAlpha(0.85f) : Palette::accent.withAlpha(0.75f));
+        g.setColour(selected ? Palette::onColour(Palette::accent).withAlpha(0.85f) : Palette::accent.withAlpha(0.75f));
         g.drawVerticalLine(x + 9, static_cast<float>(cy - 2), static_cast<float>(cy + 2));
         g.drawVerticalLine(x + 11, static_cast<float>(cy - 4), static_cast<float>(cy + 4));
     }
@@ -746,7 +746,7 @@ void SampleBrowserPanel::startSampleDrag(const juce::File& file)
     juce::Image dragImg(juce::Image::ARGB, imgW, imgH, true);
     {
         juce::Graphics g(dragImg);
-        g.setColour(juce::Colour(0xee161a22));
+        g.setColour(Palette::tone(0xee161a22));
         g.fillRoundedRectangle(0.5f, 0.5f, imgW - 1.0f, imgH - 1.0f, 4.0f);
         g.setColour(Palette::accent);
         g.drawRoundedRectangle(0.5f, 0.5f, imgW - 1.0f, imgH - 1.0f, 4.0f, 1.5f);
@@ -1049,7 +1049,7 @@ void SampleBrowserPanel::paint(juce::Graphics& g)
             {
                 const float playheadX =
                     static_cast<float>(bx) + static_cast<float>(w) * static_cast<float>(previewProgress_);
-                g.setColour(juce::Colours::white);
+                g.setColour(Palette::ink());
                 g.drawVerticalLine(static_cast<int>(playheadX), static_cast<float>(waveformRect_.getY()),
                                    static_cast<float>(waveformRect_.getBottom()));
             }
@@ -1062,6 +1062,20 @@ void SampleBrowserPanel::paint(juce::Graphics& g)
             g.drawText("Waveform Preview", waveformRect_, juce::Justification::centred, false);
         }
     }
+}
+
+void SampleBrowserPanel::applyToolPreferences(const juce::String& dirPath, bool autoPrev, bool syncPrev, int treeW)
+{
+    autoPreviewToggle_.setToggleState(autoPrev, juce::dontSendNotification);
+    syncPreviewToggle_.setToggleState(syncPrev, juce::dontSendNotification);
+    treeWidth_ = std::clamp(treeW, 130, 600);
+    if (dirPath.trim().isNotEmpty())
+    {
+        const juce::File d(dirPath);
+        if (d.isDirectory())
+            selectDirectory(d);
+    }
+    resized();
 }
 
 void SampleBrowserPanel::resized()

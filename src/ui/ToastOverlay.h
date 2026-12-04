@@ -33,7 +33,7 @@ public:
             return;
 
         const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
-        g.setColour(juce::Colour(0xff181f2a).withAlpha(0.96f * alpha_));
+        g.setColour(Palette::tone(0xff181f2a).withAlpha(0.96f * alpha_));
         g.fillRoundedRectangle(bounds, 6.0f);
 
         const auto accentCol = isError_ ? Palette::danger : Palette::accent;
@@ -41,7 +41,7 @@ public:
         g.drawRoundedRectangle(bounds, 6.0f, 1.4f);
 
         g.setFont(Typography::bold(12.5f));
-        g.setColour(juce::Colours::white.withAlpha(alpha_));
+        g.setColour(Palette::ink().withAlpha(alpha_));
         g.drawText(message_, getLocalBounds(), juce::Justification::centred);
     }
 

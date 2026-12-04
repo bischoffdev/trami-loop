@@ -45,9 +45,12 @@ public:
     void openProjectDialog();
     void openProjectFile(const std::filesystem::path& chosen);
     void showExportDialog();
+    void findMissingSamplesDialog();
+    void collectAllAndSave();
     void showSettingsDialog();
     void showMidiSettingsDialog();
     void showKeyboardShortcutsDialog();
+    void setLightTheme(bool light);
     void toggleVirtualMidiKeyboard();
 
     bool isDirty() const noexcept { return isDirty_; }
@@ -102,6 +105,8 @@ private:
         kMenuFileSave,
         kMenuFileSaveAs,
         kMenuFileExport,
+        kMenuFileCollect,
+        kMenuFileFindMissing,
         kMenuFileRecentBase = 1100,
         kMenuFileRecentClear = 1199,
         kMenuEditUndo = 2001,
@@ -120,6 +125,7 @@ private:
         kMenuViewLayoutDeleteBase = 3500,
         kMenuSettingsAudio = 4001,
         kMenuSettingsMidi,
+        kMenuSettingsTheme,
         kMenuHelpShortcuts = 5001
     };
 

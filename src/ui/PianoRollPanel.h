@@ -29,6 +29,16 @@ public:
 
     void setOnPushUndo(std::function<void()> cb) { onPushUndo_ = std::move(cb); }
 
+    bool isSnapEnabled() const noexcept { return snapToggle_.getToggleState(); }
+    bool isAuditionEnabled() const noexcept { return auditionToggle_.getToggleState(); }
+    int gridComboId() const noexcept { return gridCombo_.getSelectedId(); }
+    int quantizeModeId() const noexcept { return quantizeModeCombo_.getSelectedId(); }
+    int scaleRootId() const noexcept { return scaleRootCombo_.getSelectedId(); }
+    int scaleId() const noexcept { return scaleCombo_.getSelectedId(); }
+    bool isFolded() const noexcept { return foldToggle_.getToggleState(); }
+    void applyToolPreferences(bool snap, bool audition, int gridId, int quantizeModeId,
+                              int scaleRootId, int scaleId, bool fold);
+
     void paint(juce::Graphics& g) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
@@ -117,14 +127,22 @@ private:
     MidiChangedCallback onMidiChanged_;
     std::function<void()> onPushUndo_;
 
+    void updateScaleButtonText();
+    void showScaleMenu();
+    void showQuantizeModeMenu();
+
     juce::Label titleLabel_;
     juce::ComboBox modeCombo_;
+    juce::TextButton scaleMenuBtn_{"Scale"};
     juce::ComboBox scaleRootCombo_;
     juce::ComboBox scaleCombo_;
     juce::ToggleButton foldToggle_{"Fold"};
     juce::ComboBox gridCombo_;
     juce::TextButton quantizeBtn_{"Quantize"};
+    juce::TextButton quantizeModeBtn_{};
     juce::ComboBox quantizeModeCombo_;
+    juce::TextButton snapBtn_{"Snap"};
+    juce::TextButton auditionBtn_{"Aud"};
     juce::ToggleButton snapToggle_{"Snap"};
     juce::ToggleButton auditionToggle_{"Audition"};
     juce::TextButton zoomOutBtn_{"-"};

@@ -5,6 +5,11 @@ namespace trami
 
 TramiLookAndFeel::TramiLookAndFeel()
 {
+    refreshColours();
+}
+
+void TramiLookAndFeel::refreshColours()
+{
     setColour(juce::ResizableWindow::backgroundColourId, Palette::background);
     setColour(juce::DocumentWindow::textColourId, Palette::text);
     setColour(juce::Label::textColourId, Palette::text);
@@ -20,9 +25,9 @@ TramiLookAndFeel::TramiLookAndFeel()
     setColour(juce::PopupMenu::highlightedBackgroundColourId, Palette::surface.brighter(0.15f));
     setColour(juce::PopupMenu::highlightedTextColourId, Palette::accent);
 
-    setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xf415181e));
-    setColour(juce::TooltipWindow::outlineColourId, juce::Colour(0xff3e4550));
-    setColour(juce::TooltipWindow::textColourId, juce::Colour(0xfff1f5f9));
+    setColour(juce::TooltipWindow::backgroundColourId, Palette::tone(0xf415181e));
+    setColour(juce::TooltipWindow::outlineColourId, Palette::tone(0xff3e4550));
+    setColour(juce::TooltipWindow::textColourId, Palette::tone(0xfff1f5f9));
 }
 
 juce::Font TramiLookAndFeel::getTextButtonFont(juce::TextButton&, int)
@@ -164,8 +169,12 @@ void TramiLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& but
     constexpr float radius = 5.5f;
     const bool isToggled = button.getToggleState();
 
-    const bool isDefaultSurface = (backgroundColour == Palette::surface ||
-                                   backgroundColour == Palette::surface.brighter(0.04f));
+    auto nearColour = [](juce::Colour a, juce::Colour b) {
+        return std::abs(a.getRed() - b.getRed()) <= 2 && std::abs(a.getGreen() - b.getGreen()) <= 2 &&
+               std::abs(a.getBlue() - b.getBlue()) <= 2;
+    };
+    const bool isDefaultSurface = (nearColour(backgroundColour, Palette::surface) ||
+                                   nearColour(backgroundColour, Palette::surface.brighter(0.04f)));
 
     juce::Colour topCol;
     juce::Colour botCol;
@@ -173,23 +182,23 @@ void TramiLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& but
     {
         if (shouldDrawButtonAsDown)
         {
-            topCol = juce::Colour(0xff232328);
-            botCol = juce::Colour(0xff2e2e34);
+            topCol = Palette::tone(0xff232328);
+            botCol = Palette::tone(0xff2e2e34);
         }
         else if (isToggled)
         {
-            topCol = juce::Colour(0xff38485a);
-            botCol = juce::Colour(0xff273442);
+            topCol = Palette::tone(0xff38485a);
+            botCol = Palette::tone(0xff273442);
         }
         else if (shouldDrawButtonAsHighlighted)
         {
-            topCol = juce::Colour(0xff4c4c54);
-            botCol = juce::Colour(0xff34343b);
+            topCol = Palette::tone(0xff4c4c54);
+            botCol = Palette::tone(0xff34343b);
         }
         else
         {
-            topCol = juce::Colour(0xff424249);
-            botCol = juce::Colour(0xff2b2b31);
+            topCol = Palette::tone(0xff424249);
+            botCol = Palette::tone(0xff2b2b31);
         }
     }
     else
@@ -224,7 +233,7 @@ void TramiLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& but
     // Crisp dark outer border (or accent ring when toggled)
     juce::Colour border = isToggled
                               ? Palette::accent.withAlpha(0.85f)
-                              : (shouldDrawButtonAsHighlighted ? juce::Colour(0xff6a6a76) : juce::Colour(0xff141418));
+                              : (shouldDrawButtonAsHighlighted ? Palette::tone(0xff6a6a76) : Palette::tone(0xff141418));
     g.setColour(border);
     g.drawRoundedRectangle(bounds, radius, isToggled ? 1.3f : 1.0f);
 }
@@ -267,12 +276,12 @@ void TramiLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bo
     const bool isHover = box.isMouseOver();
 
     // Brushed metallic vertical bevel fill (matching toolbar & play bar buttons)
-    const juce::Colour topCol = isButtonDown ? juce::Colour(0xff222227)
-                              : isHover ? juce::Colour(0xff4a4a53)
-                                        : juce::Colour(0xff3e3e46);
-    const juce::Colour botCol = isButtonDown ? juce::Colour(0xff2c2c32)
-                              : isHover ? juce::Colour(0xff32323a)
-                                        : juce::Colour(0xff28282e);
+    const juce::Colour topCol = isButtonDown ? Palette::tone(0xff222227)
+                              : isHover ? Palette::tone(0xff4a4a53)
+                                        : Palette::tone(0xff3e3e46);
+    const juce::Colour botCol = isButtonDown ? Palette::tone(0xff2c2c32)
+                              : isHover ? Palette::tone(0xff32323a)
+                                        : Palette::tone(0xff28282e);
 
     juce::ColourGradient grad(topCol, bounds.getX(), bounds.getY(),
                               botCol, bounds.getX(), bounds.getBottom(), false);
@@ -286,7 +295,7 @@ void TramiLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bo
                              bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
     }
 
-    g.setColour(isHover ? juce::Colour(0xff646470) : juce::Colour(0xff141418));
+    g.setColour(isHover ? Palette::tone(0xff646470) : Palette::tone(0xff141418));
     g.drawRoundedRectangle(bounds, radius, 1.0f);
 
     // Compact crisp chevron arrow on the right
@@ -319,10 +328,10 @@ void TramiLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b
     const bool isOn = button.getToggleState();
 
     // Recessed rounded checkbox
-    g.setColour(isOn ? Palette::accent.withAlpha(0.24f) : juce::Colour(0xff1c1c22));
+    g.setColour(isOn ? Palette::accent.withAlpha(0.24f) : Palette::tone(0xff1c1c22));
     g.fillRoundedRectangle(tickBox, 3.5f);
     g.setColour(isOn ? Palette::accent.withAlpha(0.9f)
-                     : (shouldDrawButtonAsHighlighted ? juce::Colour(0xff787886) : juce::Colour(0xff4c4c58)));
+                     : (shouldDrawButtonAsHighlighted ? Palette::tone(0xff787886) : Palette::tone(0xff4c4c58)));
     g.drawRoundedRectangle(tickBox, 3.5f, 1.2f);
 
     if (isOn)
@@ -331,7 +340,7 @@ void TramiLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b
         tick.startNewSubPath(boxX + boxSz * 0.22f, boxY + boxSz * 0.52f);
         tick.lineTo(boxX + boxSz * 0.44f, boxY + boxSz * 0.74f);
         tick.lineTo(boxX + boxSz * 0.80f, boxY + boxSz * 0.28f);
-        g.setColour(juce::Colours::white);
+        g.setColour(Palette::onColour(Palette::accent));
         g.strokePath(tick, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
@@ -390,7 +399,7 @@ void TramiLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
     // 1. Outer recessed arc track
     juce::Path bgArc;
     bgArc.addCentredArc(cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
-    g.setColour(juce::Colour(0xff4a4f59));
+    g.setColour(Palette::tone(0xff4a4f59));
     g.strokePath(bgArc, juce::PathStrokeType(trackThickness, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
 
     // 2. Active value arc (bipolar from 12 o'clock center for Pan, or from start for unipolar)
@@ -407,11 +416,11 @@ void TramiLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
     // 3. Inner dark circular knob body with crisp light-grey rim
     const float innerR = std::max(2.0f, trackR - trackThickness * 0.65f);
     const bool isHover = slider.isMouseOverOrDragging();
-    g.setColour(isHover ? juce::Colour(0xff383c46) : juce::Colour(0xff2e3139));
+    g.setColour(isHover ? Palette::tone(0xff383c46) : Palette::tone(0xff2e3139));
     g.fillEllipse(cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
 
     const float rimStroke = std::clamp(size * 0.065f, 1.1f, 2.0f);
-    g.setColour(isHover ? juce::Colour(0xffb8bec9) : juce::Colour(0xff969ca6));
+    g.setColour(isHover ? Palette::tone(0xffb8bec9) : Palette::tone(0xff969ca6));
     g.drawEllipse(cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, rimStroke);
 
     // 4. Crisp white radial indicator tick (points straight up at 12 o'clock when centered)
@@ -421,7 +430,7 @@ void TramiLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
     juce::Path tick;
     tick.addRoundedRectangle(-tickW * 0.5f, -innerR + tickTopOffset, tickW, tickLen, tickW * 0.35f);
     tick.applyTransform(juce::AffineTransform::rotation(angle).translated(cx, cy));
-    g.setColour(juce::Colours::white);
+    g.setColour(Palette::ink());
     g.fillPath(tick);
 }
 

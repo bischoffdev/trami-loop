@@ -65,9 +65,9 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        g.setColour(juce::Colour(0xff23272d));
+        g.setColour(Palette::tone(0xff23272d));
         g.fillRect(getLocalBounds());
-        g.setColour(juce::Colour(0xff181a1f));
+        g.setColour(Palette::tone(0xff181a1f));
         g.drawHorizontalLine(getHeight() - 1, 0.0f, static_cast<float>(getWidth()));
         g.drawVerticalLine(getWidth() - 1, 0.0f, static_cast<float>(getHeight()));
         g.setColour(Palette::textDim);

@@ -218,31 +218,132 @@ private:
     std::function<bool(bool)> onKeyStateChanged_;
 };
 
+class BottomDockPanel::DockIconButton final : public juce::Button
+{
+public:
+    enum class Kind
+    {
+        ChevronDown,
+        ChevronUp,
+        ChevronLeft,
+        ChevronRight,
+        PopOut
+    };
+
+    DockIconButton(Kind kind, const juce::String& tooltip)
+        : juce::Button("DockIcon"), kind_(kind)
+    {
+        setTooltip(tooltip);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void setKind(Kind kind)
+    {
+        if (kind_ != kind)
+        {
+            kind_ = kind;
+            repaint();
+        }
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto b = getLocalBounds().toFloat().reduced(1.0f);
+        if (highlighted || down)
+        {
+            g.setColour(down ? Palette::panelHeader.brighter(0.22f) : Palette::panelHeader.brighter(0.12f));
+            g.fillRoundedRectangle(b, 4.0f);
+        }
+
+        const auto strokeCol = !isEnabled()
+            ? Palette::textDim.withAlpha(0.32f)
+            : (highlighted ? Palette::text : Palette::textDim.brighter(0.15f));
+        g.setColour(strokeCol);
+
+        const float cx = b.getCentreX();
+        const float cy = b.getCentreY();
+        const juce::PathStrokeType stroke(1.65f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded);
+
+        if (kind_ == Kind::PopOut)
+        {
+            const float s = 4.2f;
+            juce::Path box;
+            box.startNewSubPath(cx - s + 2.5f, cy - s);
+            box.lineTo(cx - s, cy - s);
+            box.lineTo(cx - s, cy + s);
+            box.lineTo(cx + s, cy + s);
+            box.lineTo(cx + s, cy + s - 2.5f);
+            g.strokePath(box, stroke);
+
+            juce::Path arrow;
+            arrow.startNewSubPath(cx - 1.0f, cy + 1.0f);
+            arrow.lineTo(cx + s + 0.5f, cy - s - 0.5f);
+            arrow.startNewSubPath(cx + 0.6f, cy - s - 0.5f);
+            arrow.lineTo(cx + s + 0.5f, cy - s - 0.5f);
+            arrow.lineTo(cx + s + 0.5f, cy - 0.6f);
+            g.strokePath(arrow, stroke);
+            return;
+        }
+
+        juce::Path p;
+        const float r = 3.6f;
+        if (kind_ == Kind::ChevronDown)
+        {
+            p.startNewSubPath(cx - r, cy - r * 0.45f);
+            p.lineTo(cx, cy + r * 0.55f);
+            p.lineTo(cx + r, cy - r * 0.45f);
+        }
+        else if (kind_ == Kind::ChevronUp)
+        {
+            p.startNewSubPath(cx - r, cy + r * 0.45f);
+            p.lineTo(cx, cy - r * 0.55f);
+            p.lineTo(cx + r, cy + r * 0.45f);
+        }
+        else if (kind_ == Kind::ChevronLeft)
+        {
+            p.startNewSubPath(cx + r * 0.45f, cy - r);
+            p.lineTo(cx - r * 0.55f, cy);
+            p.lineTo(cx + r * 0.45f, cy + r);
+        }
+        else if (kind_ == Kind::ChevronRight)
+        {
+            p.startNewSubPath(cx - r * 0.45f, cy - r);
+            p.lineTo(cx + r * 0.55f, cy);
+            p.lineTo(cx - r * 0.45f, cy + r);
+        }
+        g.strokePath(p, stroke);
+    }
+
+private:
+    Kind kind_;
+};
+
 class BottomDockPanel::SideDockZone final : public juce::Component
 {
 public:
     SideDockZone(BottomDockPanel& owner, DockZone zone)
         : owner_(owner), zone_(zone)
     {
-        detachBtn_.setButtonText(juce::String::fromUTF8("\xe2\x86\x97"));
-        detachBtn_.setTooltip("Detach active panel to floating window");
-        detachBtn_.onClick = [this]()
+        detachBtn_ = std::make_unique<DockIconButton>(DockIconButton::Kind::PopOut,
+                                                      "Detach active panel to floating window");
+        detachBtn_->onClick = [this]()
         {
             if (activeTab_.has_value())
                 owner_.setTabZone(*activeTab_, DockZone::Floating);
         };
-        addAndMakeVisible(detachBtn_);
+        addAndMakeVisible(detachBtn_.get());
 
-        collapseBtn_.setButtonText(zone_ == DockZone::Left ? "<" : ">");
-        collapseBtn_.setTooltip(zone_ == DockZone::Left ? "Close Left Dock" : "Close Right Dock");
-        collapseBtn_.onClick = [this]()
+        collapseBtn_ = std::make_unique<DockIconButton>(
+            zone_ == DockZone::Left ? DockIconButton::Kind::ChevronLeft : DockIconButton::Kind::ChevronRight,
+            zone_ == DockZone::Left ? "Close Left Dock" : "Close Right Dock");
+        collapseBtn_->onClick = [this]()
         {
             if (zone_ == DockZone::Left && owner_.onLeftCollapseRequested)
                 owner_.onLeftCollapseRequested();
             else if (zone_ == DockZone::Right && owner_.onRightCollapseRequested)
                 owner_.onRightCollapseRequested();
         };
-        addAndMakeVisible(collapseBtn_);
+        addAndMakeVisible(collapseBtn_.get());
     }
 
     ~SideDockZone() override
@@ -334,8 +435,8 @@ public:
     void resized() override
     {
         auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTabBarHeight);
-        collapseBtn_.setBounds(topBar.removeFromRight(24).reduced(2, 3));
-        detachBtn_.setBounds(topBar.removeFromRight(24).reduced(2, 3));
+        collapseBtn_->setBounds(topBar.removeFromRight(24).reduced(2, 3));
+        detachBtn_->setBounds(topBar.removeFromRight(24).reduced(2, 3));
 
         const int count = static_cast<int>(tabButtons_.size());
         if (count > 0)
@@ -388,8 +489,8 @@ private:
     std::vector<Tab> tabs_;
     std::vector<std::unique_ptr<DockTabButton>> tabButtons_;
     std::optional<Tab> activeTab_;
-    juce::TextButton detachBtn_;
-    juce::TextButton collapseBtn_;
+    std::unique_ptr<DockIconButton> detachBtn_;
+    std::unique_ptr<DockIconButton> collapseBtn_;
 };
 
 juce::String BottomDockPanel::zoneKey(DockZone zone)
@@ -492,7 +593,31 @@ BottomDockPanel::BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& 
 {
     auto wireTab = [this](DockTabButton* btn, Tab tab)
     {
-        btn->onClick = [this, tab]() { setActiveTab(tab); };
+        btn->onClick = [this, tab]()
+        {
+            if (tabZone(tab) == DockZone::Bottom)
+            {
+                if (collapsed_)
+                {
+                    setActiveTab(tab);
+                    if (onRevealRequested)
+                        onRevealRequested();
+                }
+                else if (activeTab_ == tab)
+                {
+                    if (onCollapseRequested)
+                        onCollapseRequested();
+                }
+                else
+                {
+                    setActiveTab(tab);
+                }
+            }
+            else
+            {
+                setActiveTab(tab);
+            }
+        };
         btn->onDoubleClick = [this, tab]()
         {
             if (isTabDetached(tab))
@@ -527,22 +652,30 @@ BottomDockPanel::BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& 
     contextLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(contextLabel_);
 
-    detachButton_.setButtonText(juce::String::fromUTF8("\xe2\x86\x97"));
-    detachButton_.setTooltip("Detach active panel to floating window");
-    detachButton_.onClick = [this]()
+    detachButton_ = std::make_unique<DockIconButton>(DockIconButton::Kind::PopOut,
+                                                     "Detach active panel to floating window");
+    detachButton_->onClick = [this]()
     {
         if (!isTabDetached(activeTab_))
             detachTab(activeTab_);
     };
-    addAndMakeVisible(detachButton_);
+    addAndMakeVisible(detachButton_.get());
 
-    collapseButton_.setTooltip("Collapse Bottom Dock (B)");
-    collapseButton_.onClick = [this]()
+    collapseButton_ = std::make_unique<DockIconButton>(DockIconButton::Kind::ChevronDown,
+                                                       "Close Bottom Dock (B)");
+    collapseButton_->onClick = [this]()
     {
-        if (onCollapseRequested)
+        if (collapsed_)
+        {
+            if (onRevealRequested)
+                onRevealRequested();
+        }
+        else if (onCollapseRequested)
+        {
             onCollapseRequested();
+        }
     };
-    addAndMakeVisible(collapseButton_);
+    addAndMakeVisible(collapseButton_.get());
 
     // 1. Explorer
     explorer_ = std::make_unique<SampleBrowserPanel>(song_, engine, stretchCache, std::move(onSampleImported));
@@ -982,7 +1115,7 @@ void BottomDockPanel::setActiveTab(Tab tab)
         if (tabZone(t) == DockZone::Bottom)
         {
             if (auto* p = panelForTab(t))
-                p->setVisible(t == tab);
+                p->setVisible(!collapsed_ && t == tab);
         }
     }
 
@@ -1110,6 +1243,43 @@ void BottomDockPanel::setMasterMeterLevels(float l, float r, bool clipped)
         mixer_->setMasterMeterLevels(l, r, clipped);
 }
 
+void BottomDockPanel::setCollapsed(bool collapsed)
+{
+    if (collapsed_ == collapsed)
+        return;
+    collapsed_ = collapsed;
+    if (collapseButton_ != nullptr)
+    {
+        collapseButton_->setKind(collapsed_ ? DockIconButton::Kind::ChevronUp
+                                            : DockIconButton::Kind::ChevronDown);
+        collapseButton_->setTooltip(collapsed_ ? "Open Bottom Dock (B)" : "Close Bottom Dock (B)");
+    }
+    for (int i = 0; i < kTabCount; ++i)
+    {
+        const auto t = static_cast<Tab>(i);
+        if (tabZone(t) == DockZone::Bottom)
+        {
+            if (auto* p = panelForTab(t))
+                p->setVisible(!collapsed_ && t == activeTab_);
+        }
+    }
+    updateTabStyles();
+    resized();
+    repaint();
+}
+
+juce::StringArray BottomDockPanel::tabTitlesInZone(DockZone zone) const
+{
+    juce::StringArray names;
+    for (int i = 0; i < kTabCount; ++i)
+    {
+        const auto t = static_cast<Tab>(i);
+        if (tabZone(t) == zone)
+            names.add(tabTitle(t));
+    }
+    return names;
+}
+
 void BottomDockPanel::updateTabStyles()
 {
     for (int i = 0; i < kTabCount; ++i)
@@ -1121,17 +1291,18 @@ void BottomDockPanel::updateTabStyles()
             const bool showInBottomBar = (zone == DockZone::Bottom || zone == DockZone::Floating);
             btn->setVisible(showInBottomBar);
             btn->setFloating(zone == DockZone::Floating);
-            btn->setActive(zone == DockZone::Bottom && activeTab_ == tab);
+            btn->setActive(!collapsed_ && zone == DockZone::Bottom && activeTab_ == tab);
         }
     }
-    detachButton_.setEnabled(hasTabsInZone(DockZone::Bottom) && tabZone(activeTab_) == DockZone::Bottom);
+    detachButton_->setVisible(!collapsed_);
+    detachButton_->setEnabled(!collapsed_ && hasTabsInZone(DockZone::Bottom) && tabZone(activeTab_) == DockZone::Bottom);
 }
 
 void BottomDockPanel::updateContextLabel()
 {
     if (activeTab_ == Tab::Explorer)
     {
-        contextLabel_.setText("Drag audio files onto tracks", juce::dontSendNotification);
+        contextLabel_.setText({}, juce::dontSendNotification);
     }
     else if (activeTab_ == Tab::Properties)
     {
@@ -1144,7 +1315,7 @@ void BottomDockPanel::updateContextLabel()
         }
         else
         {
-            contextLabel_.setText("No track selected", juce::dontSendNotification);
+            contextLabel_.setText({}, juce::dontSendNotification);
         }
     }
     else if (activeTab_ == Tab::Wave)
@@ -1153,7 +1324,7 @@ void BottomDockPanel::updateContextLabel()
     }
     else if (activeTab_ == Tab::Midi)
     {
-        contextLabel_.setText("Double-click grid to add/delete notes | Drag right edge to resize", juce::dontSendNotification);
+        contextLabel_.setText({}, juce::dontSendNotification);
     }
     else if (activeTab_ == Tab::Mixer)
     {
@@ -1203,8 +1374,8 @@ void BottomDockPanel::resized()
         }
     }
 
-    collapseButton_.setBounds(topBar.removeFromRight(28).reduced(3, 3));
-    detachButton_.setBounds(topBar.removeFromRight(28).reduced(3, 3));
+    collapseButton_->setBounds(topBar.removeFromRight(26).reduced(2, 3));
+    detachButton_->setBounds(topBar.removeFromRight(26).reduced(2, 3));
     topBar.removeFromRight(6);
     contextLabel_.setBounds(topBar.reduced(4, 2));
 

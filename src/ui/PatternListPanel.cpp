@@ -1,4 +1,5 @@
 #include "ui/PatternListPanel.h"
+#include "ui/TramiLookAndFeel.h"
 #include "ui/ArrangerGrid.h"
 
 #include <algorithm>
@@ -302,7 +303,7 @@ void PatternListPanel::startPatternDrag(PatternId id, const juce::String& name)
     juce::Image dragImg(juce::Image::ARGB, imgW, imgH, true);
     {
         juce::Graphics g(dragImg);
-        g.setColour(juce::Colour(0xee1e2633));
+        g.setColour(Palette::tone(0xee1e2633));
         g.fillRoundedRectangle(0.5f, 0.5f, imgW - 1.0f, imgH - 1.0f, 5.0f);
         g.setColour(Palette::accent);
         g.drawRoundedRectangle(0.5f, 0.5f, imgW - 1.0f, imgH - 1.0f, 5.0f, 1.5f);

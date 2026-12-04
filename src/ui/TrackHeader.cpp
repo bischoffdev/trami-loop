@@ -44,12 +44,12 @@ public:
 
             if (col == currentColor_)
             {
-                g.setColour(juce::Colours::white);
+                g.setColour(Palette::ink());
                 g.drawRoundedRectangle(r.expanded(1.0f), 4.5f, 2.0f);
             }
             else if (i == hovered_)
             {
-                g.setColour(juce::Colours::white.withAlpha(0.75f));
+                g.setColour(Palette::ink().withAlpha(0.75f));
                 g.drawRoundedRectangle(r, 4.0f, 1.5f);
             }
             else
@@ -588,11 +588,11 @@ void TrackHeaderList::updateFromModel()
             c.volLabel = std::make_unique<juce::Label>("vol", "0.0dB");
             c.volLabel->setFont(Typography::bold(9.5f));
             c.volLabel->setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
-            c.volLabel->setColour(juce::Label::backgroundColourId, juce::Colour(0xff16161b));
-            c.volLabel->setColour(juce::Label::outlineColourId, juce::Colour(0xff32323c));
-            c.volLabel->setColour(juce::Label::textColourId, juce::Colour(0xffd8d8e4));
-            c.volLabel->setColour(juce::Label::backgroundWhenEditingColourId, juce::Colour(0xff101015));
-            c.volLabel->setColour(juce::Label::textWhenEditingColourId, juce::Colours::white);
+            c.volLabel->setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+            c.volLabel->setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+            c.volLabel->setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+            c.volLabel->setColour(juce::Label::backgroundWhenEditingColourId, Palette::tone(0xff101015));
+            c.volLabel->setColour(juce::Label::textWhenEditingColourId, Palette::ink());
             c.volLabel->setJustificationType(juce::Justification::centred);
             c.volLabel->setEditable(true, true, false);
             c.volLabel->setMouseCursor(juce::MouseCursor::IBeamCursor);
@@ -693,11 +693,11 @@ void TrackHeaderList::updateFromModel()
             c.panLabel = std::make_unique<juce::Label>("pan", "C");
             c.panLabel->setFont(Typography::bold(9.5f));
             c.panLabel->setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
-            c.panLabel->setColour(juce::Label::backgroundColourId, juce::Colour(0xff16161b));
-            c.panLabel->setColour(juce::Label::outlineColourId, juce::Colour(0xff32323c));
-            c.panLabel->setColour(juce::Label::textColourId, juce::Colour(0xffd8d8e4));
-            c.panLabel->setColour(juce::Label::backgroundWhenEditingColourId, juce::Colour(0xff101015));
-            c.panLabel->setColour(juce::Label::textWhenEditingColourId, juce::Colours::white);
+            c.panLabel->setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+            c.panLabel->setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+            c.panLabel->setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+            c.panLabel->setColour(juce::Label::backgroundWhenEditingColourId, Palette::tone(0xff101015));
+            c.panLabel->setColour(juce::Label::textWhenEditingColourId, Palette::ink());
             c.panLabel->setJustificationType(juce::Justification::centred);
             c.panLabel->setEditable(true, true, false);
             c.panLabel->setMouseCursor(juce::MouseCursor::IBeamCursor);
@@ -966,6 +966,7 @@ void TrackHeaderList::updateFromModel()
             }
         }
     }
+    resized();
     repaint();
 }
 
@@ -1018,15 +1019,15 @@ void TrackHeaderList::setTrackHeight(int height)
 
 void TrackHeaderList::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(0xff26262b));
+    g.fillAll(Palette::tone(0xff26262b));
 
     // Header top area (matching brushed-metal ruler)
     {
-        juce::ColourGradient rulerGrad(juce::Colour(0xff34343a), 0.0f, 0.0f,
-                                       juce::Colour(0xff222226), 0.0f, static_cast<float>(PatternGrid::kRulerHeight), false);
+        juce::ColourGradient rulerGrad(Palette::tone(0xff34343a), 0.0f, 0.0f,
+                                       Palette::tone(0xff222226), 0.0f, static_cast<float>(PatternGrid::kRulerHeight), false);
         g.setGradientFill(rulerGrad);
         g.fillRect(0, 0, getWidth(), PatternGrid::kRulerHeight);
-        g.setColour(juce::Colour(0xff141417));
+        g.setColour(Palette::tone(0xff141417));
         g.drawHorizontalLine(PatternGrid::kRulerHeight - 1, 0.0f, static_cast<float>(getWidth()));
     }
 
@@ -1048,18 +1049,18 @@ void TrackHeaderList::paint(juce::Graphics& g)
         const bool isSelected = (selectedTracks_.count(t) > 0);
         // Sleek brushed dark-charcoal track row gradient (brighter when selected)
         const juce::Colour topRow = isSelected
-                                        ? juce::Colour(0xff3e4652)
-                                        : ((t % 2 == 0) ? juce::Colour(0xff36363c) : juce::Colour(0xff323238));
+                                        ? Palette::tone(0xff3e4652)
+                                        : ((t % 2 == 0) ? Palette::tone(0xff36363c) : Palette::tone(0xff323238));
         const juce::Colour botRow = isSelected
-                                        ? juce::Colour(0xff2f3640)
-                                        : ((t % 2 == 0) ? juce::Colour(0xff2b2b30) : juce::Colour(0xff27272c));
+                                        ? Palette::tone(0xff2f3640)
+                                        : ((t % 2 == 0) ? Palette::tone(0xff2b2b30) : Palette::tone(0xff27272c));
         juce::ColourGradient rowGrad(topRow, 0.0f, static_cast<float>(y),
                                      botRow, 0.0f, static_cast<float>(y + trackHeight_), false);
         g.setGradientFill(rowGrad);
         g.fillRect(0, y, getWidth(), trackHeight_);
 
         // Subtle top inner highlight
-        g.setColour(isSelected ? Palette::accent.withAlpha(0.55f) : juce::Colours::white.withAlpha(0.06f));
+        g.setColour(isSelected ? Palette::accent.withAlpha(0.55f) : Palette::ink().withAlpha(0.06f));
         g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
 
         // Clickable left color indicator bar (8px wide; custom track color overrides auto color)
@@ -1086,7 +1087,7 @@ void TrackHeaderList::paint(juce::Graphics& g)
         }
 
         // Horizontal separator between tracks
-        g.setColour(juce::Colour(0xff16161a));
+        g.setColour(Palette::tone(0xff16161a));
         g.drawHorizontalLine(y + trackHeight_ - 1, 0.0f, static_cast<float>(getWidth()));
 
         // Per-Track Live Stereo / Mono Peak Meter bar along the bottom of the track header
@@ -1099,7 +1100,7 @@ void TrackHeaderList::paint(juce::Graphics& g)
             const float troughH = chanH * 2.0f + gapH + 2.0f;
 
             // Dark recessed meter trough (highlighted with red recording border when track is armed)
-            g.setColour(juce::Colour(0xff111115));
+            g.setColour(Palette::tone(0xff111115));
             g.fillRoundedRectangle(meterX, meterY - 1.0f, meterW, troughH, 2.0f);
             if (track.armed)
             {
@@ -1169,12 +1170,13 @@ void TrackHeaderList::paint(juce::Graphics& g)
     }
 
     // Right border dividing from PatternGrid
-    g.setColour(juce::Colour(0xff141418));
+    g.setColour(Palette::tone(0xff141418));
     g.drawVerticalLine(getWidth() - 1, 0.0f, static_cast<float>(getHeight()));
 }
 
 void TrackHeaderList::resized()
 {
+    const auto* pat = song_.findPattern(patternId_);
     const int numTracks = static_cast<int>(controls_.size());
     constexpr int kStripWidth = 14;
 
@@ -1182,22 +1184,24 @@ void TrackHeaderList::resized()
     {
         const int y = PatternGrid::kRulerHeight + t * trackHeight_;
         auto& c = controls_[static_cast<std::size_t>(t)];
+        const bool isArmed = (pat != nullptr && t < static_cast<int>(pat->tracks.size()) &&
+                              pat->tracks[static_cast<std::size_t>(t)].armed);
 
-        // Top row: Clean bold track name + FX + Props + Type + Delete
+        // Top row: Clean bold track name + FX + Type/Instrument (Props & Delete live in right-click menu)
         const int nameX = kStripWidth + 8;
-        const int rightBtnsW = 132;
+        constexpr int rightBtnsW = 90;
         const int nameW = std::max(40, getWidth() - nameX - rightBtnsW);
         c.nameLabel->setBounds(nameX, y + 3, nameW, 20);
         if (c.fxButton != nullptr)
-            c.fxButton->setBounds(getWidth() - 130, y + 3, 26, 19);
-        if (c.propsButton != nullptr)
-            c.propsButton->setBounds(getWidth() - 102, y + 3, 22, 19);
+            c.fxButton->setBounds(getWidth() - 86, y + 3, 26, 19);
         if (c.typeButton != nullptr)
-            c.typeButton->setBounds(getWidth() - 78, y + 3, 50, 19);
+            c.typeButton->setBounds(getWidth() - 56, y + 3, 50, 19);
+        if (c.propsButton != nullptr)
+            c.propsButton->setVisible(false);
         if (c.deleteButton != nullptr)
-            c.deleteButton->setBounds(getWidth() - 24, y + 3, 20, 19);
+            c.deleteButton->setVisible(false);
 
-        // Middle row: [ M | S ]  ( • )   [=== Volume Pill ===]   Pan [==]
+        // Middle row: [ M | S ] (•) [Input only when armed]  [=== Volume ===] [0.0dB]  (Pan) [ C ]
         // Leave bottom 14px free for the live stereo peak meter bar
         const int btnY = y + 26;
         const int btnH = std::clamp(trackHeight_ - 44, 19, 22);
@@ -1206,12 +1210,15 @@ void TrackHeaderList::resized()
         c.soloButton->setBounds(kStripWidth + 30, btnY, 22, btnH);
         c.armButton->setBounds(kStripWidth + 55, btnY, 19, btnH);
         if (c.inputButton != nullptr)
-            c.inputButton->setBounds(kStripWidth + 77, btnY, 84, btnH);
+        {
+            c.inputButton->setVisible(isArmed);
+            if (isArmed)
+                c.inputButton->setBounds(kStripWidth + 77, btnY, 84, btnH);
+        }
 
-        const int slidersX = kStripWidth + 165;
+        const int slidersX = isArmed ? (kStripWidth + 165) : (kStripWidth + 80);
         const int availW = std::max(40, getWidth() - slidersX - 8);
 
-        // Bottom row: [ M | S ] (•) [⚭ Stereo | In 1+2 ▾]  [=== Volume ===] [0.0dB]  [=== Pan ===] [ C ]
         c.volumeSlider->setVisible(true);
         c.volLabel->setVisible(true);
 

@@ -52,8 +52,8 @@ public:
         const float cy = bounds.getCentreY();
         const juce::Colour iconCol =
             (kind_ == Kind::PlayStop)
-                ? (on ? juce::Colours::white : juce::Colour(0xffdcfce7))
-                : (on ? juce::Colour(0xff0b1120) : Palette::text.withAlpha(0.85f));
+                ? (on ? juce::Colours::white : Palette::tone(0xffdcfce7))
+                : (on ? Palette::tone(0xff0b1120) : Palette::text.withAlpha(0.85f));
         g.setColour(iconCol.withMultipliedAlpha(enabled ? 1.0f : 0.4f));
 
         if (kind_ == Kind::PlayStop)
@@ -778,6 +778,9 @@ void WaveEditorPanel::applySampleTrim()
 
     stretchCache_.setRawAudio(sampleId_, std::make_shared<const AudioData>(std::move(trimmed)));
     stretchCache_.invalidateSample(sampleId_);
+    // Edited audio no longer matches the library file: the project now owns it.
+    if (auto* editedSample = song_.findSample(sampleId_))
+        editedSample->sourcePath.clear();
     selStartNorm_ = 0.0;
     selEndNorm_ = 0.0;
     setZoom(1.0);
@@ -838,6 +841,9 @@ void WaveEditorPanel::applySampleDelete()
 
     stretchCache_.setRawAudio(sampleId_, std::make_shared<const AudioData>(std::move(edited)));
     stretchCache_.invalidateSample(sampleId_);
+    // Edited audio no longer matches the library file: the project now owns it.
+    if (auto* editedSample = song_.findSample(sampleId_))
+        editedSample->sourcePath.clear();
     selStartNorm_ = 0.0;
     selEndNorm_ = 0.0;
     syncControlsFromModel();
@@ -869,6 +875,9 @@ void WaveEditorPanel::applySampleSilence()
 
     stretchCache_.setRawAudio(sampleId_, std::make_shared<const AudioData>(std::move(edited)));
     stretchCache_.invalidateSample(sampleId_);
+    // Edited audio no longer matches the library file: the project now owns it.
+    if (auto* editedSample = song_.findSample(sampleId_))
+        editedSample->sourcePath.clear();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -912,6 +921,9 @@ void WaveEditorPanel::applySampleNormalize()
 
     stretchCache_.setRawAudio(sampleId_, std::make_shared<const AudioData>(std::move(edited)));
     stretchCache_.invalidateSample(sampleId_);
+    // Edited audio no longer matches the library file: the project now owns it.
+    if (auto* editedSample = song_.findSample(sampleId_))
+        editedSample->sourcePath.clear();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -960,6 +972,9 @@ void WaveEditorPanel::applySampleGainDb(double db)
 
     stretchCache_.setRawAudio(sampleId_, std::make_shared<const AudioData>(std::move(edited)));
     stretchCache_.invalidateSample(sampleId_);
+    // Edited audio no longer matches the library file: the project now owns it.
+    if (auto* editedSample = song_.findSample(sampleId_))
+        editedSample->sourcePath.clear();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -1009,6 +1024,9 @@ void WaveEditorPanel::applySampleFade(bool fadeIn)
 
     stretchCache_.setRawAudio(sampleId_, std::make_shared<const AudioData>(std::move(edited)));
     stretchCache_.invalidateSample(sampleId_);
+    // Edited audio no longer matches the library file: the project now owns it.
+    if (auto* editedSample = song_.findSample(sampleId_))
+        editedSample->sourcePath.clear();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -1645,7 +1663,7 @@ void WaveEditorPanel::paint(juce::Graphics& g)
     const double viewEnd = std::min(1.0, viewStart + viewSpan);
 
     // Ruler strip at top of waveform
-    g.setColour(juce::Colour(0xff1c2128));
+    g.setColour(Palette::tone(0xff1c2128));
     g.fillRect(waveformRect_.getX() + 1, waveformRect_.getY() + 1, waveformRect_.getWidth() - 2, 16);
 
     g.saveState();
@@ -1719,12 +1737,12 @@ void WaveEditorPanel::paint(juce::Graphics& g)
             const bool leftHot = (hoveredSelEdge_ == 0 || draggingSelEdge_ == 0);
             const bool rightHot = (hoveredSelEdge_ == 1 || draggingSelEdge_ == 1);
 
-            g.setColour(leftHot ? juce::Colours::white : Palette::accent.withAlpha(0.92f));
+            g.setColour(leftHot ? Palette::ink() : Palette::accent.withAlpha(0.92f));
             g.fillRect(sx0 - (leftHot ? 1 : 0), y0, leftHot ? 3 : 2, h);
             if (leftHot)
                 g.fillRoundedRectangle(static_cast<float>(sx0 - 3), static_cast<float>(y0 + h / 2 - 12), 7.0f, 24.0f, 2.0f);
 
-            g.setColour(rightHot ? juce::Colours::white : Palette::accent.withAlpha(0.92f));
+            g.setColour(rightHot ? Palette::ink() : Palette::accent.withAlpha(0.92f));
             g.fillRect(sx1 - (rightHot ? 1 : 0), y0, rightHot ? 3 : 2, h);
             if (rightHot)
                 g.fillRoundedRectangle(static_cast<float>(sx1 - 3), static_cast<float>(y0 + h / 2 - 12), 7.0f, 24.0f, 2.0f);
@@ -1818,7 +1836,7 @@ void WaveEditorPanel::paint(juce::Graphics& g)
                 continue;
             const int mx = juce::roundToInt(normToX(norm));
             const bool isHovered = (static_cast<int>(i) == hoveredMarkerIdx_ || static_cast<int>(i) == draggingMarkerIdx_);
-            const juce::Colour mCol = isHovered ? juce::Colours::white : juce::Colour(0xfff59e0b);
+            const juce::Colour mCol = isHovered ? Palette::ink() : juce::Colour(0xfff59e0b);
 
             g.setColour(mCol.withAlpha(0.88f));
             g.drawVerticalLine(mx, static_cast<float>(waveformRect_.getY() + 14),
@@ -1842,7 +1860,7 @@ void WaveEditorPanel::paint(juce::Graphics& g)
             g.setColour(juce::Colour(0xff22d3ee).withAlpha(isPreviewing_ ? 1.0f : 0.72f));
             g.drawVerticalLine(px, static_cast<float>(waveformRect_.getY() + 1),
                                static_cast<float>(waveformRect_.getBottom() - 2));
-            g.setColour(isPreviewing_ ? juce::Colours::white : juce::Colour(0xff22d3ee));
+            g.setColour(isPreviewing_ ? Palette::ink() : juce::Colour(0xff22d3ee));
             juce::Path head;
             head.startNewSubPath(static_cast<float>(px - 5), static_cast<float>(waveformRect_.getY() + 1));
             head.lineTo(static_cast<float>(px + 5), static_cast<float>(waveformRect_.getY() + 1));

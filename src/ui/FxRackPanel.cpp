@@ -66,7 +66,7 @@ public:
             }
             else if (isHov)
             {
-                g.setColour(juce::Colours::white.withAlpha(0.06f));
+                g.setColour(Palette::ink().withAlpha(0.06f));
                 g.fillRect(row);
             }
 
@@ -238,9 +238,9 @@ public:
 
         // Brushed hardware module faceplate
         juce::ColourGradient grad(
-            slot_.bypassed ? juce::Colour(0xff25252b) : juce::Colour(0xff30313a),
+            slot_.bypassed ? Palette::tone(0xff25252b) : Palette::tone(0xff30313a),
             0.0f, b.getY(),
-            slot_.bypassed ? juce::Colour(0xff1c1c21) : juce::Colour(0xff22232a),
+            slot_.bypassed ? Palette::tone(0xff1c1c21) : Palette::tone(0xff22232a),
             0.0f, b.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(b, 6.0f);
@@ -470,7 +470,7 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
     pdcToggleButton_.setClickingTogglesState(true);
     pdcToggleButton_.setToggleState(!song_.pdcEnabled(), juce::dontSendNotification);
     pdcToggleButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffb45309));
-    pdcToggleButton_.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+    pdcToggleButton_.setColour(juce::TextButton::textColourOnId, Palette::onColour(juce::Colour(0xffb45309)));
     pdcToggleButton_.setTooltip("Low-Latency Mode: Temporarily turns off automatic Plugin Delay Compensation (PDC) so live recording feels responsive.");
     pdcToggleButton_.onClick = [this]()
     {
@@ -489,7 +489,7 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
 
     bypassAllButton_.setClickingTogglesState(true);
     bypassAllButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffb45309));
-    bypassAllButton_.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+    bypassAllButton_.setColour(juce::TextButton::textColourOnId, Palette::onColour(juce::Colour(0xffb45309)));
     bypassAllButton_.setTooltip("Bypass or enable all plugins in this FX chain");
     bypassAllButton_.onClick = [this]()
     {

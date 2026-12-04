@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/TramiLookAndFeel.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace trami
@@ -86,7 +88,7 @@ int channelCount(const juce::StringArray& deviceNames);
 namespace DAWTrackIcons
 {
 void drawTrackFoldChevron(juce::Graphics& g, float cx, float cy, float size = 7.0f);
-void drawAudioWaveformIcon(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour colour = juce::Colour(0xff9aa0aa));
+void drawAudioWaveformIcon(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour colour = Palette::tone(0xff9aa0aa));
 } // namespace DAWTrackIcons
 
 namespace DAWLoopRuler

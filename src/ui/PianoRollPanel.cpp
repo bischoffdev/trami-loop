@@ -31,8 +31,7 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
         const bool drum = isDrumMode();
         if (trackIndex_ >= 0)
             song_.setPatternTrackDrumMode(patternId_, trackIndex_, drum);
-        scaleRootCombo_.setVisible(!drum);
-        scaleCombo_.setVisible(!drum);
+        updateScaleButtonText();
         rebuildVisibleRows();
         centerScrollOnClipNotes();
         resized();
@@ -40,19 +39,14 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     };
     addAndMakeVisible(modeCombo_);
 
+    // Backing state combos/toggles kept hidden; controlled via compact Scale / Quantize / Snap / Aud buttons
     static constexpr const char* kRootNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     for (int i = 0; i < 12; ++i)
         scaleRootCombo_.addItem(kRootNames[i], i + 1);
     const int initialRoot = ((song_.projectRootNote() % 12) + 12) % 12;
     scaleRootCombo_.setSelectedId(initialRoot + 1, juce::dontSendNotification);
-    scaleRootCombo_.setTooltip("Scale root note for highlighting & folding");
-    scaleRootCombo_.onChange = [this]() {
-        rebuildVisibleRows();
-        repaint();
-    };
-    addAndMakeVisible(scaleRootCombo_);
 
-    scaleCombo_.addItem("Scale: Off", 1);
+    scaleCombo_.addItem("Off", 1);
     scaleCombo_.addItem("Major", 2);
     scaleCombo_.addItem("Minor", 3);
     scaleCombo_.addItem("Dorian", 4);
@@ -62,27 +56,20 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     scaleCombo_.addItem("Pent. Min", 8);
     scaleCombo_.addItem("Blues", 9);
     scaleCombo_.setSelectedId(1, juce::dontSendNotification);
-    scaleCombo_.setTooltip("Highlight scale rows (enable Fold to hide out-of-scale rows)");
-    scaleCombo_.onChange = [this]() {
-        rebuildVisibleRows();
-        repaint();
-    };
-    addAndMakeVisible(scaleCombo_);
 
     foldToggle_.setToggleState(false, juce::dontSendNotification);
-    foldToggle_.setTooltip("Fold rows: hide out-of-scale rows (when a Scale is active) or unused rows");
-    foldToggle_.onClick = [this]() {
-        rebuildVisibleRows();
-        centerScrollOnClipNotes();
-        repaint();
-    };
-    addAndMakeVisible(foldToggle_);
+
+    scaleMenuBtn_.setTooltip("Scale Highlighting & Fold Mode (in Drum Mode, toggles Fold to used rows)");
+    scaleMenuBtn_.onClick = [this]() { showScaleMenu(); };
+    addAndMakeVisible(scaleMenuBtn_);
+    updateScaleButtonText();
 
     gridCombo_.addItem("1/4", 1);
     gridCombo_.addItem("1/8", 2);
     gridCombo_.addItem("1/16", 3);
     gridCombo_.addItem("1/32", 4);
     gridCombo_.setSelectedId(3, juce::dontSendNotification);
+    gridCombo_.setTooltip("Piano Roll Grid Resolution");
     gridCombo_.onChange = [this]() {
         const int id = gridCombo_.getSelectedId();
         const double beatSteps = static_cast<double>(std::max(1, song_.stepsPerBeat()));
@@ -94,7 +81,7 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     };
     addAndMakeVisible(gridCombo_);
 
-    quantizeBtn_.setTooltip("Quantize selected notes (or all notes) directly using the selected Grid & Mode (Q)");
+    quantizeBtn_.setTooltip("Quantize selected notes (or all notes) directly (Q)");
     quantizeBtn_.onClick = [this]() { applyCurrentQuantize(); };
     addAndMakeVisible(quantizeBtn_);
 
@@ -102,31 +89,159 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     quantizeModeCombo_.addItem("Starts + Len", 2);
     quantizeModeCombo_.addItem("50% Human", 3);
     quantizeModeCombo_.setSelectedId(1, juce::dontSendNotification);
-    quantizeModeCombo_.setTooltip("Quantize mode used by the Quantize button and Q shortcut");
-    addAndMakeVisible(quantizeModeCombo_);
+
+    quantizeModeBtn_.setButtonText(juce::String::fromUTF8("\xe2\x96\xbe"));
+    quantizeModeBtn_.setTooltip("Choose Quantize Mode (Starts / Starts + Lengths / 50% Human)");
+    quantizeModeBtn_.onClick = [this]() { showQuantizeModeMenu(); };
+    addAndMakeVisible(quantizeModeBtn_);
 
     snapToggle_.setToggleState(true, juce::dontSendNotification);
-    snapToggle_.setTooltip("Snap notes to grid when moving/resizing (hold Shift to temporarily bypass)");
-    addAndMakeVisible(snapToggle_);
+    snapBtn_.setClickingTogglesState(true);
+    snapBtn_.setToggleState(true, juce::dontSendNotification);
+    snapBtn_.setColour(juce::TextButton::buttonOnColourId, Palette::accent.withAlpha(0.32f));
+    snapBtn_.setColour(juce::TextButton::textColourOnId, Palette::accent);
+    snapBtn_.setTooltip("Snap notes to grid when moving/resizing (hold Shift to temporarily bypass)");
+    snapBtn_.onClick = [this]() {
+        snapToggle_.setToggleState(snapBtn_.getToggleState(), juce::dontSendNotification);
+    };
+    addAndMakeVisible(snapBtn_);
 
     auditionToggle_.setToggleState(true, juce::dontSendNotification);
-    addAndMakeVisible(auditionToggle_);
-
-    zoomOutBtn_.setTooltip("Zoom Out (or drag up/down in measure ruler)");
-    zoomOutBtn_.onClick = [this]() {
-        const auto gArea = gridArea();
-        zoomAroundX(pixelsPerStep_ * 0.78f, static_cast<float>(gArea.getCentreX()));
+    auditionBtn_.setClickingTogglesState(true);
+    auditionBtn_.setToggleState(true, juce::dontSendNotification);
+    auditionBtn_.setColour(juce::TextButton::buttonOnColourId, Palette::accent.withAlpha(0.32f));
+    auditionBtn_.setColour(juce::TextButton::textColourOnId, Palette::accent);
+    auditionBtn_.setTooltip("Audition notes when clicking keys or placing/dragging notes");
+    auditionBtn_.onClick = [this]() {
+        auditionToggle_.setToggleState(auditionBtn_.getToggleState(), juce::dontSendNotification);
     };
-    zoomInBtn_.setTooltip("Zoom In (or drag up/down in measure ruler)");
-    zoomInBtn_.onClick = [this]() {
-        const auto gArea = gridArea();
-        zoomAroundX(pixelsPerStep_ * 1.28f, static_cast<float>(gArea.getCentreX()));
-    };
-    addAndMakeVisible(zoomOutBtn_);
-    addAndMakeVisible(zoomInBtn_);
+    addAndMakeVisible(auditionBtn_);
 
     rebuildVisibleRows();
     startTimerHz(30);
+}
+
+void PianoRollPanel::updateScaleButtonText()
+{
+    const bool folded = foldToggle_.getToggleState();
+    if (isDrumMode())
+    {
+        scaleMenuBtn_.setButtonText(folded ? "Fold: ON" : "Fold");
+        scaleMenuBtn_.setColour(juce::TextButton::buttonColourId,
+                                folded ? Palette::accent.withAlpha(0.28f) : Palette::surface);
+        scaleMenuBtn_.setColour(juce::TextButton::textColourOffId,
+                                folded ? Palette::accent : Palette::text);
+        return;
+    }
+
+    const int scaleId = scaleCombo_.getSelectedId();
+    const bool active = (scaleId > 1 || folded);
+    juce::String txt;
+    if (scaleId > 1)
+    {
+        txt = scaleRootCombo_.getText() + " " + scaleCombo_.getText();
+        if (folded)
+            txt += " [F]";
+    }
+    else if (folded)
+    {
+        txt = "Fold: ON";
+    }
+    else
+    {
+        txt = "Scale " + juce::String::fromUTF8("\xe2\x96\xbe");
+    }
+    scaleMenuBtn_.setButtonText(txt);
+    scaleMenuBtn_.setColour(juce::TextButton::buttonColourId,
+                            active ? Palette::accent.withAlpha(0.26f) : Palette::surface);
+    scaleMenuBtn_.setColour(juce::TextButton::textColourOffId,
+                            active ? Palette::accent : Palette::text);
+}
+
+void PianoRollPanel::showScaleMenu()
+{
+    if (isDrumMode())
+    {
+        foldToggle_.setToggleState(!foldToggle_.getToggleState(), juce::dontSendNotification);
+        updateScaleButtonText();
+        rebuildVisibleRows();
+        centerScrollOnClipNotes();
+        repaint();
+        return;
+    }
+
+    juce::PopupMenu menu;
+    menu.addItem(100, "Fold Rows (Hide Out-of-Scale / Unused)", true, foldToggle_.getToggleState());
+    menu.addSeparator();
+
+    juce::PopupMenu rootMenu;
+    for (int i = 1; i <= scaleRootCombo_.getNumItems(); ++i)
+        rootMenu.addItem(200 + i, scaleRootCombo_.getItemText(i - 1), true, scaleRootCombo_.getSelectedId() == i);
+    menu.addSubMenu("Root Note (" + scaleRootCombo_.getText() + ")", rootMenu);
+    menu.addSeparator();
+
+    for (int i = 1; i <= scaleCombo_.getNumItems(); ++i)
+        menu.addItem(300 + i, scaleCombo_.getItemText(i - 1), true, scaleCombo_.getSelectedId() == i);
+
+    juce::Component::SafePointer<PianoRollPanel> safeThis(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&scaleMenuBtn_),
+                       [safeThis](int res)
+                       {
+                           if (safeThis == nullptr || res == 0)
+                               return;
+                           if (res == 100)
+                           {
+                               safeThis->foldToggle_.setToggleState(!safeThis->foldToggle_.getToggleState(), juce::dontSendNotification);
+                               safeThis->rebuildVisibleRows();
+                               safeThis->centerScrollOnClipNotes();
+                           }
+                           else if (res >= 201 && res <= 212)
+                           {
+                               safeThis->scaleRootCombo_.setSelectedId(res - 200, juce::dontSendNotification);
+                               safeThis->rebuildVisibleRows();
+                           }
+                           else if (res >= 301 && res <= 320)
+                           {
+                               safeThis->scaleCombo_.setSelectedId(res - 300, juce::dontSendNotification);
+                               safeThis->rebuildVisibleRows();
+                           }
+                           safeThis->updateScaleButtonText();
+                           safeThis->resized();
+                           safeThis->repaint();
+                       });
+}
+
+void PianoRollPanel::showQuantizeModeMenu()
+{
+    juce::PopupMenu menu;
+    for (int i = 1; i <= quantizeModeCombo_.getNumItems(); ++i)
+        menu.addItem(i, quantizeModeCombo_.getItemText(i - 1), true, quantizeModeCombo_.getSelectedId() == i);
+
+    juce::Component::SafePointer<PianoRollPanel> safeThis(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&quantizeModeBtn_),
+                       [safeThis](int res)
+                       {
+                           if (safeThis != nullptr && res >= 1 && res <= 3)
+                               safeThis->quantizeModeCombo_.setSelectedId(res, juce::dontSendNotification);
+                       });
+}
+
+void PianoRollPanel::applyToolPreferences(bool snap, bool audition, int gridId, int quantizeModeId,
+                                          int scaleRootId, int scaleId, bool fold)
+{
+    snapToggle_.setToggleState(snap, juce::dontSendNotification);
+    snapBtn_.setToggleState(snap, juce::dontSendNotification);
+    auditionToggle_.setToggleState(audition, juce::dontSendNotification);
+    auditionBtn_.setToggleState(audition, juce::dontSendNotification);
+
+    gridCombo_.setSelectedId(std::clamp(gridId, 1, 4), juce::sendNotificationSync);
+    quantizeModeCombo_.setSelectedId(std::clamp(quantizeModeId, 1, 3), juce::dontSendNotification);
+    scaleRootCombo_.setSelectedId(std::clamp(scaleRootId, 1, 12), juce::dontSendNotification);
+    scaleCombo_.setSelectedId(std::clamp(scaleId, 1, 9), juce::dontSendNotification);
+    foldToggle_.setToggleState(fold, juce::dontSendNotification);
+    updateScaleButtonText();
+    rebuildVisibleRows();
+    repaint();
 }
 
 PianoRollPanel::~PianoRollPanel()
@@ -153,8 +268,7 @@ void PianoRollPanel::setClip(ClipId clipId, int trackIndex)
 
     const bool wantDrum = (trackIndex_ >= 0) && song_.patternTrackDrumMode(patternId_, trackIndex_);
     modeCombo_.setSelectedId(wantDrum ? 2 : 1, juce::dontSendNotification);
-    scaleRootCombo_.setVisible(!wantDrum);
-    scaleCombo_.setVisible(!wantDrum);
+    updateScaleButtonText();
     resized();
 
     rebuildVisibleRows();
@@ -626,30 +740,19 @@ void PianoRollPanel::timerCallback()
 void PianoRollPanel::resized()
 {
     auto top = getLocalBounds().removeFromTop(kToolbarH).reduced(8, 3);
-    zoomInBtn_.setBounds(top.removeFromRight(22));
-    top.removeFromRight(2);
-    zoomOutBtn_.setBounds(top.removeFromRight(22));
+    auditionBtn_.setBounds(top.removeFromRight(38));
+    top.removeFromRight(4);
+    snapBtn_.setBounds(top.removeFromRight(44));
     top.removeFromRight(6);
-    auditionToggle_.setBounds(top.removeFromRight(72));
-    top.removeFromRight(4);
-    snapToggle_.setBounds(top.removeFromRight(56));
-    top.removeFromRight(4);
-    quantizeModeCombo_.setBounds(top.removeFromRight(86));
-    top.removeFromRight(3);
-    quantizeBtn_.setBounds(top.removeFromRight(64));
-    top.removeFromRight(5);
+    quantizeModeBtn_.setBounds(top.removeFromRight(20));
+    top.removeFromRight(1);
+    quantizeBtn_.setBounds(top.removeFromRight(62));
+    top.removeFromRight(6);
     gridCombo_.setBounds(top.removeFromRight(54));
     top.removeFromRight(6);
-    foldToggle_.setBounds(top.removeFromRight(52));
-    top.removeFromRight(4);
-    if (!isDrumMode())
-    {
-        scaleCombo_.setBounds(top.removeFromRight(84));
-        top.removeFromRight(3);
-        scaleRootCombo_.setBounds(top.removeFromRight(46));
-        top.removeFromRight(6);
-    }
-    modeCombo_.setBounds(top.removeFromRight(64));
+    scaleMenuBtn_.setBounds(top.removeFromRight(isDrumMode() ? 58 : 88));
+    top.removeFromRight(6);
+    modeCombo_.setBounds(top.removeFromRight(62));
     top.removeFromRight(8);
     titleLabel_.setBounds(top);
 }
@@ -726,21 +829,21 @@ void PianoRollPanel::paint(juce::Graphics& g)
             {
                 const bool isCoreGm = (n >= 35 && n <= 59);
                 rowBg = (r % 2 == 0)
-                            ? (isCoreGm ? juce::Colour(0xff1d2028) : juce::Colour(0xff16181e))
-                            : (isCoreGm ? juce::Colour(0xff181b22) : juce::Colour(0xff13151a));
+                            ? (isCoreGm ? Palette::tone(0xff1d2028) : Palette::tone(0xff16181e))
+                            : (isCoreGm ? Palette::tone(0xff181b22) : Palette::tone(0xff13151a));
             }
             else if (scaleActive)
             {
                 if (isScaleRoot(n))
-                    rowBg = juce::Colour(0xff1d212b).interpolatedWith(Palette::accent, 0.14f);
+                    rowBg = Palette::tone(0xff1d212b).interpolatedWith(Palette::accent, 0.14f);
                 else if (isNoteInScale(n))
-                    rowBg = juce::Colour(0xff1f232c);
+                    rowBg = Palette::tone(0xff1f232c);
                 else
-                    rowBg = juce::Colour(0xff12141a);
+                    rowBg = Palette::tone(0xff12141a);
             }
             else
             {
-                rowBg = isBlackKey(n) ? juce::Colour(0xff14161b) : juce::Colour(0xff1a1d24);
+                rowBg = isBlackKey(n) ? Palette::tone(0xff14161b) : Palette::tone(0xff1a1d24);
             }
 
             g.setColour(rowBg);
@@ -817,7 +920,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
 
                     g.setColour(baseCol);
                     g.fillPath(diamond);
-                    g.setColour(sel ? juce::Colours::white : baseCol.brighter(0.45f));
+                    g.setColour(sel ? Palette::ink() : baseCol.brighter(0.45f));
                     g.strokePath(diamond, juce::PathStrokeType(sel ? 1.7f : 0.9f));
                 }
                 else
@@ -827,13 +930,13 @@ void PianoRollPanel::paint(juce::Graphics& g)
                     const juce::Rectangle<float> nr(x0 + 0.5f, y0 + 1.0f, std::max(4.0f, x1 - x0 - 1.0f), rowHeight_ - 2.0f);
                     g.setColour(baseCol);
                     g.fillRoundedRectangle(nr, 2.5f);
-                    g.setColour(sel ? juce::Colours::white : baseCol.brighter(0.35f));
+                    g.setColour(sel ? Palette::ink() : baseCol.brighter(0.35f));
                     g.drawRoundedRectangle(nr, 2.5f, sel ? 1.6f : 0.8f);
 
                     if (nr.getWidth() >= 24.0f && rowHeight_ >= 11.0f)
                     {
-                        const bool lightFill = baseCol.getPerceivedBrightness() > 0.68f;
-                        g.setColour(lightFill ? juce::Colour(0xff111318) : juce::Colours::white.withAlpha(0.94f));
+                        // WCAG-based pick of dark/light text so the name is readable on every note colour
+                        g.setColour(Palette::onColour(baseCol));
                         g.drawText(noteName(n.note), nr.reduced(3.0f, 0.0f).toNearestInt(),
                                    juce::Justification::centredLeft, false);
                     }
@@ -906,12 +1009,12 @@ void PianoRollPanel::paint(juce::Graphics& g)
                     const auto label = drumName(n);
                     const auto pitchStr = noteName(n);
                     const bool isNamedDrum = (label != pitchStr);
-                    g.setColour(isAud ? juce::Colours::white : (isCoreGm ? Palette::text : Palette::textDim));
+                    g.setColour(isAud ? Palette::onColour(trackCol) : (isCoreGm ? Palette::text : Palette::textDim));
                     g.drawText(label, 5, static_cast<int>(y), kw - (isNamedDrum ? 30 : 10), static_cast<int>(rowHeight_),
                                juce::Justification::centredLeft, true);
                     if (isNamedDrum)
                     {
-                        g.setColour(isAud ? juce::Colours::white.withAlpha(0.85f) : Palette::textDim.withAlpha(0.75f));
+                        g.setColour(isAud ? Palette::onColour(trackCol).withAlpha(0.85f) : Palette::textDim.withAlpha(0.75f));
                         g.drawText(pitchStr, kw - 28, static_cast<int>(y), 24, static_cast<int>(rowHeight_),
                                    juce::Justification::centredRight, false);
                     }
@@ -944,7 +1047,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
                 const bool showLabel = (n % 12 == 0) || folded || isRoot || (rowHeight_ >= 16.0f && !black);
                 if (showLabel && rowHeight_ >= 9.0f)
                 {
-                    g.setColour(isAud ? juce::Colours::white : (black ? juce::Colour(0xffc7ccd6) : juce::Colour(0xff1f2430)));
+                    g.setColour(isAud ? Palette::onColour(Palette::accent) : Palette::onColour(keyCol));
                     g.drawText(noteName(n), 5, static_cast<int>(y), kw - 9, static_cast<int>(rowHeight_),
                                juce::Justification::centredRight, false);
                 }
@@ -977,7 +1080,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
             const float h = (static_cast<float>(n.velocity) / 127.0f) * maxH;
             const float topY = static_cast<float>(vArea.getBottom() - 4) - h;
             const bool sel = selectedIndices_.count(i) > 0;
-            g.setColour(sel ? juce::Colours::white : trackCol);
+            g.setColour(sel ? Palette::ink() : trackCol);
             g.fillRect(x, topY, 4.0f, h);
             g.fillEllipse(x - 1.5f, topY - 2.5f, 7.0f, 5.0f);
         }

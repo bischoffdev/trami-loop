@@ -6,6 +6,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <algorithm>
+#include <set>
 
 namespace trami
 {
@@ -156,6 +157,8 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addSeparator();
         menu.addItem(kMenuFileSave, "Save\t" + mod + "S");
         menu.addItem(kMenuFileSaveAs, "Save As...\t" + mod + "Shift+S");
+        menu.addItem(kMenuFileCollect, "Collect All Samples and Save");
+        menu.addItem(kMenuFileFindMissing, "Find Missing Samples...");
         menu.addSeparator();
         menu.addItem(kMenuFileExport, "Export...\t" + mod + "E");
     }
@@ -236,6 +239,8 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
     {
         menu.addItem(kMenuSettingsAudio, "Audio Settings...\t" + mod + ",");
         menu.addItem(kMenuSettingsMidi, "MIDI Settings...");
+        menu.addSeparator();
+        menu.addItem(kMenuSettingsTheme, "Light Theme", true, Palette::isLight());
     }
     else if (topLevelMenuIndex == 4) // Help
     {
@@ -254,6 +259,8 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuFileSave:      saveProjectDialog(false, {}, true); break;
         case kMenuFileSaveAs:    saveProjectDialog(true); break;
         case kMenuFileExport:    showExportDialog(); break;
+        case kMenuFileCollect:   collectAllAndSave(); break;
+        case kMenuFileFindMissing: findMissingSamplesDialog(); break;
         case kMenuEditUndo:      performUndo(); break;
         case kMenuEditRedo:      performRedo(); break;
         case kMenuEditAddTrack:
@@ -298,6 +305,7 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         }
         case kMenuSettingsAudio: showSettingsDialog(); break;
         case kMenuSettingsMidi:  showMidiSettingsDialog(); break;
+        case kMenuSettingsTheme: setLightTheme(!Palette::isLight()); break;
         case kMenuHelpShortcuts: showKeyboardShortcutsDialog(); break;
         case kMenuFileRecentClear: clearRecentProjects(); break;
         default:
@@ -382,9 +390,12 @@ ViewLayout MainContainer::captureCurrentLayout(const juce::String& name) const
     if (patternView_ != nullptr)
     {
         layout.dockVisible = patternView_->isDockVisible();
+        layout.leftDockVisible = patternView_->isLeftDockVisible();
+        layout.rightDockVisible = patternView_->isRightDockVisible();
         layout.dockHeight = patternView_->dockHeight();
         layout.leftDockWidth = patternView_->leftDockWidth();
         layout.rightDockWidth = patternView_->rightDockWidth();
+        layout.trackHeaderWidth = patternView_->trackHeaderWidth();
         if (const auto* dock = patternView_->dockPanel())
         {
             layout.activeDockTab = BottomDockPanel::tabKey(dock->activeTab());
@@ -430,6 +441,9 @@ void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBo
         patternView_->setDockHeight(layout.dockHeight);
         patternView_->setLeftDockWidth(layout.leftDockWidth);
         patternView_->setRightDockWidth(layout.rightDockWidth);
+        patternView_->setLeftDockVisible(layout.leftDockVisible);
+        patternView_->setRightDockVisible(layout.rightDockVisible);
+        patternView_->setTrackHeaderWidth(layout.trackHeaderWidth);
 
         if (auto* dock = patternView_->dockPanel())
         {
@@ -531,6 +545,32 @@ void MainContainer::saveCurrentLayoutAsDialog()
 
 void MainContainer::restoreLastSessionLayout()
 {
+    const auto prefs = LayoutManager::loadPreferences();
+    song_.setAutoCrossfadeEnabled(prefs.autoCrossfade);
+    song_.setEnvelopeLockEnabled(prefs.envelopeLock);
+    song_.setRippleEditEnabled(prefs.rippleEdit);
+
+    if (transportBar_ != nullptr)
+        transportBar_->setCountInEnabled(prefs.preCountEnabled);
+
+    if (patternView_ != nullptr)
+    {
+        patternView_->setFollowPlayhead(prefs.followPlayhead);
+        patternView_->setRasterSteps(prefs.gridRasterSteps);
+        patternView_->setWaveformScale(prefs.waveformScale);
+        patternView_->syncToolbarTogglesFromSong();
+
+        if (auto* dock = patternView_->dockPanel())
+        {
+            dock->pianoRoll().applyToolPreferences(
+                prefs.pianoSnap, prefs.pianoAudition, prefs.pianoGridId,
+                prefs.pianoQuantizeModeId, prefs.pianoScaleRootId, prefs.pianoScaleId, prefs.pianoFold);
+            dock->explorer().applyToolPreferences(
+                prefs.explorerDirectory, prefs.explorerAutoPreview,
+                prefs.explorerSyncPreview, prefs.explorerTreeWidth);
+        }
+    }
+
     if (const auto& last = layoutManager_.lastSession(); last.has_value())
         applyLayout(*last, true);
 }
@@ -538,6 +578,40 @@ void MainContainer::restoreLastSessionLayout()
 void MainContainer::saveLastSessionLayout()
 {
     layoutManager_.saveLastSession(captureCurrentLayout("lastSession"));
+
+    ToolPreferences prefs;
+    prefs.lightTheme = Palette::isLight();
+    prefs.autoCrossfade = song_.autoCrossfadeEnabled();
+    prefs.envelopeLock = song_.envelopeLockEnabled();
+    prefs.rippleEdit = song_.rippleEditEnabled();
+    if (transportBar_ != nullptr)
+        prefs.preCountEnabled = transportBar_->isCountInEnabled();
+
+    if (patternView_ != nullptr)
+    {
+        prefs.followPlayhead = patternView_->isFollowPlayheadEnabled();
+        prefs.gridRasterSteps = patternView_->rasterSteps();
+        prefs.waveformScale = patternView_->waveformScale();
+
+        if (auto* dock = patternView_->dockPanel())
+        {
+            const auto& pr = dock->pianoRoll();
+            prefs.pianoSnap = pr.isSnapEnabled();
+            prefs.pianoAudition = pr.isAuditionEnabled();
+            prefs.pianoGridId = pr.gridComboId();
+            prefs.pianoQuantizeModeId = pr.quantizeModeId();
+            prefs.pianoScaleRootId = pr.scaleRootId();
+            prefs.pianoScaleId = pr.scaleId();
+            prefs.pianoFold = pr.isFolded();
+
+            const auto& exp = dock->explorer();
+            prefs.explorerDirectory = exp.currentDirectoryPath();
+            prefs.explorerAutoPreview = exp.isAutoPreviewEnabled();
+            prefs.explorerSyncPreview = exp.isSyncPreviewEnabled();
+            prefs.explorerTreeWidth = exp.treeWidth();
+        }
+    }
+    LayoutManager::savePreferences(prefs);
 }
 
 void MainContainer::parentHierarchyChanged()
@@ -746,6 +820,51 @@ void MainContainer::showKeyboardShortcutsDialog()
     opt.launchAsync();
 }
 
+namespace
+{
+void retoneComponentColours(juce::Component& c)
+{
+    auto& props = c.getProperties();
+    for (int i = 0; i < props.size(); ++i)
+    {
+        const auto name = props.getName(i).toString();
+        if (name.startsWith("jcclr_"))
+        {
+            const auto argb = static_cast<juce::uint32>(static_cast<int>(props.getValueAt(i)));
+            props.set(name, static_cast<int>(Palette::tone(juce::Colour(argb)).getARGB()));
+        }
+    }
+    for (auto* child : c.getChildren())
+        retoneComponentColours(*child);
+}
+} // namespace
+
+void MainContainer::setLightTheme(bool light)
+{
+    if (Palette::isLight() == light)
+        return;
+
+    // Colours cached on widgets were created for the previous theme: re-map them (lightness
+    // inversion is its own inverse), then refresh the shared look-and-feel and repaint everything.
+    Palette::setTheme(light ? Palette::Theme::Light : Palette::Theme::Dark);
+    if (auto* laf = dynamic_cast<TramiLookAndFeel*>(&getLookAndFeel()))
+        laf->refreshColours();
+
+    auto& desktop = juce::Desktop::getInstance();
+    for (int i = 0; i < desktop.getNumComponents(); ++i)
+        if (auto* top = desktop.getComponent(i))
+            retoneComponentColours(*top);
+    for (int i = 0; i < desktop.getNumComponents(); ++i)
+        if (auto* top = desktop.getComponent(i))
+            top->sendLookAndFeelChange();
+
+    auto prefs = LayoutManager::loadPreferences();
+    prefs.lightTheme = light;
+    LayoutManager::savePreferences(prefs);
+    menuItemsChanged();
+    showToast(light ? "Light theme" : "Dark theme");
+}
+
 void MainContainer::updateWindowTitle()
 {
     const juce::String projName = activeProjectDisplayName();
@@ -866,7 +985,11 @@ void MainContainer::createNewProjectAt(const std::filesystem::path& dir)
     engine_.sequencer().requestRewind();
     engine_.pluginHost().clearAllChains();
 
+    const auto prefs = LayoutManager::loadPreferences();
     song_ = Song{};
+    song_.setAutoCrossfadeEnabled(prefs.autoCrossfade);
+    song_.setEnvelopeLockEnabled(prefs.envelopeLock);
+    song_.setRippleEditEnabled(prefs.rippleEdit);
     const auto songPattern = song_.addPattern(dir.stem().string().empty() ? "Unnamed Song" : dir.stem().string(), 1);
 
     stretchCache_.clear();
@@ -897,6 +1020,11 @@ void MainContainer::createNewProject()
 
 void MainContainer::saveProjectDialog(bool promptForNewLocation, std::function<void()> onSaved, bool confirmOverwrite)
 {
+    if (patternView_ != nullptr)
+        song_.setLoopRange(patternView_->loopStartStep(), patternView_->loopEndStep());
+    if (transportBar_ != nullptr)
+        song_.setLoopEnabled(transportBar_->isLooping());
+
     if (!song_.patterns().empty())
     {
         if (auto* pat = song_.findPattern(song_.patterns().front().id))
@@ -1140,8 +1268,17 @@ void MainContainer::openProjectFile(const std::filesystem::path& chosen)
         engine_.pluginHost().clearAllChains();
         engine_.sequencer().resetTrackMix();
         engine_.sequencer().setMasterVolume(song_.masterVolume());
+        engine_.sequencer().setPdcEnabled(song_.pdcEnabled());
+        if (transportBar_ != nullptr)
+            transportBar_->setLooping(song_.loopEnabled());
         if (patternView_ != nullptr && !song_.patterns().empty())
             patternView_->setPattern(song_.patterns().front().id, true);
+        if (patternView_ != nullptr && song_.loopEndStep() > song_.loopStartStep())
+        {
+            patternView_->setLoopRegion(song_.loopStartStep(), song_.loopEndStep());
+            if (transportBar_ != nullptr)
+                transportBar_->setLoopRange(patternView_->loopStartStep(), patternView_->loopEndStep(), false);
+        }
         updateAllViews();
         markDirty(false);
         addRecentProject(chosen);
@@ -1149,6 +1286,22 @@ void MainContainer::openProjectFile(const std::filesystem::path& chosen)
         if (patternView_ != nullptr)
             patternView_->fitZoomToProject(8, 32);
         showToast("Project loaded: " + juce::String::fromUTF8(projStem.c_str()));
+        int missingCount = 0;
+        for (const auto& smp : song_.samples())
+            if (smp.missing)
+                ++missingCount;
+        if (missingCount > 0)
+        {
+            juce::Component::SafePointer<MainContainer> safeThis(this);
+            juce::AlertWindow::showOkCancelBox(
+                juce::MessageBoxIconType::WarningIcon, "Missing Samples",
+                juce::String(missingCount) + " audio file(s) could not be found.\nSearch a folder for them?",
+                "Search Folder...", "Later", this,
+                juce::ModalCallbackFunction::create([safeThis](int result) {
+                    if (result == 1 && safeThis != nullptr)
+                        safeThis->findMissingSamplesDialog();
+                }));
+        }
     }
     else
     {
@@ -1339,6 +1492,85 @@ void MainContainer::toggleVirtualMidiKeyboard()
             });
         });
     menuItemsChanged();
+}
+
+void MainContainer::findMissingSamplesDialog()
+{
+    int missing = 0;
+    for (const auto& s : song_.samples())
+        if (s.missing)
+            ++missing;
+    if (missing == 0)
+    {
+        showToast("No missing samples in this project");
+        return;
+    }
+
+    juce::File initial = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    if (currentProjectDir_.has_value())
+        initial = juce::File(juce::String::fromUTF8(currentProjectDir_->string().c_str())).getParentDirectory();
+
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Choose a folder to search for " + juce::String(missing) + " missing sample(s)", initial);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [this, missing](const juce::FileChooser& fc) {
+            const auto folder = fc.getResult();
+            if (folder == juce::File{})
+                return;
+            const int found = ProjectSerializer::relinkMissingSamples(
+                song_, stretchCache_, importer_, engine_.sampleRate(),
+                std::filesystem::path(folder.getFullPathName().toStdString()));
+            if (found > 0)
+            {
+                markDirty(true);
+                updateAllViews();
+            }
+            showToast("Relinked " + juce::String(found) + " of " + juce::String(missing) + " missing samples",
+                      found == 0);
+        });
+}
+
+void MainContainer::collectAllAndSave()
+{
+    std::set<std::string> used;
+    auto lower = [](const std::string& str) {
+        return juce::String::fromUTF8(str.c_str()).toLowerCase().toStdString();
+    };
+    // Project-owned samples keep their names; reserve them first.
+    for (const auto& s : song_.samples())
+        if (s.sourcePath.empty())
+            used.insert(lower(s.fileName));
+
+    int collected = 0;
+    std::vector<SampleId> ids;
+    for (const auto& s : song_.samples())
+        if (!s.sourcePath.empty() && !s.missing)
+            ids.push_back(s.id);
+
+    for (const auto id : ids)
+    {
+        Sample* s = song_.findSample(id);
+        if (s == nullptr)
+            continue;
+        // Embedded audio is always written as WAV, so make the extension match.
+        std::string stem = std::filesystem::path(s->fileName).stem().string();
+        if (stem.empty())
+            stem = s->name.empty() ? "Sample" : s->name;
+        std::string candidate = stem + ".wav";
+        for (int n = 2; used.count(lower(candidate)) > 0; ++n)
+            candidate = stem + "_" + std::to_string(n) + ".wav";
+        used.insert(lower(candidate));
+        s->fileName = candidate;
+        s->sourcePath.clear();
+        ++collected;
+    }
+
+    markDirty(true);
+    const bool needsLocation = !currentProjectDir_.has_value() || currentProjectIsAcidImport_;
+    saveProjectDialog(needsLocation, [this, collected]() {
+        showToast("Collected " + juce::String(collected) + " samples into the project folder");
+    });
 }
 
 void MainContainer::showExportDialog()

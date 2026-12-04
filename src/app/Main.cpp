@@ -2,6 +2,7 @@
 #include "engine/AudioEngine.h"
 #include "engine/StretchCache.h"
 #include "model/Song.h"
+#include "ui/LayoutManager.h"
 #include "ui/TramiLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -181,9 +182,15 @@ public:
 
     void initialise(const juce::String& commandLine) override
     {
+        const auto args = juce::StringArray::fromTokens(commandLine, true);
+        // `--light` / `--dark` override the saved theme for this run (handy for screenshots).
+        const bool forceLight = args.contains("--light");
+        const bool forceDark = args.contains("--dark");
+        const bool useLight = forceLight || (!forceDark && LayoutManager::loadPreferences().lightTheme);
+        Palette::setTheme(useLight ? Palette::Theme::Light : Palette::Theme::Dark);
+        lookAndFeel_.refreshColours();
         juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel_);
 
-        const auto args = juce::StringArray::fromTokens(commandLine, true);
         juce::String screenshotPath;
         for (int i = 0; i + 1 < args.size(); ++i)
         {

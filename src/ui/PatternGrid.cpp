@@ -670,13 +670,13 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
 
     // 1. Sleek brushed-metal dark ruler (GarageBand / Logic style)
     {
-        juce::ColourGradient rulerGrad(juce::Colour(0xff34343a), 0.0f, 0.0f,
-                                       juce::Colour(0xff222226), 0.0f, static_cast<float>(kRulerHeight), false);
+        juce::ColourGradient rulerGrad(Palette::tone(0xff34343a), 0.0f, 0.0f,
+                                       Palette::tone(0xff222226), 0.0f, static_cast<float>(kRulerHeight), false);
         g.setGradientFill(rulerGrad);
         g.fillRect(0, 0, renderWidth, kRulerHeight);
-        g.setColour(juce::Colours::white.withAlpha(0.08f));
+        g.setColour(Palette::ink().withAlpha(0.08f));
         g.drawHorizontalLine(0, 0.0f, static_cast<float>(renderWidth));
-        g.setColour(juce::Colour(0xff141417));
+        g.setColour(Palette::tone(0xff141417));
         g.drawHorizontalLine(kRulerHeight - 1, 0.0f, static_cast<float>(renderWidth));
     }
     g.setFont(Typography::bold(11.0f));
@@ -693,7 +693,7 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
     {
         const int maxRulerBars = std::max(totalSteps / spb,
                                           static_cast<int>(std::ceil(static_cast<double>(renderWidth) / barWidthPx)));
-        g.setColour(juce::Colours::white.withAlpha(0.045f));
+        g.setColour(Palette::ink().withAlpha(0.045f));
         for (int bar = 1; bar <= maxRulerBars; bar += 2)
         {
             const int x0 = stepToX(static_cast<double>(bar * spb));
@@ -715,7 +715,7 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
             const int barNum = step / spb + 1;
             if ((barNum - 1) % barInterval == 0)
             {
-                g.setColour(juce::Colour(0xffd2d2dc));
+                g.setColour(Palette::tone(0xffd2d2dc));
                 const int labelW = std::max(24, juce::roundToInt(barWidthPx * static_cast<double>(barInterval)));
                 juce::String barLabel = juce::String(barNum);
                 if (barWidthPx * static_cast<double>(barInterval) >= 76.0 && song_.bpm() > 0.0)
@@ -729,18 +729,18 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
                 g.drawText(barLabel, x + 5, 13, labelW, kRulerHeight - 14,
                            juce::Justification::centredLeft);
             }
-            g.setColour(juce::Colour(0xff52525c));
+            g.setColour(Palette::tone(0xff52525c));
             g.drawVerticalLine(x, 10.0f, static_cast<float>(kRulerHeight - 1));
         }
         else if (isBeat && rasterSteps_ <= spBeat && (stepWidth_ * static_cast<double>(spBeat) >= 4.0))
         {
-            g.setColour(juce::Colour(0xff42424a));
+            g.setColour(Palette::tone(0xff42424a));
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight - 7), static_cast<float>(kRulerHeight - 1));
         }
         else if (isRaster && (stepWidth_ * static_cast<double>(rasterSteps_) >= 3.0))
         {
             const float densityAlpha = std::clamp(static_cast<float>((stepWidth_ * static_cast<double>(rasterSteps_) - 2.5) / 5.0), 0.35f, 1.0f);
-            g.setColour(juce::Colour(0xff383840).withMultipliedAlpha(densityAlpha));
+            g.setColour(Palette::tone(0xff383840).withMultipliedAlpha(densityAlpha));
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight - 4), static_cast<float>(kRulerHeight - 1));
         }
     }
@@ -792,16 +792,16 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
         g.fillPath(cap, juce::AffineTransform::translation(0.0f, 1.5f));
 
         // Brushed silver gradient fill
-        juce::ColourGradient capGrad(juce::Colour(0xffe6e6ec), px, 4.0f,
-                                     juce::Colour(0xff9a9aa6), px, 24.0f, false);
+        juce::ColourGradient capGrad(Palette::tone(0xffe6e6ec), px, 4.0f,
+                                     Palette::tone(0xff9a9aa6), px, 24.0f, false);
         g.setGradientFill(capGrad);
         g.fillPath(cap);
 
-        g.setColour(juce::Colour(0xff18181c));
+        g.setColour(Palette::tone(0xff18181c));
         g.strokePath(cap, juce::PathStrokeType(1.1f));
 
         // Stem line from cap bottom to ruler edge
-        g.setColour(juce::Colour(0xffe6e6ec));
+        g.setColour(Palette::tone(0xffe6e6ec));
         g.drawLine(px, 23.5f, px, static_cast<float>(kRulerHeight), 1.5f);
     }
 }
@@ -841,7 +841,7 @@ void PatternGrid::paint(juce::Graphics& g)
             const int maxBars = std::max(totalSteps / spb,
                                          static_cast<int>(std::ceil(static_cast<double>(renderWidth) / barWidthPx)));
             const int fillH = std::max(totalHeight, getHeight()) - kRulerHeight;
-            g.setColour(juce::Colours::white.withAlpha(0.055f));
+            g.setColour(Palette::ink().withAlpha(0.055f));
             for (int bar = 1; bar <= maxBars; bar += 2)
             {
                 const int x0 = stepToX(static_cast<double>(bar * spb));
@@ -858,7 +858,7 @@ void PatternGrid::paint(juce::Graphics& g)
     const int loopW = std::max(4, loopEndX - loopStartX);
 
     // Shaded loop region down the tracks (greyed out when loop playback is off)
-    const juce::Colour regionCol = loopEnabled_ ? Palette::loopRegion : juce::Colour(0xff71717a);
+    const juce::Colour regionCol = loopEnabled_ ? Palette::loopRegion : Palette::tone(0xff71717a);
     g.setColour(regionCol.withAlpha(loopEnabled_ ? 0.045f : 0.025f));
     g.fillRect(loopStartX, kRulerHeight, loopW, totalHeight - kRulerHeight);
     g.setColour(regionCol.withAlpha(loopEnabled_ ? 0.35f : 0.18f));
@@ -897,9 +897,9 @@ void PatternGrid::paint(juce::Graphics& g)
     for (int t = 0; t < numTracks; ++t)
     {
         const int sepY = kRulerHeight + (t + 1) * trackHeight_ - 1;
-        g.setColour(juce::Colour(0xff18181c));
+        g.setColour(Palette::tone(0xff18181c));
         g.drawHorizontalLine(sepY, 0.0f, static_cast<float>(renderWidth));
-        g.setColour(juce::Colours::white.withAlpha(0.05f));
+        g.setColour(Palette::ink().withAlpha(0.05f));
         g.drawHorizontalLine(sepY + 1, 0.0f, static_cast<float>(renderWidth));
     }
 
@@ -1066,7 +1066,7 @@ void PatternGrid::paint(juce::Graphics& g)
                 // Subtle upper glass sheen / inner top highlight
                 if (fBounds.getHeight() >= 14.0f)
                 {
-                    g.setColour(juce::Colours::white.withAlpha(0.28f));
+                    g.setColour(Palette::onColour(col).withAlpha(0.28f));
                     g.drawHorizontalLine(bounds.getY() + 1,
                                          fBounds.getX() + clipRadius * 0.7f,
                                          fBounds.getRight() - clipRadius * 0.7f);
@@ -1104,7 +1104,7 @@ void PatternGrid::paint(juce::Graphics& g)
                         const float innerW = static_cast<float>(bounds.getWidth() - 6);
                         const float innerX = static_cast<float>(bounds.getX() + 3);
 
-                        g.setColour(juce::Colours::white.withAlpha(0.88f));
+                        g.setColour(Palette::onColour(col).withAlpha(0.88f));
                         for (const auto& mn : clip.midiNotes)
                         {
                             const double relStart = mn.startStep - renderOffset;
@@ -1120,7 +1120,7 @@ void PatternGrid::paint(juce::Graphics& g)
                     }
                     else if (bounds.getWidth() >= 48)
                     {
-                        g.setColour(juce::Colours::white.withAlpha(0.5f));
+                        g.setColour(Palette::onColour(col).withAlpha(0.5f));
                         g.setFont(Typography::regular(10.0f));
                         g.drawText("MIDI (Double-click)", bounds.reduced(6, 2), juce::Justification::centred, false);
                     }
@@ -1345,7 +1345,7 @@ void PatternGrid::paint(juce::Graphics& g)
                         const auto pb = pitchBox.toFloat();
                         if (effTranspose != 0)
                         {
-                            g.setColour(juce::Colours::white.withAlpha(0.35f));
+                            g.setColour(Palette::onColour(col).withAlpha(0.35f));
                             g.fillRoundedRectangle(pb, 1.5f);
                         }
                         g.setColour(inkCol.withAlpha(0.88f));
@@ -1598,21 +1598,21 @@ void PatternGrid::paint(juce::Graphics& g)
                         curve.startNewSubPath(static_cast<float>(bounds.getX()),
                                               static_cast<float>(waveBounds.getBottom()));
                         curve.lineTo(static_cast<float>(bounds.getX() + fadeInPx), gainY);
-                        g.setColour(juce::Colours::white.withAlpha(0.85f));
+                        g.setColour(Palette::onColour(col).withAlpha(0.85f));
                         g.strokePath(curve, juce::PathStrokeType(1.5f));
 
                         // Fade in handle
                         g.setColour(juce::Colour(0xff3ea2c5));
                         g.fillEllipse(static_cast<float>(bounds.getX() + fadeInPx - 3),
                                       static_cast<float>(bounds.getY() + 3), 7.0f, 7.0f);
-                        g.setColour(juce::Colours::white);
+                        g.setColour(Palette::onColour(col));
                         g.drawEllipse(static_cast<float>(bounds.getX() + fadeInPx - 3),
                                       static_cast<float>(bounds.getY() + 3), 7.0f, 7.0f, 1.0f);
                     }
                     else
                     {
                         // Subtle corner triangle hint
-                        g.setColour(juce::Colours::white.withAlpha(0.35f));
+                        g.setColour(Palette::onColour(col).withAlpha(0.35f));
                         juce::Path tri;
                         tri.startNewSubPath(static_cast<float>(bounds.getX() + 2),
                                             static_cast<float>(bounds.getY() + 2));
@@ -1636,21 +1636,21 @@ void PatternGrid::paint(juce::Graphics& g)
                         juce::Path curve;
                         curve.startNewSubPath(static_cast<float>(bounds.getRight() - fadeOutPx), gainY);
                         curve.lineTo(static_cast<float>(bounds.getRight()), static_cast<float>(waveBounds.getBottom()));
-                        g.setColour(juce::Colours::white.withAlpha(0.85f));
+                        g.setColour(Palette::onColour(col).withAlpha(0.85f));
                         g.strokePath(curve, juce::PathStrokeType(1.5f));
 
                         // Fade out handle
                         g.setColour(juce::Colour(0xff3ea2c5));
                         g.fillEllipse(static_cast<float>(bounds.getRight() - fadeOutPx - 4),
                                       static_cast<float>(bounds.getY() + 3), 7.0f, 7.0f);
-                        g.setColour(juce::Colours::white);
+                        g.setColour(Palette::onColour(col));
                         g.drawEllipse(static_cast<float>(bounds.getRight() - fadeOutPx - 4),
                                       static_cast<float>(bounds.getY() + 3), 7.0f, 7.0f, 1.0f);
                     }
                     else
                     {
                         // Subtle corner triangle hint
-                        g.setColour(juce::Colours::white.withAlpha(0.35f));
+                        g.setColour(Palette::onColour(col).withAlpha(0.35f));
                         juce::Path tri;
                         tri.startNewSubPath(static_cast<float>(bounds.getRight() - 2),
                                             static_cast<float>(bounds.getY() + 2));
@@ -1665,7 +1665,7 @@ void PatternGrid::paint(juce::Graphics& g)
                     const float lineEndX = static_cast<float>(bounds.getRight() - fadeOutPx);
                     if (lineEndX > lineStartX)
                     {
-                        g.setColour(juce::Colours::white.withAlpha(0.55f));
+                        g.setColour(Palette::onColour(col).withAlpha(0.55f));
                         g.drawHorizontalLine(juce::roundToInt(gainY), lineStartX, lineEndX);
 
                         // Center gain handle
@@ -1685,9 +1685,9 @@ void PatternGrid::paint(juce::Graphics& g)
 
                 if (isSelected)
                 {
-                    g.setColour(juce::Colours::white.withAlpha(0.35f));
+                    g.setColour(Palette::onColour(col).withAlpha(0.35f));
                     g.drawRoundedRectangle(fBounds.expanded(1.5f), clipRadius + 1.0f, 2.0f);
-                    g.setColour(juce::Colours::white);
+                    g.setColour(Palette::onColour(col));
                     g.drawRoundedRectangle(fBounds, clipRadius, 2.0f);
                     if (isOverlapping)
                     {
@@ -1835,7 +1835,7 @@ void PatternGrid::paint(juce::Graphics& g)
                         const float py = valToY(pt.value);
                         g.setColour(envCol);
                         g.fillEllipse(px - 4.0f, py - 4.0f, 8.0f, 8.0f);
-                        g.setColour(juce::Colours::white);
+                        g.setColour(Palette::onColour(envCol));
                         g.drawEllipse(px - 4.0f, py - 4.0f, 8.0f, 8.0f, 1.2f);
                     }
                 }
@@ -1880,7 +1880,7 @@ void PatternGrid::paint(juce::Graphics& g)
 
                 g.saveState();
                 g.reduceClipRegion(noteBounds);
-                g.setColour(juce::Colours::white.withAlpha(0.92f));
+                g.setColour(Palette::ink().withAlpha(0.92f));
                 for (const auto& mn : liveRecording_.midiNotes)
                 {
                     const double rel0 = mn.startStep;
@@ -1947,7 +1947,7 @@ void PatternGrid::paint(juce::Graphics& g)
                                       : (paintSid.isValid() ? sampleColour(paintSid) : Palette::accent);
         g.setColour(pCol.withAlpha(0.42f));
         g.fillRoundedRectangle(pBounds.toFloat(), 7.5f);
-        g.setColour(juce::Colours::white.withAlpha(0.85f));
+        g.setColour(Palette::onColour(pCol).withAlpha(0.85f));
         g.drawRoundedRectangle(pBounds.toFloat(), 7.5f, 1.8f);
     }
 
@@ -1964,7 +1964,7 @@ void PatternGrid::paint(juce::Graphics& g)
     {
         // Subtle split target indicator on the selected clip where the user clicked
         const int sx = stepToX(lastClickedStepOnClip_);
-        g.setColour(juce::Colours::white.withAlpha(0.45f));
+        g.setColour(Palette::ink().withAlpha(0.45f));
         g.drawVerticalLine(sx, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
     }
 
@@ -1990,7 +1990,7 @@ void PatternGrid::paint(juce::Graphics& g)
         g.setColour(juce::Colours::black.withAlpha(0.45f));
         g.drawLine(px + 1.2f, static_cast<float>(kRulerHeight), px + 1.2f, static_cast<float>(totalHeight), 1.5f);
 
-        g.setColour(juce::Colour(0xffe8e8f0).withAlpha(0.95f));
+        g.setColour(Palette::tone(0xffe8e8f0).withAlpha(0.95f));
         g.drawLine(px, static_cast<float>(kRulerHeight), px, static_cast<float>(totalHeight), 1.5f);
     }
 
@@ -2067,7 +2067,7 @@ void PatternGrid::paint(juce::Graphics& g)
         g.drawRoundedRectangle(hintRect.toFloat(), 6.0f, 1.0f);
         g.setColour(Palette::textDim);
         g.setFont(Typography::regular(12.5f));
-        g.drawText("Drop audio loops here, double-click a lane to create a clip, or click + Track / + MIDI",
+        g.drawText("Click Explorer in the bottom dock bar to browse & drag audio loops, or click + Track above to add an Audio or MIDI track",
                    hintRect.reduced(12, 4), juce::Justification::centred, true);
     }
 
@@ -2080,13 +2080,13 @@ void PatternGrid::paint(juce::Graphics& g)
         const int badgeX = std::clamp(dragCurrentMousePos_.x - textW / 2, 4, getWidth() - textW - 4);
         const int badgeY = std::max(kRulerHeight + 4, dragCurrentMousePos_.y - 30);
 
-        g.setColour(juce::Colour(0xff181a1f).withAlpha(0.94f));
+        g.setColour(Palette::tone(0xff181a1f).withAlpha(0.94f));
         g.fillRoundedRectangle(static_cast<float>(badgeX), static_cast<float>(badgeY), static_cast<float>(textW),
                                static_cast<float>(textH), 4.0f);
         g.setColour(Palette::accent);
         g.drawRoundedRectangle(static_cast<float>(badgeX), static_cast<float>(badgeY), static_cast<float>(textW),
                                static_cast<float>(textH), 4.0f, 1.2f);
-        g.setColour(juce::Colours::white);
+        g.setColour(Palette::ink());
         g.drawText(dragTooltipText_, badgeX, badgeY, textW, textH, juce::Justification::centred);
     }
 }

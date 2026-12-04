@@ -35,15 +35,15 @@ void DAWMuteButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighli
     {
         bgCol = juce::Colour(0xffd32f2f);
         borderCol = juce::Colour(0xffef5350);
-        textCol = juce::Colours::white;
+        textCol = Palette::onColour(bgCol);
     }
     else
     {
-        bgCol = shouldDrawButtonAsDown ? juce::Colour(0xff22252a)
-              : shouldDrawButtonAsHighlighted ? juce::Colour(0xff3c4149)
-              : juce::Colour(0xff30343a);
-        borderCol = juce::Colour(0xff434952);
-        textCol = shouldDrawButtonAsHighlighted ? juce::Colours::white : juce::Colour(0xffc5cad2);
+        bgCol = shouldDrawButtonAsDown ? Palette::tone(0xff22252a)
+              : shouldDrawButtonAsHighlighted ? Palette::tone(0xff3c4149)
+              : Palette::tone(0xff30343a);
+        borderCol = Palette::tone(0xff434952);
+        textCol = shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::tone(0xffc5cad2);
     }
 
     g.setColour(bgCol);
@@ -85,15 +85,15 @@ void DAWSoloButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighli
     {
         bgCol = juce::Colour(0xfffbc02d);
         borderCol = juce::Colour(0xffffee58);
-        textCol = juce::Colour(0xff111418);
+        textCol = Palette::onColour(bgCol);
     }
     else
     {
-        bgCol = shouldDrawButtonAsDown ? juce::Colour(0xff22252a)
-              : shouldDrawButtonAsHighlighted ? juce::Colour(0xff3c4149)
-              : juce::Colour(0xff30343a);
-        borderCol = juce::Colour(0xff434952);
-        textCol = shouldDrawButtonAsHighlighted ? juce::Colours::white : juce::Colour(0xffc5cad2);
+        bgCol = shouldDrawButtonAsDown ? Palette::tone(0xff22252a)
+              : shouldDrawButtonAsHighlighted ? Palette::tone(0xff3c4149)
+              : Palette::tone(0xff30343a);
+        borderCol = Palette::tone(0xff434952);
+        textCol = shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::tone(0xffc5cad2);
     }
 
     g.setColour(bgCol);
@@ -132,17 +132,17 @@ void DAWArmButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlig
 
     if (isOn)
     {
-        bgCol = juce::Colour(0xff3d1c1e);
+        bgCol = Palette::tone(0xff3d1c1e);
         borderCol = juce::Colour(0xffe53935);
         dotCol = juce::Colour(0xffe53935);
     }
     else
     {
-        bgCol = shouldDrawButtonAsDown ? juce::Colour(0xff22252a)
-              : shouldDrawButtonAsHighlighted ? juce::Colour(0xff3c4149)
-              : juce::Colour(0xff30343a);
-        borderCol = juce::Colour(0xff434952);
-        dotCol = shouldDrawButtonAsHighlighted ? juce::Colour(0xffb0b8c4) : juce::Colour(0xff7c838e);
+        bgCol = shouldDrawButtonAsDown ? Palette::tone(0xff22252a)
+              : shouldDrawButtonAsHighlighted ? Palette::tone(0xff3c4149)
+              : Palette::tone(0xff30343a);
+        borderCol = Palette::tone(0xff434952);
+        dotCol = shouldDrawButtonAsHighlighted ? Palette::tone(0xffb0b8c4) : Palette::tone(0xff7c838e);
     }
 
     g.setColour(bgCol);
@@ -194,9 +194,9 @@ void DAWInputButton::paint(juce::Graphics& g)
     const auto r = getLocalBounds().toFloat().reduced(0.5f);
     constexpr float radius = 3.5f;
 
-    const juce::Colour baseBg = armed_ ? juce::Colour(0xff3a1d20) : juce::Colour(0xff262930);
-    const juce::Colour hoverBg = armed_ ? juce::Colour(0xff4d2529) : juce::Colour(0xff343943);
-    const juce::Colour borderCol = armed_ ? juce::Colour(0xffe53935).withAlpha(0.75f) : juce::Colour(0xff434952);
+    const juce::Colour baseBg = armed_ ? Palette::tone(0xff3a1d20) : Palette::tone(0xff262930);
+    const juce::Colour hoverBg = armed_ ? Palette::tone(0xff4d2529) : Palette::tone(0xff343943);
+    const juce::Colour borderCol = armed_ ? juce::Colour(0xffe53935).withAlpha(0.75f) : Palette::tone(0xff434952);
 
     g.setColour(hover_ ? hoverBg : baseBg);
     g.fillRoundedRectangle(r, radius);
@@ -218,7 +218,7 @@ void DAWInputButton::paint(juce::Graphics& g)
         const juce::String text = (midiChannel_ == 0)
             ? "MIDI All"
             : ("MIDI " + juce::String(midiChannel_));
-        g.setColour(armed_ ? juce::Colours::white : juce::Colour(0xffdcdce4));
+        g.setColour(armed_ ? Palette::ink() : Palette::tone(0xffdcdce4));
         g.setFont(Typography::bold(9.5f));
         g.drawText(text, juce::Rectangle<int>(21, 0, std::max(10, getWidth() - 21 - 12), getHeight()),
                    juce::Justification::centredLeft, false);
@@ -247,7 +247,7 @@ void DAWInputButton::paint(juce::Graphics& g)
         const juce::String text = stereo_
             ? ("In " + juce::String(inputChannel_ + 1) + "+" + juce::String(inputChannel_ + 2))
             : ("In " + juce::String(inputChannel_ + 1));
-        g.setColour(armed_ ? juce::Colours::white : juce::Colour(0xffdcdce4));
+        g.setColour(armed_ ? Palette::ink() : Palette::tone(0xffdcdce4));
         g.setFont(Typography::bold(9.5f));
         g.drawText(text, juce::Rectangle<int>(21, 0, std::max(10, getWidth() - 21 - 12), getHeight()),
                    juce::Justification::centredLeft, false);
@@ -260,7 +260,7 @@ void DAWInputButton::paint(juce::Graphics& g)
     chev.lineTo(chevX + 2.2f, cy - 1.0f);
     chev.lineTo(chevX, cy + 1.8f);
     chev.closeSubPath();
-    g.setColour(juce::Colours::white.withAlpha(0.65f));
+    g.setColour(Palette::ink().withAlpha(0.65f));
     g.fillPath(chev);
 }
 
@@ -424,8 +424,8 @@ void drawStudioOneLoopIndicator(juce::Graphics& g, int loopStartX, int loopEndX,
     const float ex = static_cast<float>(loopEndX);
     const float w = std::max(8.0f, ex - sx);
 
-    const juce::Colour fillCol = active ? juce::Colour(0xff42b4e6) : juce::Colour(0xff5a5a66);
-    const juce::Colour strokeCol = active ? fillCol.brighter(0.2f) : juce::Colour(0xff727280);
+    const juce::Colour fillCol = active ? juce::Colour(0xff42b4e6) : Palette::tone(0xff5a5a66);
+    const juce::Colour strokeCol = active ? fillCol.brighter(0.2f) : Palette::tone(0xff727280);
     constexpr float topH = 6.0f;
     constexpr float flagH = 15.0f;
     constexpr float flagW = 3.5f;

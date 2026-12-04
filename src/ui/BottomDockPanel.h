@@ -57,6 +57,12 @@ public:
                     TrackPropertiesComponent::PropertiesChangedCallback onPropertiesChanged);
     ~BottomDockPanel() override;
 
+    static constexpr int kTabBarHeight = 28;
+
+    void setCollapsed(bool collapsed);
+    bool isCollapsed() const noexcept { return collapsed_; }
+    juce::StringArray tabTitlesInZone(DockZone zone) const;
+
     void setActiveTab(Tab tab);
     Tab activeTab() const noexcept { return activeTab_; }
     std::optional<Tab> activeTabInZone(DockZone zone) const noexcept;
@@ -120,6 +126,7 @@ public:
 
 private:
     class DockTabButton;
+    class DockIconButton;
     class FloatingPanelWindow;
     class SideDockZone;
 
@@ -132,11 +139,10 @@ private:
     void updateContextLabel();
     void syncSideDocks();
 
-    static constexpr int kTabBarHeight = 28;
-
     Song& song_;
     PatternId patternId_;
     Tab activeTab_ = Tab::Explorer;
+    bool collapsed_ = false;
     int selectedTrack_ = 0;
 
     std::unique_ptr<DockTabButton> explorerTab_;
@@ -146,8 +152,8 @@ private:
     std::unique_ptr<DockTabButton> mixerTab_;
     std::unique_ptr<DockTabButton> fxTab_;
     juce::Label contextLabel_;
-    juce::TextButton detachButton_{};
-    juce::TextButton collapseButton_{"v"};
+    std::unique_ptr<DockIconButton> detachButton_;
+    std::unique_ptr<DockIconButton> collapseButton_;
 
     std::unique_ptr<SampleBrowserPanel> explorer_;
     std::unique_ptr<TrackPropertiesComponent> properties_;

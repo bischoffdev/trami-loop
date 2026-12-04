@@ -1,4 +1,5 @@
 #include "ui/TransportBar.h"
+#include "ui/TramiLookAndFeel.h"
 
 #include "model/Timing.h"
 
@@ -23,12 +24,12 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
     const bool isOn = getToggleState();
 
     // Brushed metallic vertical bevel fill (matching Screenshot 2)
-    juce::Colour topCol = shouldDrawButtonAsDown ? juce::Colour(0xff1e1e23)
-                        : shouldDrawButtonAsHighlighted ? juce::Colour(0xff4c4c55)
-                        : (isOn && icon_ != TransportIcon::Record ? juce::Colour(0xff384654) : juce::Colour(0xff424249));
-    juce::Colour botCol = shouldDrawButtonAsDown ? juce::Colour(0xff2c2c32)
-                        : shouldDrawButtonAsHighlighted ? juce::Colour(0xff32323a)
-                        : (isOn && icon_ != TransportIcon::Record ? juce::Colour(0xff25303c) : juce::Colour(0xff27272d));
+    juce::Colour topCol = shouldDrawButtonAsDown ? Palette::tone(0xff1e1e23)
+                        : shouldDrawButtonAsHighlighted ? Palette::tone(0xff4c4c55)
+                        : (isOn && icon_ != TransportIcon::Record ? Palette::tone(0xff384654) : Palette::tone(0xff424249));
+    juce::Colour botCol = shouldDrawButtonAsDown ? Palette::tone(0xff2c2c32)
+                        : shouldDrawButtonAsHighlighted ? Palette::tone(0xff32323a)
+                        : (isOn && icon_ != TransportIcon::Record ? Palette::tone(0xff25303c) : Palette::tone(0xff27272d));
 
     juce::ColourGradient grad(topCol, r.getX(), r.getY(), botCol, r.getX(), r.getBottom(), false);
     g.setGradientFill(grad);
@@ -37,27 +38,27 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
     // Subtle top specular highlight
     if (!shouldDrawButtonAsDown)
     {
-        g.setColour(juce::Colours::white.withAlpha(0.14f));
+        g.setColour(Palette::ink().withAlpha(0.14f));
         g.drawHorizontalLine(0, r.getX(), r.getRight());
     }
 
     if (borderLeft_)
     {
-        g.setColour(juce::Colour(0xff18181c));
+        g.setColour(Palette::tone(0xff18181c));
         g.drawVerticalLine(0, 0.0f, r.getHeight());
-        g.setColour(juce::Colours::white.withAlpha(0.06f));
+        g.setColour(Palette::ink().withAlpha(0.06f));
         g.drawVerticalLine(1, 1.0f, r.getHeight() - 1.0f);
     }
     if (borderRight_)
     {
-        g.setColour(juce::Colour(0xff18181c));
+        g.setColour(Palette::tone(0xff18181c));
         g.drawVerticalLine(static_cast<int>(r.getWidth()) - 1, 0.0f, r.getHeight());
     }
 
     const float cx = r.getCentreX();
     const float cy = r.getCentreY();
     const juce::Colour activeColour(0xff5ac8fa);
-    const juce::Colour inactiveColour = shouldDrawButtonAsHighlighted ? juce::Colours::white : juce::Colour(0xffdcdce4);
+    const juce::Colour inactiveColour = shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::tone(0xffdcdce4);
 
     switch (icon_)
     {
@@ -98,7 +99,7 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
     case TransportIcon::Rewind:
     {
         // Return-to-start icon |◀ (exact match to Screenshot 2)
-        const juce::Colour col = shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown ? juce::Colours::white : inactiveColour;
+        const juce::Colour col = shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown ? Palette::ink() : inactiveColour;
         g.setColour(juce::Colours::black.withAlpha(0.35f));
         g.fillRect(cx - 6.5f, cy - 5.0f, 2.2f, 12.0f);
         g.setColour(col);
@@ -120,7 +121,7 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
         constexpr float s = 10.0f;
         g.setColour(juce::Colours::black.withAlpha(0.35f));
         g.fillRoundedRectangle(cx - s * 0.5f, cy - s * 0.5f + 1.0f, s, s, 1.5f);
-        g.setColour(shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown ? juce::Colours::white : inactiveColour);
+        g.setColour(shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown ? Palette::ink() : inactiveColour);
         g.fillRoundedRectangle(cx - s * 0.5f, cy - s * 0.5f, s, s, 1.5f);
         break;
     }
@@ -200,9 +201,9 @@ void TransportBar::StepperButton::paintButton(juce::Graphics& g, bool shouldDraw
                                               bool shouldDrawButtonAsDown)
 {
     const auto r = getLocalBounds().toFloat();
-    const juce::Colour bg = shouldDrawButtonAsDown ? juce::Colour(0xff1d2024)
-                          : shouldDrawButtonAsHighlighted ? juce::Colour(0xff343940)
-                          : juce::Colour(0xff272b30);
+    const juce::Colour bg = shouldDrawButtonAsDown ? Palette::tone(0xff1d2024)
+                          : shouldDrawButtonAsHighlighted ? Palette::tone(0xff343940)
+                          : Palette::tone(0xff272b30);
 
     g.setColour(bg);
     g.fillRect(r);
@@ -225,7 +226,7 @@ void TransportBar::StepperButton::paintButton(juce::Graphics& g, bool shouldDraw
     }
     p.closeSubPath();
 
-    g.setColour(shouldDrawButtonAsHighlighted ? juce::Colours::white : juce::Colour(0xff98a0ac));
+    g.setColour(shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::tone(0xff98a0ac));
     g.fillPath(p);
 }
 
@@ -261,17 +262,17 @@ void TransportBar::TimeSigButton::paintButton(juce::Graphics& g, bool shouldDraw
         g.setColour(Palette::surface);
 
     g.fillRoundedRectangle(bounds, 4.0f);
-    g.setColour(shouldDrawButtonAsHighlighted ? Palette::accent : juce::Colour(0xff2d333b));
+    g.setColour(shouldDrawButtonAsHighlighted ? Palette::accent : Palette::tone(0xff2d333b));
     g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
 
     g.setFont(Typography::bold(11.0f));
-    g.setColour(shouldDrawButtonAsHighlighted ? juce::Colours::white : Palette::text);
+    g.setColour(shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::text);
     g.drawText(juce::String(numerator_), 0, 1, getWidth(), 14, juce::Justification::centred);
 
     g.setColour(Palette::gridLine.brighter(0.2f));
     g.drawHorizontalLine(16, 4.0f, static_cast<float>(getWidth() - 4));
 
-    g.setColour(shouldDrawButtonAsHighlighted ? juce::Colours::white : Palette::text);
+    g.setColour(shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::text);
     g.drawText(juce::String(denominator_), 0, 16, getWidth(), 15, juce::Justification::centred);
 }
 
@@ -287,7 +288,7 @@ public:
           onSwingChanged_(std::move(onSwingChanged))
     {
         setFont(Typography::bold(12.0f));
-        setColour(juce::Label::textColourId, juce::Colour(0xffe2e8f0));
+        setColour(juce::Label::textColourId, Palette::tone(0xffe2e8f0));
         setJustificationType(juce::Justification::centred);
         setEditable(true, true, false);
         setTooltip("Swing percentage (0% - 100%). Click to type, drag or scroll to adjust, right-click for presets");
@@ -450,7 +451,7 @@ public:
         setTooltip("Swing Groove (0% - 100%). Drag to adjust, double-click: 0%, right-click: Presets");
         setColour(juce::Slider::thumbColourId, Palette::accent);
         setColour(juce::Slider::trackColourId, Palette::accent.withAlpha(0.35f));
-        setColour(juce::Slider::backgroundColourId, juce::Colour(0xff1e2228));
+        setColour(juce::Slider::backgroundColourId, Palette::tone(0xff1e2228));
 
         onValueChange = [this]() {
             const double val = getValue() / 100.0;
@@ -550,24 +551,42 @@ public:
         }
     }
 
+    void updateMidiActivity(std::uint64_t count)
+    {
+        const float prev = midiFlash_;
+        if (count != lastMidiCount_)
+        {
+            lastMidiCount_ = count;
+            midiFlash_ = 1.0f;
+        }
+        else if (midiFlash_ > 0.0f)
+        {
+            midiFlash_ = std::max(0.0f, midiFlash_ - 0.14f);
+        }
+        if (std::abs(midiFlash_ - prev) > 0.01f)
+            repaint();
+    }
+
     void paint(juce::Graphics& g) override
     {
         const auto box = getLocalBounds();
         const auto f = box.toFloat();
 
-        // Recessed dark LCD frame (matching TransportBar LCD boxes and reference screenshot)
-        juce::ColourGradient lcdGrad(juce::Colour(0xff141418), f.getX(), f.getY(),
-                                     juce::Colour(0xff1f1f25), f.getX(), f.getBottom(), false);
+        // Recessed dark LCD frame (unified CPU/Performance + MIDI LED status box)
+        juce::ColourGradient lcdGrad(Palette::tone(0xff141418), f.getX(), f.getY(),
+                                     Palette::tone(0xff1f1f25), f.getX(), f.getBottom(), false);
         g.setGradientFill(lcdGrad);
         g.fillRoundedRectangle(f, 5.5f);
-        g.setColour(juce::Colour(0xff0d0d10));
+        g.setColour(Palette::tone(0xff0d0d10));
         g.drawRoundedRectangle(f, 5.5f, 1.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.09f));
+        g.setColour(Palette::ink().withAlpha(0.09f));
         g.drawHorizontalLine(box.getBottom() - 1, f.getX() + 5.0f, f.getRight() - 5.0f);
 
-        // Two stacked horizontal load bars at the top
-        const float barX = 8.0f;
-        const float barW = std::max(10.0f, f.getWidth() - 16.0f);
+        // Left section: two stacked horizontal load bars
+        constexpr float midiSectionW = 28.0f;
+        const float divX = f.getWidth() - midiSectionW;
+        const float barX = 7.0f;
+        const float barW = std::max(10.0f, divX - barX - 6.0f);
         const float barH = 4.2f;
         const float topBarY = 5.5f;
         const float botBarY = 11.8f;
@@ -575,12 +594,11 @@ public:
         auto drawMeterBar = [&](float y, float normLoad, bool isPrimary)
         {
             const juce::Rectangle<float> track(barX, y, barW, barH);
-            g.setColour(juce::Colour(0xff2a2d35));
+            g.setColour(Palette::tone(0xff2a2d35));
             g.fillRoundedRectangle(track, 1.2f);
-            g.setColour(juce::Colour(0xff101115));
+            g.setColour(Palette::tone(0xff101115));
             g.drawRoundedRectangle(track, 1.2f, 0.7f);
 
-            // Keep a subtle baseline indicator on the primary CPU bar when the audio engine is running
             const float effectiveNorm = isPrimary ? std::max(0.04f, normLoad) : normLoad;
             const float fillW = std::clamp(effectiveNorm * barW, 0.0f, barW);
             if (fillW >= 1.0f)
@@ -599,10 +617,35 @@ public:
         drawMeterBar(topBarY, cpuLoad_, true);
         drawMeterBar(botBarY, secondaryLoad_, false);
 
-        // "Performance" label underneath the dual meter bars
-        g.setFont(Typography::bold(9.5f));
-        g.setColour(juce::Colour(0xffc8c8d4));
-        g.drawText("Performance", 2, 17, box.getWidth() - 4, 15, juce::Justification::centred, false);
+        g.setFont(Typography::bold(9.0f));
+        g.setColour(Palette::tone(0xffc8c8d4));
+        g.drawText("CPU", 4, 17, static_cast<int>(divX) - 6, 15, juce::Justification::centred, false);
+
+        // Subtle internal divider
+        g.setColour(Palette::ink().withAlpha(0.08f));
+        g.drawVerticalLine(static_cast<int>(divX), 5.0f, f.getBottom() - 5.0f);
+
+        // Right section: MIDI activity LED dot + label
+        const float ledCx = divX + midiSectionW * 0.5f;
+        const float ledCy = 10.5f;
+        const float ledR = 3.5f;
+        if (midiFlash_ > 0.02f)
+        {
+            g.setColour(juce::Colour(0xff38bdf8).withAlpha(0.35f * midiFlash_));
+            g.fillEllipse(ledCx - ledR * 1.9f, ledCy - ledR * 1.9f, ledR * 3.8f, ledR * 3.8f);
+            g.setColour(juce::Colour(0xff38bdf8).interpolatedWith(juce::Colours::white, 0.4f * midiFlash_));
+            g.fillEllipse(ledCx - ledR, ledCy - ledR, ledR * 2.0f, ledR * 2.0f);
+        }
+        else
+        {
+            g.setColour(Palette::tone(0xff2c303a));
+            g.fillEllipse(ledCx - ledR, ledCy - ledR, ledR * 2.0f, ledR * 2.0f);
+        }
+
+        g.setFont(Typography::bold(8.0f));
+        g.setColour(midiFlash_ > 0.05f ? juce::Colour(0xff7dd3fc) : Palette::tone(0xff8c8c9c));
+        g.drawText("MIDI", static_cast<int>(divX), 17, static_cast<int>(midiSectionW), 15,
+                   juce::Justification::centred, false);
     }
 
 private:
@@ -610,6 +653,8 @@ private:
     float secondaryLoad_ = 0.0f;
     int activeVoices_ = 0;
     int pdcLatencySamples_ = 0;
+    std::uint64_t lastMidiCount_ = 0;
+    float midiFlash_ = 0.0f;
 };
 
 // ==============================================================================
@@ -643,13 +688,13 @@ public:
         const auto box = getLocalBounds();
         const auto f = box.toFloat();
 
-        juce::ColourGradient lcdGrad(juce::Colour(0xff141418), f.getX(), f.getY(),
-                                     juce::Colour(0xff1f1f25), f.getX(), f.getBottom(), false);
+        juce::ColourGradient lcdGrad(Palette::tone(0xff141418), f.getX(), f.getY(),
+                                     Palette::tone(0xff1f1f25), f.getX(), f.getBottom(), false);
         g.setGradientFill(lcdGrad);
         g.fillRoundedRectangle(f, 5.5f);
-        g.setColour(juce::Colour(0xff0d0d10));
+        g.setColour(Palette::tone(0xff0d0d10));
         g.drawRoundedRectangle(f, 5.5f, 1.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.09f));
+        g.setColour(Palette::ink().withAlpha(0.09f));
         g.drawHorizontalLine(box.getBottom() - 1, f.getX() + 5.0f, f.getRight() - 5.0f);
 
         // Glowing MIDI activity bar / LED at top
@@ -659,7 +704,7 @@ public:
         const float barH = 6.0f;
         const juce::Rectangle<float> ledTrack(barX, barY, barW, barH);
 
-        g.setColour(juce::Colour(0xff2a2d35));
+        g.setColour(Palette::tone(0xff2a2d35));
         g.fillRoundedRectangle(ledTrack, 2.5f);
 
         if (glow_ > 0.01f)
@@ -671,11 +716,11 @@ public:
             g.fillRoundedRectangle(ledTrack, 2.5f);
         }
 
-        g.setColour(juce::Colour(0xff101115));
+        g.setColour(Palette::tone(0xff101115));
         g.drawRoundedRectangle(ledTrack, 2.5f, 0.7f);
 
         g.setFont(Typography::bold(9.5f));
-        g.setColour(glow_ > 0.15f ? juce::Colours::white : juce::Colour(0xffc8c8d4));
+        g.setColour(glow_ > 0.15f ? Palette::ink() : Palette::tone(0xffc8c8d4));
         g.drawText("MIDI", 2, 17, box.getWidth() - 4, 15, juce::Justification::centred, false);
     }
 
@@ -767,7 +812,7 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
 
     // Position display
     positionLabel_.setFont(Typography::bold(17.0f));
-    positionLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffedf2f7));
+    positionLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffedf2f7));
     positionLabel_.setJustificationType(juce::Justification::centred);
     positionLabel_.setText("1 : 1 : 000", juce::dontSendNotification);
     positionLabel_.setInterceptsMouseClicks(false, false);
@@ -803,7 +848,7 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     addAndMakeVisible(tempoDown_);
 
     tempoLabel_.setFont(Typography::bold(13.5f));
-    tempoLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffe2e8f0));
+    tempoLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffe2e8f0));
     tempoLabel_.setJustificationType(juce::Justification::centred);
     tempoLabel_.setEditable(true, true, false);
     tempoLabel_.setTooltip("Tempo in BPM. Click to type a new value, or use arrow buttons");
@@ -987,6 +1032,14 @@ void TransportBar::setLooping(bool looping)
         onModelModified_();
 }
 
+void TransportBar::setCountInEnabled(bool enabled)
+{
+    isCountIn_ = enabled;
+    countInButton_.setToggleState(isCountIn_, juce::dontSendNotification);
+    engine_.recorder().setPreCountEnabled(isCountIn_);
+    repaint();
+}
+
 void TransportBar::setLoopRange(int start, int end, bool isBars)
 {
     loopStart_ = start;
@@ -1062,7 +1115,7 @@ void TransportBar::updateDisplay()
         else
             swingLabel_->setText(juce::String(pct, 1) + "%", juce::dontSendNotification);
 
-        swingLabel_->setColour(juce::Label::textColourId, sw > 0.001 ? Palette::accent : juce::Colour(0xffe2e8f0));
+        swingLabel_->setColour(juce::Label::textColourId, sw > 0.001 ? Palette::accent : Palette::tone(0xffe2e8f0));
     }
     if (swingSlider_ != nullptr && !swingSlider_->isMouseButtonDown())
     {
@@ -1087,17 +1140,17 @@ void TransportBar::paint(juce::Graphics& g)
 {
     // Brushed dark-metallic play bar gradient (matching Screenshot 2)
     {
-        juce::ColourGradient barGrad(juce::Colour(0xff48484f), 0.0f, 0.0f,
-                                     juce::Colour(0xff232328), 0.0f, static_cast<float>(getHeight()), false);
-        barGrad.addColour(0.48, juce::Colour(0xff323238));
+        juce::ColourGradient barGrad(Palette::tone(0xff48484f), 0.0f, 0.0f,
+                                     Palette::tone(0xff232328), 0.0f, static_cast<float>(getHeight()), false);
+        barGrad.addColour(0.48, Palette::tone(0xff323238));
         g.setGradientFill(barGrad);
         g.fillAll();
     }
 
     // Crisp top seam & specular highlight
-    g.setColour(juce::Colour(0xff141418));
+    g.setColour(Palette::tone(0xff141418));
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
-    g.setColour(juce::Colours::white.withAlpha(0.14f));
+    g.setColour(Palette::ink().withAlpha(0.14f));
     g.drawHorizontalLine(1, 0.0f, static_cast<float>(getWidth()));
 
     constexpr int totalW = 1022;
@@ -1108,13 +1161,13 @@ void TransportBar::paint(juce::Graphics& g)
 
     const auto drawRecessedLcd = [&g](juce::Rectangle<int> box) {
         const auto f = box.toFloat();
-        juce::ColourGradient lcdGrad(juce::Colour(0xff141418), f.getX(), f.getY(),
-                                     juce::Colour(0xff1f1f25), f.getX(), f.getBottom(), false);
+        juce::ColourGradient lcdGrad(Palette::tone(0xff141418), f.getX(), f.getY(),
+                                     Palette::tone(0xff1f1f25), f.getX(), f.getBottom(), false);
         g.setGradientFill(lcdGrad);
         g.fillRoundedRectangle(f, 5.5f);
-        g.setColour(juce::Colour(0xff0d0d10));
+        g.setColour(Palette::tone(0xff0d0d10));
         g.drawRoundedRectangle(f, 5.5f, 1.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.09f));
+        g.setColour(Palette::ink().withAlpha(0.09f));
         g.drawHorizontalLine(box.getBottom(), f.getX() + 5.0f, f.getRight() - 5.0f);
     };
 
@@ -1122,9 +1175,9 @@ void TransportBar::paint(juce::Graphics& g)
         const auto f = box.toFloat();
         g.setColour(juce::Colours::black.withAlpha(0.35f));
         g.fillRoundedRectangle(f.translated(0.0f, 1.0f), 6.0f);
-        g.setColour(juce::Colour(0xff141418));
+        g.setColour(Palette::tone(0xff141418));
         g.fillRoundedRectangle(f, 6.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.12f));
+        g.setColour(Palette::ink().withAlpha(0.12f));
         g.drawRoundedRectangle(f.expanded(0.5f), 6.2f, 0.8f);
     };
 
@@ -1142,7 +1195,7 @@ void TransportBar::paint(juce::Graphics& g)
     const auto loopBox = juce::Rectangle<int>(loopBoxX, barY, 104, barH);
     drawRecessedLcd(loopBox);
 
-    g.setColour(juce::Colour(0xff2c2c34));
+    g.setColour(Palette::tone(0xff2c2c34));
     g.drawHorizontalLine(barY + 17, static_cast<float>(loopBoxX + 2), static_cast<float>(loopBoxX + 102));
     g.drawVerticalLine(loopBoxX + 40, static_cast<float>(barY + 2), static_cast<float>(barY + barH - 2));
 
@@ -1171,7 +1224,7 @@ void TransportBar::paint(juce::Graphics& g)
     }
 
     g.setFont(Typography::bold(10.5f));
-    g.setColour(juce::Colour(0xffe8e8f2));
+    g.setColour(Palette::tone(0xffe8e8f2));
     g.drawText(startStr, loopBoxX + 42, barY + 1, 58, 16, juce::Justification::centred);
     g.drawText(endStr, loopBoxX + 42, barY + 17, 58, 16, juce::Justification::centred);
 
@@ -1187,7 +1240,7 @@ void TransportBar::paint(juce::Graphics& g)
     g.setColour(Palette::textDim);
     g.drawText("BPM", tempoBoxX + 4, barY + 2, 42, 11, juce::Justification::centred);
 
-    g.setColour(juce::Colour(0xff2c2c34));
+    g.setColour(Palette::tone(0xff2c2c34));
     g.drawVerticalLine(tempoBoxX + 46, static_cast<float>(barY + 2), static_cast<float>(barY + barH - 2));
 
     // 7. Metronome metallic capsule
@@ -1207,7 +1260,7 @@ void TransportBar::paint(juce::Graphics& g)
     g.setColour(hasSwing ? Palette::accent : Palette::textDim);
     g.drawText("Swing", swingBoxX + 4, barY + 2, 42, 10, juce::Justification::centred);
 
-    g.setColour(juce::Colour(0xff2c2c34));
+    g.setColour(Palette::tone(0xff2c2c34));
     g.drawVerticalLine(swingBoxX + 48, static_cast<float>(barY + 2), static_cast<float>(barY + barH - 2));
 }
 
@@ -1280,15 +1333,14 @@ void TransportBar::resized()
     const int keyBoxX = swingBoxX + 108 + 6;
     keyCombo_.setBounds(keyBoxX, barY, 90, barH);
 
-    // Performance indicator box
+    // Unified Status LCD (CPU Performance + MIDI Activity LED)
     const int perfBoxX = keyBoxX + 90 + 6;
     if (performanceIndicator_ != nullptr)
-        performanceIndicator_->setBounds(perfBoxX, barY, 84, barH);
+        performanceIndicator_->setBounds(perfBoxX, barY, 96, barH);
 
-    // MIDI activity indicator box
-    const int midiBoxX = perfBoxX + 84 + 6;
+    // Separate MIDI box retired (merged into Status LCD)
     if (midiIndicator_ != nullptr)
-        midiIndicator_->setBounds(midiBoxX, barY, 44, barH);
+        midiIndicator_->setVisible(false);
 }
 
 void TransportBar::timerCallback()
@@ -1300,9 +1352,10 @@ void TransportBar::timerCallback()
     recordButton_.setToggleState(recState != RecordState::Idle, juce::dontSendNotification);
 
     if (performanceIndicator_ != nullptr)
+    {
         performanceIndicator_->setMetrics(engine_.performanceMetrics());
-    if (midiIndicator_ != nullptr)
-        midiIndicator_->updateActivity(engine_.midiActivityCount());
+        performanceIndicator_->updateMidiActivity(engine_.midiActivityCount());
+    }
 
     if (recState == RecordState::CountingIn)
     {
@@ -1313,7 +1366,7 @@ void TransportBar::timerCallback()
                                juce::dontSendNotification);
         return;
     }
-    positionLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffedf2f7));
+    positionLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffedf2f7));
 
     const std::int64_t pos = engine_.sequencer().position();
 

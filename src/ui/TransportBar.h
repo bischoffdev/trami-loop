@@ -23,6 +23,8 @@ public:
 
     void setLooping(bool looping);
     bool isLooping() const noexcept { return isLooping_; }
+    void setCountInEnabled(bool enabled);
+    bool isCountInEnabled() const noexcept { return isCountIn_; }
 
     void setLoopRange(int start, int end, bool isBars);
     void setOnLoopRangeChanged(std::function<void(int start, int end)> callback) { onLoopRangeChanged_ = std::move(callback); }

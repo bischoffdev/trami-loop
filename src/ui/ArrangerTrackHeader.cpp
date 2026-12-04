@@ -238,7 +238,7 @@ int ArrangerTrackHeaderList::pointToTrack(juce::Point<int> pt) const
 
 void ArrangerTrackHeaderList::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(0xff22252b));
+    g.fillAll(Palette::tone(0xff22252b));
 
     // Header top area (matching ruler)
     g.setColour(Palette::arrangerHeaderBg);
@@ -258,7 +258,7 @@ void ArrangerTrackHeaderList::paint(juce::Graphics& g)
         const int y = ArrangerGrid::kRulerHeight + t * trackHeight_;
 
         // Track surface background
-        g.setColour(t % 2 == 0 ? juce::Colour(0xff24282f) : juce::Colour(0xff282c34));
+        g.setColour(t % 2 == 0 ? Palette::tone(0xff24282f) : Palette::tone(0xff282c34));
         g.fillRect(0, y, getWidth(), trackHeight_);
 
         // Studio One left color strip
@@ -281,11 +281,11 @@ void ArrangerTrackHeaderList::paint(juce::Graphics& g)
         {
             DAWTrackIcons::drawAudioWaveformIcon(
                 g, juce::Rectangle<float>(static_cast<float>(kStripWidth + 4), static_cast<float>(y + 2), 16.0f, 18.0f),
-                juce::Colour(0xff9ca3af));
+                Palette::tone(0xff9ca3af));
         }
 
         // Horizontal separator between tracks
-        g.setColour(juce::Colour(0xff181a1f));
+        g.setColour(Palette::tone(0xff181a1f));
         g.drawHorizontalLine(y + trackHeight_ - 1, 0.0f, static_cast<float>(getWidth()));
 
         // Drag hover highlight
@@ -305,7 +305,7 @@ void ArrangerTrackHeaderList::paint(juce::Graphics& g)
     }
 
     // Right vertical border dividing from ArrangerGrid
-    g.setColour(juce::Colour(0xff181a1f));
+    g.setColour(Palette::tone(0xff181a1f));
     g.drawVerticalLine(getWidth() - 2, 0.0f, static_cast<float>(getHeight()));
     g.drawVerticalLine(getWidth() - 1, 0.0f, static_cast<float>(getHeight()));
 }

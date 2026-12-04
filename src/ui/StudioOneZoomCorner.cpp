@@ -1,4 +1,5 @@
 #include "ui/StudioOneZoomCorner.h"
+#include "ui/TramiLookAndFeel.h"
 
 #include <cmath>
 
@@ -132,7 +133,7 @@ void StudioOneZoomCorner::paint(juce::Graphics& g)
     // Outward 4 chevrons icon ↖ ↗ ↘ ↙
     const float cx = static_cast<float>(corner.getCentreX());
     const float cy = static_cast<float>(corner.getCentreY());
-    juce::Colour cornerIconCol = (cornerHover || cornerDown) ? juce::Colours::white : Palette::textDim.brighter(0.2f);
+    juce::Colour cornerIconCol = (cornerHover || cornerDown) ? Palette::ink() : Palette::textDim.brighter(0.2f);
     g.setColour(cornerIconCol);
 
     constexpr float d = 4.2f;

@@ -43,6 +43,12 @@ public:
     void refreshDrives();
     void selectDirectory(juce::File dir);
 
+    juce::String currentDirectoryPath() const { return currentDirectory_.getFullPathName(); }
+    bool isAutoPreviewEnabled() const noexcept { return autoPreviewToggle_.getToggleState(); }
+    bool isSyncPreviewEnabled() const noexcept { return syncPreviewToggle_.getToggleState(); }
+    int treeWidth() const noexcept { return treeWidth_; }
+    void applyToolPreferences(const juce::String& dirPath, bool autoPrev, bool syncPrev, int treeW);
+
 private:
     class AudioFileListView;
     class FolderTreeSplitter;

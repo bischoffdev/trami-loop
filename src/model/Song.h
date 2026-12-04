@@ -156,6 +156,16 @@ public:
     float arrangerZoomY() const noexcept { return arrangerZoomY_; }
     void setArrangerZoom(float x, float y) noexcept { arrangerZoomX_ = x; arrangerZoomY_ = y; }
 
+    int loopStartStep() const noexcept { return loopStartStep_; }
+    int loopEndStep() const noexcept { return loopEndStep_; }
+    void setLoopRange(int startStep, int endStep) noexcept
+    {
+        loopStartStep_ = startStep < 0 ? 0 : startStep;
+        loopEndStep_ = endStep;
+    }
+    bool loopEnabled() const noexcept { return loopEnabled_; }
+    void setLoopEnabled(bool enabled) noexcept { loopEnabled_ = enabled; }
+
     /// Length of the song in bars (end of the last block).
     int lengthBars() const noexcept;
 
@@ -181,6 +191,9 @@ private:
     float patternZoomY_ = 1.0f;
     float arrangerZoomX_ = 1.0f;
     float arrangerZoomY_ = 1.0f;
+    int loopStartStep_ = 0;
+    int loopEndStep_ = -1;
+    bool loopEnabled_ = true;
 
     std::vector<Sample> samples_;
     std::vector<Pattern> patterns_;

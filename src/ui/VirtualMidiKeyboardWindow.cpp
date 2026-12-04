@@ -206,16 +206,16 @@ public:
             const float x = static_cast<float>(keysArea.getX()) + static_cast<float>(whiteIdx) * whiteW;
             const juce::Rectangle<float> r(x, static_cast<float>(keysArea.getY()), whiteW, whiteH);
 
-            g.setColour(active ? juce::Colour(0xff8b5cf6) : juce::Colour(0xffe6e8ef));
+            g.setColour(active ? juce::Colour(0xff8b5cf6) : Palette::tone(0xffe6e8ef));
             g.fillRoundedRectangle(r.reduced(0.8f, 0.0f), 3.0f);
-            g.setColour(juce::Colour(0xff23262f));
+            g.setColour(Palette::tone(0xff23262f));
             g.drawRoundedRectangle(r.reduced(0.8f, 0.0f), 3.0f, 1.0f);
 
             // Octave C label
             if (midiNote % 12 == 0)
             {
                 g.setFont(Typography::bold(9.5f));
-                g.setColour(active ? juce::Colours::white : juce::Colour(0xff4b5563));
+                g.setColour(active ? Palette::onColour(juce::Colour(0xff8b5cf6)) : Palette::tone(0xff4b5563));
                 g.drawText(midiNoteName(midiNote), r.withTop(r.getBottom() - 36.0f).withHeight(14.0f).toNearestInt(),
                            juce::Justification::centred, false);
             }
@@ -224,7 +224,7 @@ public:
             if (const char* cap = keyCapForSemitone(semi))
             {
                 g.setFont(Typography::bold(11.0f));
-                g.setColour(active ? juce::Colours::white : juce::Colour(0xff1f2430));
+                g.setColour(active ? Palette::onColour(juce::Colour(0xff8b5cf6)) : Palette::tone(0xff1f2430));
                 g.drawText(cap, r.withTop(r.getBottom() - 22.0f).withHeight(18.0f).toNearestInt(),
                            juce::Justification::centred, false);
             }
@@ -247,15 +247,15 @@ public:
             const float boundaryX = static_cast<float>(keysArea.getX()) + static_cast<float>(whiteIdx) * whiteW;
             const juce::Rectangle<float> r(boundaryX - blackW * 0.5f, static_cast<float>(keysArea.getY()), blackW, blackH);
 
-            g.setColour(active ? juce::Colour(0xffa78bfa) : juce::Colour(0xff1b1d24));
+            g.setColour(active ? juce::Colour(0xffa78bfa) : Palette::tone(0xff1b1d24));
             g.fillRoundedRectangle(r, 3.0f);
-            g.setColour(active ? juce::Colours::white.withAlpha(0.75f) : juce::Colour(0xff0d0f14));
+            g.setColour(active ? Palette::onColour(juce::Colour(0xffa78bfa)).withAlpha(0.75f) : Palette::tone(0xff0d0f14));
             g.drawRoundedRectangle(r, 3.0f, 1.0f);
 
             if (const char* cap = keyCapForSemitone(semi))
             {
                 g.setFont(Typography::bold(10.0f));
-                g.setColour(active ? juce::Colours::white : juce::Colour(0xffd1d5db));
+                g.setColour(active ? Palette::onColour(juce::Colour(0xffa78bfa)) : Palette::tone(0xffd1d5db));
                 g.drawText(cap, r.withTop(r.getBottom() - 20.0f).withHeight(16.0f).toNearestInt(),
                            juce::Justification::centred, false);
             }

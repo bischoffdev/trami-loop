@@ -84,7 +84,7 @@ public:
 void drawVerticalStereoMeter(juce::Graphics& g, juce::Rectangle<float> area, float peakL, float peakR,
                              bool armed = false, bool monoInput = false)
 {
-    g.setColour(juce::Colour(0xff111115));
+    g.setColour(Palette::tone(0xff111115));
     g.fillRoundedRectangle(area, 2.0f);
     if (armed)
     {
@@ -260,11 +260,11 @@ public:
 
         panLabel_.setFont(Typography::bold(9.5f));
         panLabel_.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
-        panLabel_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff16161b));
-        panLabel_.setColour(juce::Label::outlineColourId, juce::Colour(0xff32323c));
-        panLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffd8d8e4));
-        panLabel_.setColour(juce::Label::backgroundWhenEditingColourId, juce::Colour(0xff101015));
-        panLabel_.setColour(juce::Label::textWhenEditingColourId, juce::Colours::white);
+        panLabel_.setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+        panLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+        panLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+        panLabel_.setColour(juce::Label::backgroundWhenEditingColourId, Palette::tone(0xff101015));
+        panLabel_.setColour(juce::Label::textWhenEditingColourId, Palette::ink());
         panLabel_.setJustificationType(juce::Justification::centred);
         panLabel_.setEditable(true, true, false);
         panLabel_.setMouseCursor(juce::MouseCursor::IBeamCursor);
@@ -365,9 +365,9 @@ public:
 
         volLabel_.setFont(Typography::bold(9.5f));
         volLabel_.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
-        volLabel_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff16161b));
-        volLabel_.setColour(juce::Label::outlineColourId, juce::Colour(0xff32323c));
-        volLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffd8d8e4));
+        volLabel_.setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+        volLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+        volLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
         volLabel_.setJustificationType(juce::Justification::centred);
         volLabel_.setEditable(true, true, false);
         volLabel_.setTooltip("Track Volume (Click to type dB)");
@@ -753,9 +753,9 @@ public:
 
         volLabel_.setFont(Typography::bold(9.5f));
         volLabel_.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
-        volLabel_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff16161b));
-        volLabel_.setColour(juce::Label::outlineColourId, juce::Colour(0xff32323c));
-        volLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffd8d8e4));
+        volLabel_.setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
+        volLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+        volLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
         volLabel_.setJustificationType(juce::Justification::centred);
         volLabel_.setEditable(true, true, false);
         volLabel_.setTooltip("Master Volume (Click to type dB)");
@@ -846,7 +846,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto b = getLocalBounds();
-        g.setColour(juce::Colour(0xff272329));
+        g.setColour(Palette::tone(0xff272329));
         g.fillRect(b);
 
         // Coral/red Master accent bar
@@ -854,10 +854,10 @@ public:
         g.fillRect(0, 0, b.getWidth(), 4);
 
         // Left divider separating Master from tracks
-        g.setColour(juce::Colour(0xff52525b));
+        g.setColour(Palette::tone(0xff52525b));
         g.drawVerticalLine(0, 0.0f, static_cast<float>(b.getHeight()));
 
-        g.setColour(juce::Colour(0xfff4f4f8));
+        g.setColour(Palette::tone(0xfff4f4f8));
         g.setFont(Typography::bold(11.0f));
         g.drawText("MASTER", 6, 6, b.getWidth() - 12, 16, juce::Justification::centred, false);
 
@@ -868,15 +868,15 @@ public:
             {
                 g.setColour(juce::Colour(0xffef4444));
                 g.fillRoundedRectangle(clipRect_, 2.0f);
-                g.setColour(juce::Colours::white);
+                g.setColour(Palette::onColour(juce::Colour(0xffef4444)));
             }
             else
             {
-                g.setColour(juce::Colour(0xff18181d));
+                g.setColour(Palette::tone(0xff18181d));
                 g.fillRoundedRectangle(clipRect_, 2.0f);
-                g.setColour(juce::Colour(0xff32323c));
+                g.setColour(Palette::tone(0xff32323c));
                 g.drawRoundedRectangle(clipRect_, 2.0f, 0.8f);
-                g.setColour(juce::Colour(0xff52525e));
+                g.setColour(Palette::tone(0xff52525e));
             }
             g.setFont(Typography::bold(8.0f));
             g.drawText("CLIP", clipRect_.toNearestInt(), juce::Justification::centred, false);

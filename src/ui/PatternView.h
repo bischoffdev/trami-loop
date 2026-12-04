@@ -99,12 +99,22 @@ public:
     void setOnSaveProjectAs(std::function<void()> cb) { onSaveProjectAs_ = std::move(cb); }
     bool isDockVisible() const noexcept { return showBrowser_; }
     void setDockVisible(bool visible);
+    bool isLeftDockVisible() const noexcept { return showLeftDock_; }
+    void setLeftDockVisible(bool visible);
+    bool isRightDockVisible() const noexcept { return showRightDock_; }
+    void setRightDockVisible(bool visible);
     int dockHeight() const noexcept { return browserHeight_; }
     void setDockHeight(int h);
     int leftDockWidth() const noexcept { return leftDockWidth_; }
     void setLeftDockWidth(int w);
     int rightDockWidth() const noexcept { return rightDockWidth_; }
     void setRightDockWidth(int w);
+    int trackHeaderWidth() const noexcept { return trackHeaderWidth_; }
+    void setTrackHeaderWidth(int w);
+    int rasterSteps() const noexcept { return rasterCombo_.getSelectedId() > 0 ? rasterCombo_.getSelectedId() : 2; }
+    void setRasterSteps(int steps);
+    double waveformScale() const noexcept { return waveScaleSlider_.getValue(); }
+    void setWaveformScale(double scale);
     BottomDockPanel* dockPanel() noexcept { return dockPanel_.get(); }
     const BottomDockPanel* dockPanel() const noexcept { return dockPanel_.get(); }
     void setOnDockStateChanged(std::function<void()> cb) { onDockStateChanged_ = std::move(cb); }
@@ -228,12 +238,13 @@ private:
     int loopEndStep_ = 0;
 
     // Toolbar controls
+    class EdgeDockOpenButton;
     IconButton openProjectButton_{"Open", IconButton::Icon::Open, "Open"};
     IconButton saveAsButton_{"Save", IconButton::Icon::Save, "Save"};
     juce::Label patternTitle_;
-    juce::TextButton leftDockOpenBtn_{">"};
-    juce::TextButton rightDockOpenBtn_{"<"};
-    juce::TextButton bottomDockOpenBtn_{"^ Bottom Dock"};
+    std::unique_ptr<EdgeDockOpenButton> leftDockOpenBtn_;
+    std::unique_ptr<EdgeDockOpenButton> rightDockOpenBtn_;
+    std::unique_ptr<EdgeDockOpenButton> bottomDockOpenBtn_;
 
     juce::Label rasterLabel_{"Raster:", "Grid:"};
     juce::ComboBox rasterCombo_;
@@ -241,12 +252,13 @@ private:
     IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "Track"};
     IconButton addMidiTrackButton_{"AddMidiTrack", IconButton::Icon::Plus, "MIDI"};
     IconButton followToggle_{"Follow", IconButton::Icon::Follow, "Follow"};
+    juce::TextButton optionsButton_{"Options"};
 
-    // Edit Tool & Action buttons
-    IconButton selectToolButton_{"Select", IconButton::Icon::SelectTool, "Select"};
-    IconButton paintToolButton_{"Paint", IconButton::Icon::PaintTool, "Paint"};
-    IconButton eraseToolButton_{"Erase", IconButton::Icon::EraseTool, "Erase"};
-    IconButton splitButton_{"Split", IconButton::Icon::SplitTool, "Split"};
+    // Edit Tool & Action buttons (icon-only cursor tools for a calm, compact toolbar)
+    IconButton selectToolButton_{"Select", IconButton::Icon::SelectTool, ""};
+    IconButton paintToolButton_{"Paint", IconButton::Icon::PaintTool, ""};
+    IconButton eraseToolButton_{"Erase", IconButton::Icon::EraseTool, ""};
+    IconButton splitButton_{"Split", IconButton::Icon::SplitTool, ""};
     IconButton joinButton_{"Join", IconButton::Icon::JoinClips, "Join"};
     IconButton markerButton_{"Marker", IconButton::Icon::Marker, "Marker"};
 

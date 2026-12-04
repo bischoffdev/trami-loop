@@ -16,6 +16,7 @@ namespace trami
 /// Owns the audio & MIDI devices and connects them to the Sequencer and AudioRecorder.
 class AudioEngine : private juce::AudioIODeviceCallback,
                     private juce::MidiInputCallback,
+                    private juce::ChangeListener,
                     private juce::Timer
 {
 public:
@@ -23,6 +24,8 @@ public:
     ~AudioEngine() override;
 
     juce::String start();
+    void saveDeviceSettings() const;
+    static juce::File deviceSettingsFile();
 
     double sampleRate() const noexcept { return sampleRate_; }
     int inputLatencySamples() const noexcept;
@@ -79,6 +82,7 @@ private:
     void audioDeviceAboutToStart(juce::AudioIODevice* device) override;
     void audioDeviceStopped() override;
     void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
+    void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     void timerCallback() override
     {
         exchange_.collectGarbage();

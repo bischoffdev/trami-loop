@@ -53,7 +53,7 @@ public:
         bypassAllButton_.setButtonText("Bypass All");
         bypassAllButton_.setClickingTogglesState(true);
         bypassAllButton_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffb45309));
-        bypassAllButton_.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+        bypassAllButton_.setColour(juce::TextButton::textColourOnId, Palette::onColour(juce::Colour(0xffb45309)));
         bypassAllButton_.setTooltip("Bypass or enable all plugins in this FX chain");
         bypassAllButton_.onClick = [this]
         {

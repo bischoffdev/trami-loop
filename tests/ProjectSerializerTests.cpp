@@ -199,3 +199,235 @@ TEST_CASE("ProjectSerializer preserves exact 48 kHz audio duration and pitch and
 
     std::filesystem::remove_all(tempDir);
 }
+
+TEST_CASE("ProjectSerializer round-trips full .trami project state: colors, names, automation, plugin chains, master curve, and loop range",
+          "[io][serializer]")
+{
+    const auto tempDir = std::filesystem::temp_directory_path() / "trami_full_state_roundtrip_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+
+    Song song;
+    song.setBpm(132.0);
+    song.setSwing(0.22);
+    song.setMasterVolume(0.88f);
+    song.setProjectRootNote(62); // D
+    song.setTimeSignature(3, 4);
+    song.setAutoCrossfadeEnabled(false);
+    song.setEnvelopeLockEnabled(false);
+    song.setRippleEditEnabled(true);
+    song.setPdcEnabled(false);
+    song.setLoopEnabled(false);
+    song.setLoopRange(24, 96);
+
+    AudioData raw;
+    raw.channels.resize(2, std::vector<float>(4410, 0.25f));
+    Sample smp;
+    smp.name = "Lead Loop";
+    smp.fileName = "LeadLoop.wav";
+    smp.kind = SampleKind::Loop;
+    smp.loopBars = 1;
+    smp.durationSeconds = 0.1;
+    const auto sid = song.addSample(smp);
+
+    StretchCache cache;
+    cache.setRawAudio(sid, std::make_shared<const AudioData>(raw));
+
+    const auto pid = song.addPattern("Full Song", 4);
+    song.renamePatternTrack(pid, 0, "Audio Lead");
+    song.setPatternTrackColor(pid, 0, 0xff22c55e);
+    song.setPatternTrackSample(pid, 0, sid);
+    if (auto* pat = song.findPattern(pid))
+    {
+        pat->tracks[0].mix.volume = 0.77f;
+        pat->tracks[0].mix.pan = -0.35f;
+        pat->tracks[0].armed = true;
+        pat->tracks[0].inputChannel = 2;
+        pat->tracks[0].inputStereo = false;
+    }
+
+    // Track automation (volume + pan + fxSend)
+    song.setTrackAutomation(pid, 0, TrackEnvelopeType::Volume,
+                            {{0.0, 0.5f, EnvelopeCurve::Linear}, {24.0, 1.2f, EnvelopeCurve::Fast}});
+    song.setTrackAutomation(pid, 0, TrackEnvelopeType::Pan,
+                            {{0.0, -0.5f, EnvelopeCurve::Linear}, {24.0, 0.5f, EnvelopeCurve::Slow}});
+
+    // Track FX chain
+    PluginSlot trkFx;
+    trkFx.name = "WarmEQ";
+    trkFx.format = "VST3";
+    trkFx.identifierString = "VST3-WarmEQ";
+    trkFx.bypassed = true;
+    trkFx.latencySamples = 64;
+    trkFx.stateBase64 = "VHJhY2tGWA==";
+    song.setTrackFxChain(pid, 0, {trkFx});
+
+    // Audio clip with position, offset, gain/fades, clip envelopes, and clip FX
+    auto audioClipId = song.placeClip(pid, 0, sid, 12.5, 30.0, 2.0);
+    REQUIRE(audioClipId.has_value());
+    song.setClipEnvelope(pid, *audioClipId, 1.15f, 4.0f, 6.0f);
+    song.setClipTranspose(pid, *audioClipId, 3);
+    song.setClipVolumeEnvelope(pid, *audioClipId, {{0.0, 0.8f, EnvelopeCurve::Linear}, {1.0, 1.1f, EnvelopeCurve::Linear}});
+    PluginSlot clipFx = trkFx;
+    clipFx.name = "ClipComp";
+    clipFx.stateBase64 = "Q2xpcEZY";
+    song.setClipFxChain(pid, *audioClipId, {clipFx});
+
+    // MIDI track with color, drumMode, instrument, MIDI clip, and MIDI clip envelope/FX
+    const int midiTrk = song.addMidiTrackToPattern(pid, "808 Kit");
+    song.setPatternTrackColor(pid, midiTrk, 0xfff59e0b);
+    song.setPatternTrackDrumMode(pid, midiTrk, true);
+    auto midiClipId = song.placeMidiClip(pid, midiTrk, 8.0, 16.0);
+    REQUIRE(midiClipId.has_value());
+    song.setClipMidiNotes(pid, *midiClipId, {{36, 120, 1, 0.0, 1.0}});
+    song.setClipEnvelope(pid, *midiClipId, 0.9f, 1.0f, 2.0f);
+    song.setClipVolumeEnvelope(pid, *midiClipId, {{0.0, 0.7f, EnvelopeCurve::Linear}, {1.0, 1.0f, EnvelopeCurve::Linear}});
+
+    // Main channel volume curve & Master FX chain & Markers
+    song.setMasterAutomation(pid, {{0.0, 0.7f, EnvelopeCurve::Linear}, {48.0, 1.05f, EnvelopeCurve::Fast}});
+    PluginSlot masterFx = trkFx;
+    masterFx.name = "MasterLimiter";
+    masterFx.bypassed = false;
+    masterFx.latencySamples = 256;
+    masterFx.stateBase64 = "TWFzdGVyRlg=";
+    song.setMasterFxChain(pid, {masterFx});
+    song.addMarker(pid, 24.0, "Chorus");
+
+    REQUIRE(ProjectSerializer::saveProject(song, cache, tempDir));
+
+    StretchCache loadedCache;
+    SampleImporter importer;
+    auto loadedOpt = ProjectSerializer::loadProject(tempDir, loadedCache, importer, 44100.0);
+    std::filesystem::remove_all(tempDir, ec);
+
+    REQUIRE(loadedOpt.has_value());
+    const Song& l = *loadedOpt;
+    REQUIRE(l.bpm() == Catch::Approx(132.0));
+    REQUIRE(l.swing() == Catch::Approx(0.22));
+    REQUIRE(l.masterVolume() == Catch::Approx(0.88f));
+    REQUIRE(l.projectRootNote() == 62);
+    REQUIRE(l.timeSigNumerator() == 3);
+    REQUIRE(l.timeSigDenominator() == 4);
+    REQUIRE(l.autoCrossfadeEnabled() == false);
+    REQUIRE(l.envelopeLockEnabled() == false);
+    REQUIRE(l.rippleEditEnabled() == true);
+    REQUIRE(l.pdcEnabled() == false);
+    REQUIRE(l.loopEnabled() == false);
+    REQUIRE(l.loopStartStep() == 24);
+    REQUIRE(l.loopEndStep() == 96);
+
+    REQUIRE(l.patterns().size() == 1);
+    const auto& lp = l.patterns().front();
+    REQUIRE(lp.name == "Full Song");
+    REQUIRE(lp.masterVolumeAutomation.size() == 2);
+    REQUIRE(lp.masterVolumeAutomation[1].value == Catch::Approx(1.05f));
+    REQUIRE(lp.masterFxChain.size() == 1);
+    REQUIRE(lp.masterFxChain[0].name == "MasterLimiter");
+    REQUIRE(lp.masterFxChain[0].stateBase64 == "TWFzdGVyRlg=");
+    REQUIRE(lp.markers.size() == 1);
+    REQUIRE(lp.markers[0].name == "Chorus");
+
+    REQUIRE(lp.tracks.size() == 2);
+    const auto& t0 = lp.tracks[0];
+    REQUIRE(t0.name == "Audio Lead");
+    REQUIRE(t0.colorArgb == 0xff22c55e);
+    REQUIRE(t0.mix.volume == Catch::Approx(0.77f));
+    REQUIRE(t0.mix.pan == Catch::Approx(-0.35f));
+    REQUIRE(t0.armed == true);
+    REQUIRE(t0.inputChannel == 2);
+    REQUIRE(t0.inputStereo == false);
+    REQUIRE(t0.volumeAutomation.size() == 2);
+    REQUIRE(t0.panAutomation.size() == 2);
+    REQUIRE(t0.fxChain.size() == 1);
+    REQUIRE(t0.fxChain[0].name == "WarmEQ");
+    REQUIRE(t0.fxChain[0].bypassed == true);
+    REQUIRE(t0.clips.size() == 1);
+    REQUIRE(t0.clips[0].startStep == Catch::Approx(12.5));
+    REQUIRE(t0.clips[0].lengthSteps == Catch::Approx(30.0));
+    REQUIRE(t0.clips[0].offsetSteps == Catch::Approx(2.0));
+    REQUIRE(t0.clips[0].gain == Catch::Approx(1.15f));
+    REQUIRE(t0.clips[0].transposeSemitones == 3);
+    REQUIRE(t0.clips[0].volumeEnvelope.size() == 2);
+    REQUIRE(t0.clips[0].fxChain.size() == 1);
+    REQUIRE(t0.clips[0].fxChain[0].name == "ClipComp");
+
+    const auto& t1 = lp.tracks[1];
+    REQUIRE(t1.name == "808 Kit");
+    REQUIRE(t1.colorArgb == 0xfff59e0b);
+    REQUIRE(t1.drumMode == true);
+    REQUIRE(t1.clips.size() == 1);
+    REQUIRE(t1.clips[0].startStep == Catch::Approx(8.0));
+    REQUIRE(t1.clips[0].gain == Catch::Approx(0.9f));
+    REQUIRE(t1.clips[0].volumeEnvelope.size() == 2);
+}
+
+TEST_CASE("ProjectSerializer references external samples in place and relinks missing ones by folder search")
+{
+    constexpr double rate = 44100.0;
+    const auto root = std::filesystem::temp_directory_path() / "trami_test_external_samples";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "library" / "deep");
+
+    // Produce a real WAV file to act as the "library" sample.
+    {
+        Song seed;
+        Sample s;
+        s.name = "Kick";
+        s.fileName = "Kick.wav";
+        s.durationSeconds = 0.4;
+        const auto id = seed.addSample(s);
+        StretchCache seedCache;
+        seedCache.setRawAudio(id, std::make_shared<const AudioData>(synth::kick(rate)));
+        REQUIRE(ProjectSerializer::saveProject(seed, seedCache, root / "seed"));
+        std::filesystem::copy_file(root / "seed" / "samples" / "Kick.wav", root / "library" / "deep" / "Kick.wav");
+    }
+    const auto libFile = root / "library" / "deep" / "Kick.wav";
+
+    SampleImporter importer;
+    auto imported = importer.importFile(libFile, rate, SampleKind::OneShot, 1);
+    REQUIRE(imported.has_value());
+    REQUIRE_FALSE(imported->sample.sourcePath.empty());
+
+    Song song;
+    StretchCache cache;
+    const auto id = song.addSample(imported->sample);
+    cache.setRawAudio(id, std::make_shared<const AudioData>(std::move(imported->audio)));
+    const auto pat = song.addPattern("P", 1);
+    song.placeClip(pat, 0, id, 0);
+
+    const auto projDir = root / "proj";
+    REQUIRE(ProjectSerializer::saveProject(song, cache, projDir));
+    // No duplication: the library file is referenced, not copied.
+    REQUIRE_FALSE(std::filesystem::exists(projDir / "samples" / "Kick.wav"));
+
+    {
+        StretchCache c2;
+        auto loaded = ProjectSerializer::loadProject(projDir, c2, importer, rate);
+        REQUIRE(loaded.has_value());
+        REQUIRE(loaded->samples().size() == 1);
+        REQUIRE_FALSE(loaded->samples()[0].missing);
+        REQUIRE(c2.getRawAudio(loaded->samples()[0].id) != nullptr);
+    }
+
+    // Library file moves: sample becomes missing, then a folder search relinks it.
+    const auto movedDir = root / "moved" / "somewhere";
+    std::filesystem::create_directories(movedDir);
+    std::filesystem::rename(libFile, movedDir / "kick.WAV");
+
+    StretchCache c3;
+    auto loaded = ProjectSerializer::loadProject(projDir, c3, importer, rate);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->samples()[0].missing);
+
+    REQUIRE(ProjectSerializer::relinkMissingSamples(*loaded, c3, importer, rate, root / "nothing_here") == 0);
+    REQUIRE(ProjectSerializer::relinkMissingSamples(*loaded, c3, importer, rate, root / "moved") == 1);
+    REQUIRE_FALSE(loaded->samples()[0].missing);
+    REQUIRE(c3.getRawAudio(loaded->samples()[0].id) != nullptr);
+
+    // A sample whose library file no longer exists at save time gets embedded so nothing is lost.
+    const auto projDir2 = root / "proj2";
+    REQUIRE(ProjectSerializer::saveProject(song, cache, projDir2));
+    REQUIRE(std::filesystem::exists(projDir2 / "samples" / "Kick.wav"));
+
+    std::filesystem::remove_all(root);
+}

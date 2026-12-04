@@ -1,4 +1,5 @@
 #include "ui/IconButton.h"
+#include "ui/TramiLookAndFeel.h"
 
 #include <cmath>
 
@@ -45,8 +46,8 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
     const bool isOn = getToggleState();
     const bool enabled = isEnabled();
 
-    juce::Colour iconCol = juce::Colour(0xffd0d0dc);
-    juce::Colour textCol = juce::Colour(0xffdcdce6);
+    juce::Colour iconCol = Palette::tone(0xffd0d0dc);
+    juce::Colour textCol = Palette::tone(0xffdcdce6);
 
     if (flat_)
     {
@@ -57,21 +58,21 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
             g.setColour(activeColour_.withAlpha(0.68f));
             g.drawRoundedRectangle(bounds, radius, 1.0f);
             iconCol = activeColour_.brighter(0.32f);
-            textCol = juce::Colours::white;
+            textCol = Palette::ink();
         }
         else if (shouldDrawButtonAsDown)
         {
             g.setColour(juce::Colours::black.withAlpha(0.24f));
             g.fillRoundedRectangle(bounds, radius);
-            iconCol = juce::Colours::white;
-            textCol = juce::Colours::white;
+            iconCol = Palette::ink();
+            textCol = Palette::ink();
         }
         else if (shouldDrawButtonAsHighlighted)
         {
-            g.setColour(juce::Colours::white.withAlpha(0.09f));
+            g.setColour(Palette::ink().withAlpha(0.09f));
             g.fillRoundedRectangle(bounds, radius);
-            iconCol = juce::Colours::white;
-            textCol = juce::Colours::white;
+            iconCol = Palette::ink();
+            textCol = Palette::ink();
         }
         if (!enabled)
         {
@@ -87,33 +88,33 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
 
         if (isOn)
         {
-            topCol = activeColour_.interpolatedWith(juce::Colour(0xff2c2c34), 0.58f);
-            botCol = activeColour_.interpolatedWith(juce::Colour(0xff1d1d24), 0.70f);
+            topCol = activeColour_.interpolatedWith(Palette::tone(0xff2c2c34), 0.58f);
+            botCol = activeColour_.interpolatedWith(Palette::tone(0xff1d1d24), 0.70f);
             border = activeColour_.withAlpha(0.85f);
             iconCol = activeColour_.brighter(0.25f);
-            textCol = juce::Colours::white;
+            textCol = Palette::ink();
         }
         else if (shouldDrawButtonAsDown)
         {
-            topCol = juce::Colour(0xff222227);
-            botCol = juce::Colour(0xff2d2d33);
-            border = juce::Colour(0xff121216);
-            iconCol = juce::Colours::white;
-            textCol = juce::Colours::white;
+            topCol = Palette::tone(0xff222227);
+            botCol = Palette::tone(0xff2d2d33);
+            border = Palette::tone(0xff121216);
+            iconCol = Palette::ink();
+            textCol = Palette::ink();
         }
         else if (shouldDrawButtonAsHighlighted)
         {
-            topCol = juce::Colour(0xff4e4e57);
-            botCol = juce::Colour(0xff34343c);
-            border = juce::Colour(0xff686874);
-            iconCol = juce::Colours::white;
-            textCol = juce::Colours::white;
+            topCol = Palette::tone(0xff4e4e57);
+            botCol = Palette::tone(0xff34343c);
+            border = Palette::tone(0xff686874);
+            iconCol = Palette::ink();
+            textCol = Palette::ink();
         }
         else
         {
-            topCol = juce::Colour(0xff43434b);
-            botCol = juce::Colour(0xff2a2a30);
-            border = juce::Colour(0xff141418);
+            topCol = Palette::tone(0xff43434b);
+            botCol = Palette::tone(0xff2a2a30);
+            border = Palette::tone(0xff141418);
         }
 
         // Standard DAW colors for key transport icons
@@ -122,10 +123,10 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
             if (isOn)
             {
                 topCol = juce::Colour(0xff5a2224);
-                botCol = juce::Colour(0xff3b1517);
+                botCol = Palette::tone(0xff3b1517);
                 border = juce::Colour(0xffef5350);
                 iconCol = juce::Colour(0xffff5252);
-                textCol = juce::Colours::white;
+                textCol = Palette::onColour(topCol);
             }
             else
             {
@@ -134,27 +135,27 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
         }
         else if (icon_ == Icon::Play && isOn)
         {
-            topCol = juce::Colour(0xff244830);
-            botCol = juce::Colour(0xff193322);
+            topCol = Palette::tone(0xff244830);
+            botCol = Palette::tone(0xff193322);
             border = juce::Colour(0xff66bb6a);
             iconCol = juce::Colour(0xff66bb6a);
-            textCol = juce::Colours::white;
+            textCol = Palette::onColour(topCol);
         }
         else if (icon_ == Icon::Loop && isOn)
         {
             topCol = juce::Colour(0xff524222);
-            botCol = juce::Colour(0xff382c16);
+            botCol = Palette::tone(0xff382c16);
             border = juce::Colour(0xffffca28);
             iconCol = juce::Colour(0xffffca28);
-            textCol = juce::Colours::white;
+            textCol = Palette::onColour(topCol);
         }
         else if (icon_ == Icon::Follow && isOn)
         {
             topCol = juce::Colour(0xff264354);
-            botCol = juce::Colour(0xff1a2f3d);
+            botCol = Palette::tone(0xff1a2f3d);
             border = Palette::accent.withAlpha(0.85f);
             iconCol = Palette::accent;
-            textCol = juce::Colours::white;
+            textCol = Palette::onColour(topCol);
         }
 
         // Subtle drop shadow underneath button
@@ -170,7 +171,7 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
         // Delicate inner top specular highlight
         if (!shouldDrawButtonAsDown)
         {
-            g.setColour(juce::Colours::white.withAlpha(shouldDrawButtonAsHighlighted ? 0.22f : 0.14f));
+            g.setColour(Palette::ink().withAlpha(shouldDrawButtonAsHighlighted ? 0.22f : 0.14f));
             g.drawHorizontalLine(juce::roundToInt(bounds.getY() + 1.0f),
                                  bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
         }

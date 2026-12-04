@@ -93,9 +93,9 @@ void ArrangerGrid::paintRuler(juce::Graphics& g, int renderWidth)
     const int totalBars = std::max(16, song_.lengthBars() + 4);
 
     // 1. Ruler background & border
-    g.setColour(juce::Colour(0xff23272d));
+    g.setColour(Palette::tone(0xff23272d));
     g.fillRect(0, 0, renderWidth, kRulerHeight);
-    g.setColour(juce::Colour(0xff181a1f));
+    g.setColour(Palette::tone(0xff181a1f));
     g.drawHorizontalLine(kRulerHeight - 1, 0.0f, static_cast<float>(renderWidth));
     g.setFont(Typography::bold(11.0f));
 
@@ -133,7 +133,7 @@ void ArrangerGrid::paintRuler(juce::Graphics& g, int renderWidth)
 
         g.setColour(Palette::accent);
         g.fillPath(p);
-        g.setColour(juce::Colours::white);
+        g.setColour(Palette::ink());
         g.strokePath(p, juce::PathStrokeType(1.2f));
     }
 }
@@ -176,7 +176,7 @@ void ArrangerGrid::paint(juce::Graphics& g)
     {
         const int maxBars = std::max(totalBars, (renderWidth + barWidth_ - 1) / barWidth_);
         const int fillH = std::max(totalHeight, getHeight()) - kRulerHeight;
-        g.setColour(juce::Colours::white.withAlpha(0.055f));
+        g.setColour(Palette::ink().withAlpha(0.055f));
         for (int bar = 1; bar <= maxBars; bar += 2)
         {
             if (fillH > 0)
@@ -227,7 +227,7 @@ void ArrangerGrid::paint(juce::Graphics& g)
             g.fillRoundedRectangle(bounds.toFloat(), 5.0f);
 
             const bool isSelected = (block.id == selectedBlock_);
-            g.setColour(isSelected ? juce::Colours::white : col.brighter(0.35f));
+            g.setColour(isSelected ? Palette::ink() : col.brighter(0.35f));
             g.drawRoundedRectangle(bounds.toFloat(), 5.0f, isSelected ? 2.0f : 1.0f);
 
             if (bounds.getWidth() > 16 && trackHeight_ >= 18)
@@ -256,7 +256,7 @@ void ArrangerGrid::paint(juce::Graphics& g)
         g.setColour(col);
         g.drawRoundedRectangle(b.toFloat(), 5.0f, 2.0f);
 
-        g.setColour(juce::Colours::white);
+        g.setColour(Palette::ink());
         g.setFont(Typography::bold(12.0f));
         juce::String name = "Song";
         if (const auto* p = song_.findPattern(dragHoverPatternId_))
@@ -282,7 +282,7 @@ void ArrangerGrid::paint(juce::Graphics& g)
 
         g.setColour(Palette::accent);
         g.fillPath(p);
-        g.setColour(juce::Colours::white);
+        g.setColour(Palette::ink());
         g.strokePath(p, juce::PathStrokeType(1.2f));
     }
 }
