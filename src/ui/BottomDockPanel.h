@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace trami
 {
@@ -81,8 +82,14 @@ public:
     bool hasAnyDetachedTabs() const noexcept;
     bool areAllTabsDetached() const noexcept;
     void detachTab(Tab tab, std::optional<juce::Rectangle<int>> customBounds = std::nullopt);
+    void detachTabToNewWindow(Tab tab, std::optional<juce::Rectangle<int>> customBounds = std::nullopt);
+    void attachTabToFloatingGroup(Tab tab, int groupId,
+                                  std::optional<juce::Rectangle<int>> customBounds = std::nullopt,
+                                  bool makeActive = true);
     void reattachTab(Tab tab, bool makeActive = true);
     void reattachAllTabs();
+    int floatingGroupForTab(Tab tab) const noexcept;
+    bool isFloatingTabActive(Tab tab) const noexcept;
     juce::Rectangle<int> floatingBoundsForTab(Tab tab) const;
     void setLastFloatingBoundsForTab(Tab tab, const juce::Rectangle<int>& bounds);
     void closeAllFloatingWindowsForShutdown();
@@ -93,6 +100,7 @@ public:
     void selectTrack(int trackIndex);
     void selectTracks(const std::unordered_set<int>& tracks, int primaryTrack);
     void selectClip(ClipId clipId, int trackIndex);
+    void selectClips(const std::unordered_set<ClipId>& clips, ClipId primaryClip, int trackIndex);
 
     void showTrackProperties(int trackIndex);
     void showWaveEditorForClip(ClipId clipId, int trackIndex);
@@ -130,12 +138,38 @@ private:
     class DockIconButton;
     class FloatingPanelWindow;
     class SideDockZone;
+    class DropPreviewOverlay;
+
+    struct DragDropTarget
+    {
+        enum class Kind
+        {
+            None,
+            DockBottom,
+            DockLeft,
+            DockRight,
+            MergeFloating,
+            NewFloating
+        };
+        Kind kind = Kind::None;
+        int targetFloatingGroupId = 0;
+        juce::Rectangle<int> previewScreenBounds;
+        juce::String label;
+    };
 
     juce::Component* panelForTab(Tab tab) const noexcept;
     DockTabButton* tabButtonForTab(Tab tab) const noexcept;
+    FloatingPanelWindow* findFloatingWindowByGroup(int groupId) const noexcept;
+    FloatingPanelWindow* findFloatingWindowForTab(Tab tab) const noexcept;
+    void removeEmptyFloatingWindows();
+    void removeTabFromCurrentZone(Tab tab, bool recordLastDockedZone = true);
     juce::Point<int> defaultFloatingSizeForTab(Tab tab) const noexcept;
     void refreshPanelModel(Tab tab);
     void showTabContextMenu(Tab tab, juce::Point<int> screenPos);
+    void beginTabDrag(Tab tab, juce::Point<int> screenPos);
+    void updateTabDrag(juce::Point<int> screenPos);
+    void finishTabDrag(juce::Point<int> screenPos);
+    DragDropTarget resolveDropTarget(Tab draggedTab, juce::Point<int> screenPos) const;
     void updateTabStyles();
     void updateContextLabel();
     void syncSideDocks();
@@ -172,8 +206,13 @@ private:
     std::array<DockZone, kTabCount> lastDockedZones_{
         DockZone::Bottom, DockZone::Bottom, DockZone::Bottom,
         DockZone::Bottom, DockZone::Bottom, DockZone::Bottom};
-    std::array<std::unique_ptr<FloatingPanelWindow>, kTabCount> floatingWindows_{};
+    std::array<int, kTabCount> floatingGroupIds_{0, 0, 0, 0, 0, 0};
+    std::vector<std::unique_ptr<FloatingPanelWindow>> floatingWindows_;
+    int nextFloatingGroupId_ = 1;
     std::array<juce::Rectangle<int>, kTabCount> lastFloatingBounds_{};
+
+    std::optional<Tab> draggingTab_;
+    std::unique_ptr<DropPreviewOverlay> dropPreviewOverlay_;
 };
 
 } // namespace trami

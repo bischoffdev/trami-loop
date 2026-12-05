@@ -463,6 +463,8 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
                 trackObj->setProperty("latencySamples", t.latencySamples);
             if (t.outputBus >= 0)
                 trackObj->setProperty("outputBus", t.outputBus);
+            if (t.folderId > 0)
+                trackObj->setProperty("folderId", t.folderId);
             if (!t.volumeAutomation.empty())
                 trackObj->setProperty("volumeAutomation", serializeEnvelope(t.volumeAutomation));
             if (!t.panAutomation.empty())
@@ -509,6 +511,21 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
             trackList.add(trackObj.get());
         }
         patObj->setProperty("tracks", trackList);
+        if (!p.folders.empty())
+        {
+            juce::Array<juce::var> folderList;
+            for (const auto& f : p.folders)
+            {
+                juce::DynamicObject::Ptr fObj = new juce::DynamicObject();
+                fObj->setProperty("id", f.id);
+                fObj->setProperty("name", juce::String(f.name));
+                fObj->setProperty("collapsed", f.collapsed);
+                if (f.colorArgb != 0)
+                    fObj->setProperty("colorArgb", static_cast<juce::int64>(f.colorArgb));
+                folderList.add(fObj.get());
+            }
+            patObj->setProperty("folders", folderList);
+        }
         if (!p.buses.empty())
         {
             juce::Array<juce::var> busList;
@@ -869,6 +886,8 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                             trk.latencySamples = std::max(0, static_cast<int>(tVar["latencySamples"]));
                         if (tVar.hasProperty("outputBus"))
                             trk.outputBus = static_cast<int>(tVar["outputBus"]);
+                        if (tVar.hasProperty("folderId"))
+                            trk.folderId = std::max(0, static_cast<int>(tVar["folderId"]));
                         if (tVar.hasProperty("volumeAutomation"))
                             trk.volumeAutomation = deserializeEnvelope(tVar["volumeAutomation"]);
                         if (tVar.hasProperty("panAutomation"))
@@ -952,6 +971,27 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
 
             if (Pattern* pat = song.findPattern(newPatId))
             {
+                if (const auto* foldersVar = pVar["folders"].getArray())
+                {
+                    pat->folders.clear();
+                    for (const auto& fVar : *foldersVar)
+                    {
+                        TrackFolder f;
+                        f.id = static_cast<int>(fVar.getProperty("id", 0));
+                        f.name = fVar.getProperty("name", "Folder").toString().toStdString();
+                        f.collapsed = static_cast<bool>(fVar.getProperty("collapsed", false));
+                        if (fVar.hasProperty("colorArgb"))
+                            f.colorArgb = static_cast<std::uint32_t>(static_cast<juce::int64>(fVar["colorArgb"]));
+                        if (f.id > 0)
+                            pat->folders.push_back(std::move(f));
+                    }
+                    // Clear any dangling track folderId references
+                    for (auto& trk : pat->tracks)
+                    {
+                        if (trk.folderId > 0 && pat->findFolder(trk.folderId) == nullptr)
+                            trk.folderId = 0;
+                    }
+                }
                 if (const auto* busesVar = pVar["buses"].getArray())
                 {
                     pat->buses.clear();

@@ -21,6 +21,10 @@ public:
     void closeButtonPressed() override;
     void focusKeyboard();
 
+    /// Adjusts the virtual keyboard to target the newly selected MIDI track
+    /// (updates live routing, channel, drum octave, and window title/status).
+    void setTargetTrack(int trackIndex, const juce::String& trackName, int midiInputChannel, bool isDrumMode);
+
     /// Returns the currently open VirtualMidiKeyboardWindow, or nullptr if closed.
     static VirtualMidiKeyboardWindow* activeInstance() noexcept { return activeInstance_; }
 

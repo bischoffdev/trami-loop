@@ -144,6 +144,15 @@ public:
     int trackOutputBus(PatternId pattern, int trackIndex) const noexcept;
     int busLatencySamples(PatternId pattern, int busIndex) const noexcept;
 
+    // --- Track Folders -------------------------------------------------------
+    int createTrackFolder(PatternId pattern, const std::string& name, const std::vector<int>& trackIndices = {});
+    bool setTrackFolder(PatternId pattern, int trackIndex, int targetFolderId, int insertAtTrackIndex = -1);
+    bool renameTrackFolder(PatternId pattern, int folderId, std::string name);
+    bool setTrackFolderCollapsed(PatternId pattern, int folderId, bool collapsed);
+    bool setTrackFolderColor(PatternId pattern, int folderId, std::uint32_t colorArgb);
+    bool ungroupTrackFolder(PatternId pattern, int folderId);
+    bool deleteTrackFolderWithTracks(PatternId pattern, int folderId);
+
     // --- Arrangement ---------------------------------------------------------
     std::optional<BlockId> placeBlock(int arrangerTrack, PatternId pattern, int startBar);
     bool moveBlock(BlockId block, int newTrack, int newStartBar);

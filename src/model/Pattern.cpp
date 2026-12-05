@@ -83,6 +83,77 @@ int Pattern::lengthSteps() const noexcept
     return lengthBars * stepsPerBar;
 }
 
+const TrackFolder* Pattern::findFolder(int folderId) const noexcept
+{
+    if (folderId <= 0)
+        return nullptr;
+    for (const auto& f : folders)
+        if (f.id == folderId)
+            return &f;
+    return nullptr;
+}
+
+TrackFolder* Pattern::findFolder(int folderId) noexcept
+{
+    if (folderId <= 0)
+        return nullptr;
+    for (auto& f : folders)
+        if (f.id == folderId)
+            return &f;
+    return nullptr;
+}
+
+std::vector<VisualTrackRow> buildVisualTrackRows(const Pattern& pat, int trackHeight, int folderHeight)
+{
+    std::vector<VisualTrackRow> rows;
+    rows.reserve(pat.tracks.size() + pat.folders.size());
+
+    std::vector<int> emittedFolders;
+    auto wasEmitted = [&](int fid) -> bool {
+        return std::find(emittedFolders.begin(), emittedFolders.end(), fid) != emittedFolders.end();
+    };
+
+    int curY = 0;
+    const int numTracks = static_cast<int>(pat.tracks.size());
+    for (int t = 0; t < numTracks; ++t)
+    {
+        const int fid = pat.tracks[static_cast<std::size_t>(t)].folderId;
+        const TrackFolder* folder = (fid > 0) ? pat.findFolder(fid) : nullptr;
+        if (folder != nullptr)
+        {
+            if (!wasEmitted(fid))
+            {
+                emittedFolders.push_back(fid);
+                rows.push_back({true, fid, -1, curY, folderHeight});
+                curY += folderHeight;
+            }
+            if (!folder->collapsed)
+            {
+                rows.push_back({false, fid, t, curY, trackHeight});
+                curY += trackHeight;
+            }
+        }
+        else
+        {
+            rows.push_back({false, 0, t, curY, trackHeight});
+            curY += trackHeight;
+        }
+    }
+
+    // Append any empty folders (folders with no child tracks yet)
+    for (const auto& f : pat.folders)
+    {
+        if (f.id > 0 && !wasEmitted(f.id))
+        {
+            emittedFolders.push_back(f.id);
+            rows.push_back({true, f.id, -1, curY, folderHeight});
+            curY += folderHeight;
+        }
+    }
+
+    return rows;
+}
+
 std::unordered_map<std::uint32_t, ClipCrossfade> computeTrackCrossfades(std::vector<TrackClipSpan> clips)
 {
     std::unordered_map<std::uint32_t, ClipCrossfade> result;

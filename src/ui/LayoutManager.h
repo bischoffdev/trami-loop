@@ -15,6 +15,8 @@ struct PanelLayoutState
     juce::String zone = "bottom"; ///< "bottom", "left", "right", or "floating"
     bool detached = false;        ///< Kept for backwards compatibility (true when zone == "floating")
     juce::Rectangle<int> floatingBounds;
+    int floatingGroup = 0;        ///< Non-zero group ID when combined in a tabbed floating window
+    bool floatingActive = false;  ///< True if this tab was active within its floating window
 };
 
 struct ViewLayout
@@ -62,8 +64,8 @@ struct ToolPreferences
 };
 
 /// Stores and recalls named workspace view configurations (main window bounds,
-/// bottom dock state, and per-panel docked/floating state & screen positions)
-/// in a user-level JSON file, along with built-in presets and last-session restore.
+/// dock state, and per-panel docked/floating state & screen positions)
+/// in a user-level JSON file, along with last-session restore.
 class LayoutManager
 {
 public:
@@ -71,7 +73,6 @@ public:
 
     static juce::File defaultStorageFile();
     static juce::File defaultPreferencesFile();
-    static std::vector<ViewLayout> builtInPresets();
 
     static ToolPreferences loadPreferences(juce::File prefsFile = defaultPreferencesFile());
     static bool savePreferences(const ToolPreferences& prefs, juce::File prefsFile = defaultPreferencesFile());

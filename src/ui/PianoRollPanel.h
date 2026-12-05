@@ -24,8 +24,11 @@ public:
     ~PianoRollPanel() override;
 
     void setPattern(PatternId patternId);
+    void setTrack(PatternId patternId, int trackIndex, const std::unordered_set<ClipId>& selectedClips = {});
+    void setSelectedClips(const std::unordered_set<ClipId>& selectedClips, ClipId primaryClip, int trackIndex);
     void setClip(ClipId clipId, int trackIndex);
     void refreshFromModel();
+    int currentTrackIndex() const noexcept { return trackIndex_; }
 
     void setOnPushUndo(std::function<void()> cb) { onPushUndo_ = std::move(cb); }
 
@@ -65,9 +68,14 @@ private:
     };
 
     void timerCallback() override;
+    PatternTrack* activeTrack() noexcept;
+    const PatternTrack* activeTrack() const noexcept;
     Clip* activeClip() noexcept;
     const Clip* activeClip() const noexcept;
+    Clip* findClipContainingStep(double absStep) noexcept;
+    Clip* ensureClipForStep(double absStep, bool pushUndo) noexcept;
     double activeClipLengthSteps() const noexcept;
+    double trackTimelineLengthSteps() const noexcept;
 
     juce::Rectangle<int> gridArea() const noexcept;
     juce::Rectangle<int> rulerArea() const noexcept;
@@ -91,6 +99,7 @@ private:
     int yToNote(float y) const noexcept;
     double snapStep(double step) const noexcept;
     int hitTestNote(juce::Point<int> pt, bool& outRightEdge) const;
+    bool hitTestAnyNote(juce::Point<int> pt, ClipId& outClipId, int& outNoteIdx, bool& outRightEdge) const;
     void auditionNoteOn(int note, int velocity);
     void auditionNoteOff();
     void commitNotes(const std::vector<MidiNote>& notes, bool pushUndo);
@@ -123,6 +132,7 @@ private:
     AudioEngine& engine_;
     PatternId patternId_;
     ClipId clipId_;
+    std::unordered_set<ClipId> selectedClipIds_;
     int trackIndex_ = -1;
     MidiChangedCallback onMidiChanged_;
     std::function<void()> onPushUndo_;

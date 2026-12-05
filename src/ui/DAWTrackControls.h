@@ -91,6 +91,32 @@ void drawTrackFoldChevron(juce::Graphics& g, float cx, float cy, float size = 7.
 void drawAudioWaveformIcon(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour colour = Palette::tone(0xff9aa0aa));
 } // namespace DAWTrackIcons
 
+/// Volume slider that only responds to clicks/drags directly on its thumb/knob
+/// (never jumps on rail clicks) so clicking anywhere else on a track header or mixer strip
+/// passes straight through to select the track.
+class DAWVolumeSlider : public juce::Slider
+{
+public:
+    explicit DAWVolumeSlider(SliderStyle style = LinearHorizontal, TextEntryBoxPosition textPos = NoTextBox)
+        : juce::Slider(style, textPos)
+    {
+        setSliderSnapsToMousePosition(false);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    bool hitTest(int x, int y) override
+    {
+        if (isMouseButtonDown())
+            return true;
+        if (!getLocalBounds().contains(x, y))
+            return false;
+        const float pos = getPositionOfValue(getValue());
+        if (isVertical())
+            return std::abs(static_cast<float>(y) - pos) <= 13.0f;
+        return std::abs(static_cast<float>(x) - pos) <= 11.0f;
+    }
+};
+
 namespace DAWLoopRuler
 {
 void drawStudioOneLoopIndicator(juce::Graphics& g, int loopStartX, int loopEndX, int rulerHeight, bool active = true);

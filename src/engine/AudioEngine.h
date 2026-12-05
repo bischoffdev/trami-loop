@@ -54,8 +54,9 @@ public:
     /// Injects a single MIDI message for immediate live auditioning on `trackIndex` (e.g. Piano Roll click).
     void sendAuditionMidi(int trackIndex, std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept;
 
-    /// Injects a live MIDI message from the Virtual MIDI Keyboard (routed to all armed MIDI tracks).
-    void sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept;
+    /// Injects a live MIDI message from the Virtual MIDI Keyboard.
+    /// When `targetTrack >= 0`, routes directly to that MIDI track; otherwise routes to armed MIDI tracks (or selected track).
+    void sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::uint8_t data2, int targetTrack = -1) noexcept;
 
     MidiInputQueue& midiInputQueue() noexcept { return midiInputQueue_; }
 

@@ -153,6 +153,7 @@ void PatternGrid::finishMarquee()
     if (isMarquee_)
     {
         isMarquee_ = false;
+        listener_.clipClicked(selectedClip());
         repaint();
     }
 }
@@ -381,16 +382,64 @@ juce::Rectangle<int> clipFxBoxBounds(const juce::Rectangle<int>& clipRect) noexc
 }
 } // namespace
 
+int PatternGrid::totalTracksHeight() const
+{
+    if (const auto* pat = song_.findPattern(patternId_))
+    {
+        const auto rows = buildVisualTrackRows(*pat, trackHeight_, kFolderRowHeight);
+        if (!rows.empty())
+            return rows.back().topY + rows.back().heightPx;
+    }
+    return trackHeight_;
+}
+
+int PatternGrid::trackRowY(int track) const
+{
+    if (const auto* pat = song_.findPattern(patternId_))
+    {
+        const auto rows = buildVisualTrackRows(*pat, trackHeight_, kFolderRowHeight);
+        for (const auto& r : rows)
+        {
+            if (!r.isFolder && r.trackIndex == track)
+                return kRulerHeight + r.topY;
+        }
+    }
+    return -1;
+}
+
+int PatternGrid::yToTrack(int y) const
+{
+    if (y < kRulerHeight)
+        return -1;
+    const auto* pat = song_.findPattern(patternId_);
+    if (pat == nullptr)
+        return -1;
+    const int relY = y - kRulerHeight;
+    const auto rows = buildVisualTrackRows(*pat, trackHeight_, kFolderRowHeight);
+    for (const auto& r : rows)
+    {
+        if (relY >= r.topY && relY < r.topY + r.heightPx)
+            return r.isFolder ? -1 : r.trackIndex;
+    }
+    // Below the last row -> return numTracks so file drag-to-new-track works!
+    if (!rows.empty() && relY >= rows.back().topY + rows.back().heightPx)
+        return static_cast<int>(pat->tracks.size());
+    return -1;
+}
+
 juce::Rectangle<int> PatternGrid::clipBounds(int track, double step, double lengthSteps) const
 {
+    const int y = trackRowY(track);
+    if (y < 0)
+        return {};
     const int x = stepToX(step);
     const int right = stepToX(step + lengthSteps);
-    return {x, kRulerHeight + track * trackHeight_, std::max(4, right - x), trackHeight_};
+    return {x, y, std::max(4, right - x), trackHeight_};
 }
 
 std::pair<int, int> PatternGrid::pointToTrackAndStep(juce::Point<int> pt) const
 {
-    const int track = (pt.y - kRulerHeight) / trackHeight_;
+    const int track = yToTrack(pt.y);
     const double rawStep = xToStep(pt.x);
     const int snap = effectiveGridSnapSteps();
     const int snappedStep = static_cast<int>(std::floor(rawStep / static_cast<double>(snap))) * snap;
@@ -814,19 +863,35 @@ void PatternGrid::paint(juce::Graphics& g)
     const int numTracks = pat != nullptr ? static_cast<int>(pat->tracks.size()) : 0;
     const int totalSteps = pat != nullptr ? pat->lengthSteps() : kStepsPerBar;
 
+    const auto visualRows = (pat != nullptr)
+        ? buildVisualTrackRows(*pat, trackHeight_, kFolderRowHeight)
+        : std::vector<VisualTrackRow>{};
+    const int tracksVisualH = visualRows.empty() ? trackHeight_ : (visualRows.back().topY + visualRows.back().heightPx);
     const int gridWidth = stepToX(totalSteps);
     const int renderWidth = std::max(getWidth(), gridWidth);
-    const int totalHeight = kRulerHeight + std::max(1, numTracks) * trackHeight_;
+    const int totalHeight = kRulerHeight + tracksVisualH;
 
     // 1. Ruler
     paintRuler(g, renderWidth);
 
-    // 2. Tracks & Alternating Measure Shading
-    for (int t = 0; t < numTracks; ++t)
+    // 2. Folder Lanes, Track Lanes & Alternating Measure Shading
+    for (const auto& row : visualRows)
     {
-        const int y = kRulerHeight + t * trackHeight_;
-        g.setColour(t % 2 == 0 ? Palette::gridFloor : Palette::gridLaneAlt);
-        g.fillRect(0, y, renderWidth, trackHeight_);
+        const int y = kRulerHeight + row.topY;
+        if (row.isFolder)
+        {
+            const auto* folder = (pat != nullptr) ? pat->findFolder(row.folderId) : nullptr;
+            const juce::Colour fCol = (folder != nullptr && folder->colorArgb != 0)
+                                          ? juce::Colour(folder->colorArgb)
+                                          : Palette::accent;
+            g.setColour(Palette::tone(0xff23262f).interpolatedWith(fCol, 0.10f));
+            g.fillRect(0, y, renderWidth, row.heightPx);
+        }
+        else
+        {
+            g.setColour(row.trackIndex % 2 == 0 ? Palette::gridFloor : Palette::gridLaneAlt);
+            g.fillRect(0, y, renderWidth, row.heightPx);
+        }
     }
 
     const int spb = song_.stepsPerBar();
@@ -893,10 +958,55 @@ void PatternGrid::paint(juce::Graphics& g)
         }
     }
 
-    // Horizontal track separator lines across the right grid (sleek recessed divider aligned with TrackHeaderList)
-    for (int t = 0; t < numTracks; ++t)
+    // Horizontal track/folder separator lines + Folder Clip Summary Bars
+    for (const auto& row : visualRows)
     {
-        const int sepY = kRulerHeight + (t + 1) * trackHeight_ - 1;
+        const int y = kRulerHeight + row.topY;
+        if (row.isFolder && pat != nullptr)
+        {
+            const auto* folder = pat->findFolder(row.folderId);
+            const juce::Colour fCol = (folder != nullptr && folder->colorArgb != 0)
+                                          ? juce::Colour(folder->colorArgb)
+                                          : Palette::accent;
+
+            // Collect child tracks in this folder to render compact clip overview bars
+            std::vector<int> childTracks;
+            for (int t = 0; t < numTracks; ++t)
+                if (pat->tracks[static_cast<std::size_t>(t)].folderId == row.folderId)
+                    childTracks.push_back(t);
+
+            if (!childTracks.empty())
+            {
+                const int padY = 5;
+                const int availH = std::max(4, row.heightPx - padY * 2);
+                const float stripH = std::clamp(static_cast<float>(availH) / static_cast<float>(childTracks.size()), 3.0f, 10.0f);
+                const float totalStripsH = stripH * static_cast<float>(childTracks.size());
+                const float startY = static_cast<float>(y) + (static_cast<float>(row.heightPx) - totalStripsH) * 0.5f;
+
+                for (std::size_t ci = 0; ci < childTracks.size(); ++ci)
+                {
+                    const auto& childTrk = pat->tracks[static_cast<std::size_t>(childTracks[ci])];
+                    const juce::Colour cCol = (childTrk.colorArgb != 0) ? juce::Colour(childTrk.colorArgb) : fCol;
+                    const float sy = startY + static_cast<float>(ci) * stripH;
+                    for (const auto& cl : childTrk.clips)
+                    {
+                        const double span = clipSpan(cl, childTracks[ci]);
+                        const int cx0 = stepToX(cl.startStep);
+                        const int cx1 = stepToX(cl.startStep + span);
+                        if (cx1 > cx0)
+                        {
+                            const juce::Rectangle<float> bar(static_cast<float>(cx0) + 0.5f, sy + 0.5f,
+                                                             std::max(3.0f, static_cast<float>(cx1 - cx0) - 1.0f),
+                                                             std::max(2.0f, stripH - 1.0f));
+                            g.setColour(cCol.withAlpha(folder != nullptr && folder->collapsed ? 0.65f : 0.30f));
+                            g.fillRoundedRectangle(bar, 2.0f);
+                        }
+                    }
+                }
+            }
+        }
+
+        const int sepY = y + row.heightPx - 1;
         g.setColour(Palette::tone(0xff18181c));
         g.drawHorizontalLine(sepY, 0.0f, static_cast<float>(renderWidth));
         g.setColour(Palette::ink().withAlpha(0.05f));
@@ -1708,13 +1818,14 @@ void PatternGrid::paint(juce::Graphics& g)
             }
 
             // Draw Overlap / Crossfade regions and badges on track t (when Auto-Crossfade is enabled)
-            if (song_.autoCrossfadeEnabled())
+            const int trackLaneY = trackRowY(t);
+            if (trackLaneY >= 0 && song_.autoCrossfadeEnabled())
             for (const auto& seg : overlapSegments)
             {
                 const int ox = juce::roundToInt(seg.startStep * static_cast<double>(stepWidth_));
                 const int ow =
                     std::max(2, juce::roundToInt((seg.endStep - seg.startStep) * static_cast<double>(stepWidth_)));
-                const int oy = kRulerHeight + t * trackHeight_;
+                const int oy = trackLaneY;
                 const int oh = trackHeight_;
 
                 if (ow <= 2)
@@ -1789,9 +1900,9 @@ void PatternGrid::paint(juce::Graphics& g)
             }
 
             // Track-level automation envelope overlay (Volume, Pan, or Aux FX Send)
-            if (track.visibleEnvelope != TrackEnvelopeType::None)
+            if (trackLaneY >= 0 && track.visibleEnvelope != TrackEnvelopeType::None)
             {
-                const int laneY = kRulerHeight + t * trackHeight_;
+                const int laneY = trackLaneY;
                 const auto& pts = (drag_.active && drag_.mode == DragMode::TrackAutoNode && autoDragTrack_ == t)
                                       ? autoDragPoints_
                                       : ((track.visibleEnvelope == TrackEnvelopeType::Volume)
@@ -1954,11 +2065,14 @@ void PatternGrid::paint(juce::Graphics& g)
     // Split tool live blade guide line
     if (editTool_ == EditTool::Split && splitHoverTrack_ >= 0 && splitHoverStep_ >= 0.0)
     {
-        const int sx = stepToX(splitHoverStep_);
-        const int sy = kRulerHeight + splitHoverTrack_ * trackHeight_;
-        g.setColour(juce::Colour(0xfff43f5e));
-        g.drawVerticalLine(sx, static_cast<float>(sy), static_cast<float>(sy + trackHeight_));
-        g.drawVerticalLine(sx + 1, static_cast<float>(sy), static_cast<float>(sy + trackHeight_));
+        const int sy = trackRowY(splitHoverTrack_);
+        if (sy >= 0)
+        {
+            const int sx = stepToX(splitHoverStep_);
+            g.setColour(juce::Colour(0xfff43f5e));
+            g.drawVerticalLine(sx, static_cast<float>(sy), static_cast<float>(sy + trackHeight_));
+            g.drawVerticalLine(sx + 1, static_cast<float>(sy), static_cast<float>(sy + trackHeight_));
+        }
     }
     else if (lastClickedStepOnClip_ >= 0.0 && !selectedClips_.empty())
     {
@@ -1971,16 +2085,19 @@ void PatternGrid::paint(juce::Graphics& g)
     // Active grid cursor / target cell (for paste and new clip insertion)
     if (cursorTrack_ >= 0 && cursorTrack_ < numTracks && cursorStep_ >= 0 && selectedClips_.empty())
     {
-        const int cx = stepToX(cursorStep_);
-        const int cy = kRulerHeight + cursorTrack_ * trackHeight_;
-        const int cw = std::max(stepToX(cursorStep_ + effectiveGridSnapSteps()) - cx, 6);
-        const auto cellRect = juce::Rectangle<float>(static_cast<float>(cx + 1), static_cast<float>(cy + 1),
-                                                     static_cast<float>(cw - 2), static_cast<float>(trackHeight_ - 2));
+        const int cy = trackRowY(cursorTrack_);
+        if (cy >= 0)
+        {
+            const int cx = stepToX(cursorStep_);
+            const int cw = std::max(stepToX(cursorStep_ + effectiveGridSnapSteps()) - cx, 6);
+            const auto cellRect = juce::Rectangle<float>(static_cast<float>(cx + 1), static_cast<float>(cy + 1),
+                                                         static_cast<float>(cw - 2), static_cast<float>(trackHeight_ - 2));
 
-        g.setColour(Palette::accent.withAlpha(0.12f));
-        g.fillRoundedRectangle(cellRect, 3.0f);
-        g.setColour(Palette::accent.withAlpha(0.75f));
-        g.drawRoundedRectangle(cellRect, 3.0f, 1.5f);
+            g.setColour(Palette::accent.withAlpha(0.12f));
+            g.fillRoundedRectangle(cellRect, 3.0f);
+            g.setColour(Palette::accent.withAlpha(0.75f));
+            g.drawRoundedRectangle(cellRect, 3.0f, 1.5f);
+        }
     }
 
     // 4. Playhead (sleek silver-white vertical line with subtle drop shadow + metallic cap)
@@ -1999,27 +2116,30 @@ void PatternGrid::paint(juce::Graphics& g)
     {
         if (dragHoverTrack_ < numTracks)
         {
-            const int y = kRulerHeight + dragHoverTrack_ * trackHeight_;
-            g.setColour(Palette::accent.withAlpha(0.18f));
-            g.fillRect(0, y, renderWidth, trackHeight_);
-            g.setColour(Palette::accent.withAlpha(0.85f));
-            g.drawRect(0.0f, static_cast<float>(y), static_cast<float>(renderWidth), static_cast<float>(trackHeight_),
-                       1.5f);
-
-            if (dragHoverStep_ >= 0)
+            const int y = trackRowY(dragHoverTrack_);
+            if (y >= 0)
             {
-                const int hx = stepToX(dragHoverStep_);
-                const int hw = std::max(stepToX(dragHoverStep_ + effectiveGridSnapSteps()) - hx, stepWidth());
-                auto dropBox = juce::Rectangle<int>(hx + 2, y + 3, hw - 4, trackHeight_ - 6);
-                g.setColour(Palette::accent.withAlpha(0.35f));
-                g.fillRoundedRectangle(dropBox.toFloat(), 4.0f);
-                g.setColour(Palette::accent);
-                g.drawRoundedRectangle(dropBox.toFloat(), 4.0f, 1.5f);
+                g.setColour(Palette::accent.withAlpha(0.18f));
+                g.fillRect(0, y, renderWidth, trackHeight_);
+                g.setColour(Palette::accent.withAlpha(0.85f));
+                g.drawRect(0.0f, static_cast<float>(y), static_cast<float>(renderWidth), static_cast<float>(trackHeight_),
+                           1.5f);
+
+                if (dragHoverStep_ >= 0)
+                {
+                    const int hx = stepToX(dragHoverStep_);
+                    const int hw = std::max(stepToX(dragHoverStep_ + effectiveGridSnapSteps()) - hx, stepWidth());
+                    auto dropBox = juce::Rectangle<int>(hx + 2, y + 3, hw - 4, trackHeight_ - 6);
+                    g.setColour(Palette::accent.withAlpha(0.35f));
+                    g.fillRoundedRectangle(dropBox.toFloat(), 4.0f);
+                    g.setColour(Palette::accent);
+                    g.drawRoundedRectangle(dropBox.toFloat(), 4.0f, 1.5f);
+                }
             }
         }
         else
         {
-            const int y = kRulerHeight + numTracks * trackHeight_;
+            const int y = totalHeight;
             g.setColour(Palette::accent.withAlpha(0.20f));
             g.fillRect(0, y, renderWidth, trackHeight_);
             g.setColour(Palette::accent);
@@ -2056,19 +2176,26 @@ void PatternGrid::paint(juce::Graphics& g)
     }
     if (!hasAnyClips && !liveRecording_.active && dragHoverTrack_ < 0)
     {
+        const juce::String hintText =
+            "Click Explorer in the bottom dock bar to browse & drag audio loops, or click + Track above to add an Audio or MIDI track";
+        const auto font = Typography::regular(12.5f);
+        const int singleLineW =
+            static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font, hintText))) + 32;
         const auto visBounds = g.getClipBounds();
-        const int hintY = std::max(kRulerHeight + 24, visBounds.getY() + visBounds.getHeight() / 2 - 22);
-        const int hintW = std::min(500, std::max(240, visBounds.getWidth() - 40));
+        const int maxAvailW = std::max(240, visBounds.getWidth() - 40);
+        const int hintW = std::min(singleLineW, maxAvailW);
+        const bool needsWrap = singleLineW > maxAvailW;
+        const int hintH = needsWrap ? 52 : 44;
+        const int hintY = std::max(kRulerHeight + 24, visBounds.getY() + visBounds.getHeight() / 2 - hintH / 2);
         const int hintX = visBounds.getX() + (visBounds.getWidth() - hintW) / 2;
-        const juce::Rectangle<int> hintRect(hintX, hintY, hintW, 44);
+        const juce::Rectangle<int> hintRect(hintX, hintY, hintW, hintH);
         g.setColour(Palette::surface.withAlpha(0.75f));
         g.fillRoundedRectangle(hintRect.toFloat(), 6.0f);
         g.setColour(Palette::gridLine.withAlpha(0.6f));
         g.drawRoundedRectangle(hintRect.toFloat(), 6.0f, 1.0f);
         g.setColour(Palette::textDim);
-        g.setFont(Typography::regular(12.5f));
-        g.drawText("Click Explorer in the bottom dock bar to browse & drag audio loops, or click + Track above to add an Audio or MIDI track",
-                   hintRect.reduced(12, 4), juce::Justification::centred, true);
+        g.setFont(font);
+        g.drawFittedText(hintText, hintRect.reduced(14, 6), juce::Justification::centred, needsWrap ? 3 : 1, 1.0f);
     }
 
     // 6. Floating HUD badge when dragging envelope handles or clip
@@ -2098,7 +2225,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
     if (e.mods.isRightButtonDown())
     {
         const auto* patForRClick = song_.findPattern(patternId_);
-        const int rClickTrack = (e.getPosition().y >= kRulerHeight) ? (e.getPosition().y - kRulerHeight) / trackHeight_ : -1;
+        const int rClickTrack = yToTrack(e.getPosition().y);
 
         // 1. Right-click directly on a Track Automation Envelope point -> delete that point
         if (patForRClick != nullptr && rClickTrack >= 0 && rClickTrack < static_cast<int>(patForRClick->tracks.size()))
@@ -2110,7 +2237,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
                                ? trkObj.volumeAutomation
                                : ((trkObj.visibleEnvelope == TrackEnvelopeType::Pan) ? trkObj.panAutomation
                                                                                      : trkObj.fxAutomation);
-                const int laneY = kRulerHeight + rClickTrack * trackHeight_;
+                const int laneY = trackRowY(rClickTrack);
                 for (std::size_t pi = 0; pi < pts.size(); ++pi)
                 {
                     const int px = stepToX(pts[pi].position);
@@ -2660,7 +2787,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             return;
         }
 
-        // Lower ruler area (y > 16): Prepare for either Playhead seek or Up/Down zoom
+        // Lower ruler area (y > 11): Single click places playhead; drag left/right pans view; drag up/down zooms
         rulerDragMode_ = RulerDragMode::RulerPending;
         rulerDragStartScreenPos_ = e.getScreenPosition();
         rulerDragStartZoomX_ = zoomX_;
@@ -2669,6 +2796,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
         auto* vp = findParentComponentOfClass<juce::Viewport>();
         const int vpX = vp != nullptr ? vp->getViewPositionX() : 0;
         const int vpW = vp != nullptr ? vp->getViewWidth() : getWidth();
+        rulerDragStartViewportX_ = vpX;
 
         // Pin playhead if visible in viewport, so its relative position remains stable
         const double phStep = playheadStep_;
@@ -2765,7 +2893,9 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
                                   ? trkObj.volumeAutomation
                                   : ((trkObj.visibleEnvelope == TrackEnvelopeType::Pan) ? trkObj.panAutomation
                                                                                         : trkObj.fxAutomation);
-            const int laneY = kRulerHeight + track * trackHeight_;
+            const int laneY = trackRowY(track);
+            if (laneY < 0)
+                return;
             for (std::size_t pi = 0; pi < pts.size(); ++pi)
             {
                 const int px = stepToX(pts[pi].position);
@@ -3122,6 +3252,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             selectedClips_.clear();
             cursorTrack_ = (track >= 0 && track < numTracks) ? track : -1;
             cursorStep_ = (step >= 0) ? step : -1;
+            listener_.clipClicked({});
         }
 
         if (e.mods.isRightButtonDown())
@@ -3177,23 +3308,36 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
             }
             else
             {
-                rulerDragMode_ = RulerDragMode::SeekPlayhead;
-                setMouseCursor(juce::MouseCursor::PointingHandCursor);
+                rulerDragMode_ = RulerDragMode::PanRuler;
+                setMouseCursor(juce::MouseCursor::DraggingHandCursor);
             }
         }
 
         if (rulerDragMode_ == RulerDragMode::ZoomRuler)
         {
-            // Only zoom horizontally, playhead NEVER moves
+            // Locked to zoom: vertical drag zooms in/out, panning and playhead seek are blocked
             const int totalDy = e.getScreenY() - rulerDragStartScreenPos_.y;
             const float targetZoomX = rulerDragStartZoomX_ * std::exp(static_cast<float>(totalDy) * 0.007f);
             listener_.zoomToLevelRequested(targetZoomX, rulerDragAnchorStep_, rulerDragAnchorViewportX_);
             return;
         }
 
+        if (rulerDragMode_ == RulerDragMode::PanRuler)
+        {
+            // Locked to pan: horizontal drag moves the view, zooming and playhead seek are blocked
+            if (auto* vp = findParentComponentOfClass<juce::Viewport>())
+            {
+                const int dx = e.getScreenX() - rulerDragStartScreenPos_.x;
+                const int maxScrollX = std::max(0, getWidth() - vp->getViewWidth());
+                const int targetX = std::clamp(rulerDragStartViewportX_ - dx, 0, maxScrollX);
+                vp->setViewPosition(targetX, vp->getViewPositionY());
+            }
+            return;
+        }
+
         if (rulerDragMode_ == RulerDragMode::SeekPlayhead)
         {
-            // Only move playhead, NO zoom occurs
+            // Only move playhead, NO zoom or pan occurs
             listener_.playheadSeekRequested(snapStep);
             setPlayheadStep(static_cast<double>(snapStep));
             return;
@@ -3599,7 +3743,9 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
     {
         if (autoDragPointIdx_ >= 0 && autoDragPointIdx_ < static_cast<int>(autoDragPoints_.size()))
         {
-            const int laneY = kRulerHeight + autoDragTrack_ * trackHeight_;
+            const int laneY = trackRowY(autoDragTrack_);
+            if (laneY < 0)
+                return;
             const double maxSteps = static_cast<double>(pat->lengthSteps());
             double newStep = std::clamp(xToStep(e.getPosition().x), 0.0, maxSteps);
             if (!e.mods.isShiftDown())
@@ -3659,7 +3805,7 @@ void PatternGrid::mouseUp(const juce::MouseEvent& e)
                 listener_.markerMoved(movedMarkerId, movedStep);
             }
         }
-        else if (mode != RulerDragMode::SeekPlayhead && mode != RulerDragMode::ZoomRuler)
+        else if (mode != RulerDragMode::SeekPlayhead && mode != RulerDragMode::ZoomRuler && mode != RulerDragMode::PanRuler)
         {
             listener_.loopRegionChanged(loopStartStep_, loopEndStep_);
         }
@@ -3794,6 +3940,7 @@ void PatternGrid::mouseUp(const juce::MouseEvent& e)
             }
         }
         preShiftClickSelectedClips_.clear();
+        listener_.clipClicked(selectedClip());
     }
     else
     {

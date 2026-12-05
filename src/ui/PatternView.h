@@ -139,6 +139,8 @@ public:
     void repaintGrid();
     void onTimeSignatureChanged();
     void syncAllTrackMixes();
+    void syncActiveMidiTrack(int trackIndex);
+    void syncVirtualKeyboardTarget();
     void toggleRecording();
     void onRecordFinished(AudioData recorded);
     void finishMidiRecording();

@@ -31,17 +31,6 @@ juce::Rectangle<int> varToRect(const juce::var& v)
     return {x, y, w, h};
 }
 
-juce::Rectangle<int> secondaryDisplayAreaOrEmpty()
-{
-    const auto& displays = juce::Desktop::getInstance().getDisplays();
-    for (const auto& d : displays.displays)
-    {
-        if (!d.isMain)
-            return d.userArea;
-    }
-    return {};
-}
-
 } // namespace
 
 LayoutManager::LayoutManager(juce::File storageFile)
@@ -131,91 +120,6 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
     return prefsFile.replaceWithText(juce::JSON::toString(juce::var(obj), false));
 }
 
-std::vector<ViewLayout> LayoutManager::builtInPresets()
-{
-    std::vector<ViewLayout> presets;
-    const auto secondaryArea = secondaryDisplayAreaOrEmpty();
-
-    // 1. Default (All Docked)
-    {
-        ViewLayout def;
-        def.name = "Default (All Docked)";
-        def.dockVisible = true;
-        def.dockHeight = 250;
-        def.activeDockTab = "explorer";
-        presets.push_back(std::move(def));
-    }
-
-    // 2. Studio Layout (Explorer Left, Properties Right, Mixer Bottom)
-    {
-        ViewLayout studio;
-        studio.name = "Studio Layout (Side Docks)";
-        studio.dockVisible = true;
-        studio.dockHeight = 240;
-        studio.leftDockWidth = 260;
-        studio.rightDockWidth = 270;
-        studio.activeDockTab = "mixer";
-        studio.activeLeftTab = "explorer";
-        studio.activeRightTab = "properties";
-        studio.panels["explorer"] = {"left", false, {}};
-        studio.panels["properties"] = {"right", false, {}};
-        presets.push_back(std::move(studio));
-    }
-
-    // 3. Dual Screen - Mixer Detached
-    {
-        ViewLayout mix;
-        mix.name = "Dual Screen - Mixer";
-        mix.dockVisible = true;
-        mix.dockHeight = 240;
-        mix.activeDockTab = "explorer";
-        PanelLayoutState mixerState;
-        mixerState.zone = "floating";
-        mixerState.detached = true;
-        if (!secondaryArea.isEmpty())
-            mixerState.floatingBounds = secondaryArea.reduced(24);
-        mix.panels["mixer"] = mixerState;
-        presets.push_back(std::move(mix));
-    }
-
-    // 4. Dual Screen - MIDI & Mixer Detached
-    {
-        ViewLayout midiMix;
-        midiMix.name = "Dual Screen - MIDI & Mixer";
-        midiMix.dockVisible = false;
-        midiMix.dockHeight = 240;
-        midiMix.activeDockTab = "explorer";
-        PanelLayoutState midiState;
-        midiState.zone = "floating";
-        midiState.detached = true;
-        PanelLayoutState mixerState;
-        mixerState.zone = "floating";
-        mixerState.detached = true;
-        if (!secondaryArea.isEmpty())
-        {
-            auto area = secondaryArea.reduced(18);
-            const int topH = static_cast<int>(area.getHeight() * 0.56);
-            midiState.floatingBounds = area.removeFromTop(topH).withTrimmedBottom(6);
-            mixerState.floatingBounds = area.withTrimmedTop(6);
-        }
-        midiMix.panels["midi"] = midiState;
-        midiMix.panels["mixer"] = mixerState;
-        presets.push_back(std::move(midiMix));
-    }
-
-    // 5. Focus Timeline
-    {
-        ViewLayout focus;
-        focus.name = "Focus Timeline";
-        focus.dockVisible = false;
-        focus.dockHeight = 240;
-        focus.activeDockTab = "explorer";
-        presets.push_back(std::move(focus));
-    }
-
-    return presets;
-}
-
 juce::var LayoutManager::toVar(const ViewLayout& layout)
 {
     auto* obj = new juce::DynamicObject();
@@ -247,6 +151,10 @@ juce::var LayoutManager::toVar(const ViewLayout& layout)
         pObj->setProperty("detached", zoneStr == "floating");
         if (!state.floatingBounds.isEmpty())
             pObj->setProperty("floatingBounds", rectToVar(state.floatingBounds));
+        if (state.floatingGroup > 0)
+            pObj->setProperty("floatingGroup", state.floatingGroup);
+        if (state.floatingActive)
+            pObj->setProperty("floatingActive", true);
         panelsObj->setProperty(juce::Identifier(key), juce::var(pObj));
     }
     obj->setProperty("panels", juce::var(panelsObj));
@@ -285,6 +193,8 @@ std::optional<ViewLayout> LayoutManager::fromVar(const juce::var& v)
             st.zone = zoneProp.isNotEmpty() ? zoneProp : (detProp ? "floating" : "bottom");
             st.detached = (st.zone == "floating");
             st.floatingBounds = varToRect(prop.value.getProperty("floatingBounds", {}));
+            st.floatingGroup = static_cast<int>(prop.value.getProperty("floatingGroup", 0));
+            st.floatingActive = static_cast<bool>(prop.value.getProperty("floatingActive", false));
             layout.panels[prop.name.toString()] = st;
         }
     }
@@ -397,10 +307,6 @@ std::optional<ViewLayout> LayoutManager::findLayoutByName(const juce::String& na
     for (const auto& l : userLayouts_)
         if (l.name.equalsIgnoreCase(name))
             return l;
-
-    for (const auto& p : builtInPresets())
-        if (p.name.equalsIgnoreCase(name))
-            return p;
 
     return std::nullopt;
 }

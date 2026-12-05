@@ -219,13 +219,13 @@ void AudioEngine::sendAuditionMidi(int trackIndex, std::uint8_t status, std::uin
     midiInputQueue_.push(msg);
 }
 
-void AudioEngine::sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept
+void AudioEngine::sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::uint8_t data2, int targetTrack) noexcept
 {
     LiveMidiMessage msg;
     msg.status = status;
     msg.data1 = data1;
     msg.data2 = data2;
-    msg.targetTrack = -1; // Route to all armed MIDI tracks (same as hardware MIDI input)
+    msg.targetTrack = targetTrack;
     midiInputQueue_.push(msg);
     midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
 }

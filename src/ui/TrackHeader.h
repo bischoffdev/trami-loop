@@ -63,7 +63,10 @@ public:
     void setOnTrackFxBypass(TrackFxBypassCallback cb) { onTrackFxBypass_ = std::move(cb); }
     void setOnTrackInstrument(TrackInstrumentCallback cb) { onTrackInstrument_ = std::move(cb); }
     void setOnTrackColorChanged(TrackColorChangedCallback cb) { onTrackColorChanged_ = std::move(cb); }
+    void setOnFoldersChanged(std::function<void()> cb) { onFoldersChanged_ = std::move(cb); }
     void setOnPushUndo(std::function<void()> cb) { onPushUndo_ = std::move(cb); }
+    int totalTracksHeight() const;
+    void createEmptyFolder();
     void setTrackPeakProvider(TrackPeakProvider cb);
     void setInputChannelNamesProvider(InputChannelNamesProvider cb) { inputChannelNamesProvider_ = std::move(cb); }
     void setInputDeviceNameProvider(std::function<juce::String()> cb) { inputDeviceNameProvider_ = std::move(cb); }
@@ -100,8 +103,18 @@ public:
     static constexpr int kMinHeaderWidth = 280;
     static constexpr int kMaxHeaderWidth = 580;
     static constexpr int kMinTrackHeight = 66;
+    static constexpr int kFolderRowHeight = 36;
+    static constexpr int kFolderIndent = 12;
 
 private:
+    struct FolderControls
+    {
+        int folderId = 0;
+        std::unique_ptr<juce::Label> nameLabel;
+        std::unique_ptr<DAWMuteButton> muteButton;
+        std::unique_ptr<DAWSoloButton> soloButton;
+    };
+
     struct TrackControls
     {
         std::unique_ptr<juce::Label> nameLabel;
@@ -120,9 +133,16 @@ private:
     };
 
     void timerCallback() override;
+    void rebuildVisualRows();
+    void rebuildFolderControls();
     int pointToTrack(juce::Point<int> pt) const;
+    int pointToVisualRow(juce::Point<int> pt) const;
+    int visualRowTopYForTrack(int track) const;
+    void resolveReorderDrop(juce::Point<int> pt);
     std::vector<int> targetTracksFor(int primaryTrack) const;
     void showColorPickerForTrack(int track, juce::Rectangle<int> anchorRect);
+    void showColorPickerForFolder(int folderId, juce::Rectangle<int> anchorRect);
+    void showFolderContextMenu(int folderId, juce::Point<int> screenPos);
     void showInputMenuForTrack(int track, juce::Component* anchorComp);
 
     Song& song_;
@@ -142,6 +162,7 @@ private:
     TrackFxBypassCallback onTrackFxBypass_;
     TrackInstrumentCallback onTrackInstrument_;
     TrackColorChangedCallback onTrackColorChanged_;
+    std::function<void()> onFoldersChanged_;
     std::function<void()> onPushUndo_;
     TrackPeakProvider trackPeakProvider_;
     InputChannelNamesProvider inputChannelNamesProvider_;
@@ -158,7 +179,13 @@ private:
     int trackHeight_ = kMinTrackHeight;
     int dragHoverTrack_ = -1;
     bool isReorderDrag_ = false;
+    bool dragDropIntoFolder_ = false;
+    int dragDropTargetFolderId_ = 0;
+    int dragDropInsertTrackIdx_ = -1;
+    int dragDropIndicatorY_ = -1;
 
+    std::vector<VisualTrackRow> visualRows_;
+    std::vector<FolderControls> folderControls_;
     std::vector<TrackControls> controls_;
 };
 

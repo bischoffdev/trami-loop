@@ -1578,4 +1578,188 @@ int Song::patternLength(PatternId id) const noexcept
     return pattern != nullptr ? pattern->lengthBars : 0;
 }
 
+// --- Track Folders -----------------------------------------------------------
+
+int Song::createTrackFolder(PatternId patternId, const std::string& name, const std::vector<int>& trackIndices)
+{
+    Pattern* pat = findPattern(patternId);
+    if (pat == nullptr)
+        return 0;
+
+    int nextId = 1;
+    for (const auto& f : pat->folders)
+        nextId = std::max(nextId, f.id + 1);
+
+    static constexpr std::uint32_t kFolderPalette[] = {
+        0xff3b82f6, 0xff14b8a6, 0xfff59e0b, 0xffa855f7, 0xffec4899, 0xff22c55e
+    };
+    TrackFolder folder;
+    folder.id = nextId;
+    folder.name = name.empty() ? ("Folder " + std::to_string(nextId)) : name;
+    folder.collapsed = false;
+    folder.colorArgb = kFolderPalette[static_cast<std::size_t>((nextId - 1) % 6)];
+    pat->folders.push_back(folder);
+
+    if (!trackIndices.empty())
+    {
+        // Deduplicate & sort valid track indices
+        std::vector<int> valid;
+        for (int idx : trackIndices)
+        {
+            if (idx >= 0 && idx < static_cast<int>(pat->tracks.size()) &&
+                std::find(valid.begin(), valid.end(), idx) == valid.end())
+                valid.push_back(idx);
+        }
+        std::sort(valid.begin(), valid.end());
+
+        if (!valid.empty())
+        {
+            const int insertPos = valid.front();
+            std::vector<PatternTrack> grouped;
+            grouped.reserve(valid.size());
+            std::vector<PatternTrack> remaining;
+            remaining.reserve(pat->tracks.size() - valid.size());
+
+            for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
+            {
+                if (std::find(valid.begin(), valid.end(), t) != valid.end())
+                {
+                    auto trk = std::move(pat->tracks[static_cast<std::size_t>(t)]);
+                    trk.folderId = folder.id;
+                    grouped.push_back(std::move(trk));
+                }
+                else
+                {
+                    remaining.push_back(std::move(pat->tracks[static_cast<std::size_t>(t)]));
+                }
+            }
+
+            const int clampedPos = std::clamp(insertPos, 0, static_cast<int>(remaining.size()));
+            remaining.insert(remaining.begin() + clampedPos,
+                             std::make_move_iterator(grouped.begin()),
+                             std::make_move_iterator(grouped.end()));
+            pat->tracks = std::move(remaining);
+        }
+    }
+
+    return folder.id;
+}
+
+bool Song::setTrackFolder(PatternId patternId, int trackIndex, int targetFolderId, int insertAtTrackIndex)
+{
+    Pattern* pat = findPattern(patternId);
+    if (pat == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pat->tracks.size()))
+        return false;
+    if (targetFolderId > 0 && pat->findFolder(targetFolderId) == nullptr)
+        return false;
+
+    auto moved = std::move(pat->tracks[static_cast<std::size_t>(trackIndex)]);
+    pat->tracks.erase(pat->tracks.begin() + trackIndex);
+    moved.folderId = targetFolderId;
+
+    int dest = insertAtTrackIndex;
+    if (dest >= 0 && dest > trackIndex)
+        --dest;
+
+    if (dest < 0)
+    {
+        if (targetFolderId > 0)
+        {
+            // Place right after the last existing track in targetFolderId (or at end if folder is empty)
+            int lastInFolder = -1;
+            for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
+                if (pat->tracks[static_cast<std::size_t>(t)].folderId == targetFolderId)
+                    lastInFolder = t;
+            dest = (lastInFolder >= 0) ? (lastInFolder + 1) : static_cast<int>(pat->tracks.size());
+        }
+        else
+        {
+            dest = std::clamp(trackIndex, 0, static_cast<int>(pat->tracks.size()));
+        }
+    }
+
+    dest = std::clamp(dest, 0, static_cast<int>(pat->tracks.size()));
+    pat->tracks.insert(pat->tracks.begin() + dest, std::move(moved));
+    return true;
+}
+
+bool Song::renameTrackFolder(PatternId patternId, int folderId, std::string name)
+{
+    Pattern* pat = findPattern(patternId);
+    if (pat == nullptr)
+        return false;
+    if (auto* f = pat->findFolder(folderId))
+    {
+        f->name = std::move(name);
+        return true;
+    }
+    return false;
+}
+
+bool Song::setTrackFolderCollapsed(PatternId patternId, int folderId, bool collapsed)
+{
+    Pattern* pat = findPattern(patternId);
+    if (pat == nullptr)
+        return false;
+    if (auto* f = pat->findFolder(folderId))
+    {
+        f->collapsed = collapsed;
+        return true;
+    }
+    return false;
+}
+
+bool Song::setTrackFolderColor(PatternId patternId, int folderId, std::uint32_t colorArgb)
+{
+    Pattern* pat = findPattern(patternId);
+    if (pat == nullptr)
+        return false;
+    if (auto* f = pat->findFolder(folderId))
+    {
+        f->colorArgb = colorArgb;
+        return true;
+    }
+    return false;
+}
+
+bool Song::ungroupTrackFolder(PatternId patternId, int folderId)
+{
+    Pattern* pat = findPattern(patternId);
+    if (pat == nullptr)
+        return false;
+    bool found = false;
+    for (auto& trk : pat->tracks)
+        if (trk.folderId == folderId)
+            trk.folderId = 0;
+    const auto it = std::remove_if(pat->folders.begin(), pat->folders.end(),
+                                   [folderId](const TrackFolder& f) { return f.id == folderId; });
+    if (it != pat->folders.end())
+    {
+        pat->folders.erase(it, pat->folders.end());
+        found = true;
+    }
+    return found;
+}
+
+bool Song::deleteTrackFolderWithTracks(PatternId patternId, int folderId)
+{
+    Pattern* pat = findPattern(patternId);
+    if (pat == nullptr || pat->findFolder(folderId) == nullptr)
+        return false;
+
+    pat->tracks.erase(
+        std::remove_if(pat->tracks.begin(), pat->tracks.end(),
+                       [folderId](const PatternTrack& trk) { return trk.folderId == folderId; }),
+        pat->tracks.end());
+
+    if (pat->tracks.empty())
+        pat->tracks.emplace_back();
+
+    pat->folders.erase(
+        std::remove_if(pat->folders.begin(), pat->folders.end(),
+                       [folderId](const TrackFolder& f) { return f.id == folderId; }),
+        pat->folders.end());
+    return true;
+}
+
 } // namespace trami

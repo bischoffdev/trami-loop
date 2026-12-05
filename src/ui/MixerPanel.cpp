@@ -766,7 +766,7 @@ private:
     juce::TextButton outputButton_;
     juce::Slider panSlider_;
     juce::Label panLabel_;
-    juce::Slider fader_;
+    DAWVolumeSlider fader_{juce::Slider::LinearVertical, juce::Slider::NoTextBox};
     juce::Label volLabel_;
     std::unordered_map<int, float> dragStartVols_;
     float dragAnchorVol_ = 1.0f;
@@ -1064,7 +1064,7 @@ private:
     DAWSoloButton soloButton_;
     juce::Slider panSlider_;
     juce::Label panLabel_;
-    juce::Slider fader_;
+    DAWVolumeSlider fader_{juce::Slider::LinearVertical, juce::Slider::NoTextBox};
     juce::Label volLabel_;
     juce::Rectangle<float> meterRect_;
     float peakL_ = 0.0f;
@@ -1292,7 +1292,7 @@ private:
     MixerFxButton fxButton_;
     DAWMuteButton muteAllButton_;
     DAWSoloButton soloAllButton_;
-    juce::Slider fader_;
+    DAWVolumeSlider fader_{juce::Slider::LinearVertical, juce::Slider::NoTextBox};
     juce::Label volLabel_;
 
     juce::Rectangle<float> clipRect_;

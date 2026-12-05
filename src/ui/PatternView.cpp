@@ -3,6 +3,7 @@
 #include "model/Timing.h"
 #include "ui/StudioOneZoomCorner.h"
 #include "ui/TramiLookAndFeel.h"
+#include "ui/VirtualMidiKeyboardWindow.h"
 
 #include <cmath>
 
@@ -1179,7 +1180,7 @@ class PatternView::MasterBusLane : public juce::Component
     DAWSoloButton soloAllButton_;
     MasterFxButton fxButton_;
     juce::TextButton envButton_;
-    juce::Slider volumeSlider_;
+    DAWVolumeSlider volumeSlider_;
     juce::Label volLabel_;
     int headerWidth_ = TrackHeaderList::kHeaderWidth;
     int splitterWidth_ = 5;
@@ -1438,13 +1439,15 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterCombo_.setTooltip("Grid Snap Resolution (1 to 1/32)");
     addAndMakeVisible(rasterCombo_);
 
-    // Add Track dropdown button (Audio Track / MIDI Track)
-    addTrackButton_.setTooltip("Add a new Audio or MIDI track");
+    // Add Track dropdown button (Audio Track / MIDI Track / Track Folder)
+    addTrackButton_.setTooltip("Add a new Audio Track, MIDI Track, or Track Folder");
     addTrackButton_.onClick = [this]()
     {
         juce::PopupMenu menu;
         menu.addItem(1, "Add Audio Track");
         menu.addItem(2, "Add MIDI Track");
+        menu.addSeparator();
+        menu.addItem(3, "Add Track Folder");
         juce::Component::SafePointer<PatternView> safeThis(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addTrackButton_),
                            [safeThis](int res)
@@ -1453,6 +1456,8 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
                                    return;
                                if (res == 1)      safeThis->addTrack();
                                else if (res == 2) safeThis->addMidiTrack();
+                               else if (res == 3 && safeThis->trackHeaders_ != nullptr)
+                                   safeThis->trackHeaders_->createEmptyFolder();
                            });
     };
     addAndMakeVisible(addTrackButton_);
@@ -1741,6 +1746,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     {
         if (trackHeaders_ != nullptr)
             trackHeaders_->setSelectedTracks(tracks, primary);
+        syncActiveMidiTrack(primary);
         if (dockPanel_ != nullptr)
             dockPanel_->selectTracks(tracks, primary);
         if (primary >= 0)
@@ -1750,6 +1756,9 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     {
         if (trackHeaders_ != nullptr && trackHeaders_->selectedTracks().size() <= 1)
             trackHeaders_->setSelectedTrack(track);
+        syncActiveMidiTrack(track);
+        if (dockPanel_ != nullptr && trackHeaders_ != nullptr)
+            dockPanel_->selectTracks(trackHeaders_->selectedTracks(), track);
         jumpToTrack(track);
     };
     dockPanel_->properties().onPushUndo = [this]()
@@ -2005,14 +2014,14 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     trackHeaders_->setOnTracksSelected(
         [this](const std::unordered_set<int>& tracks, int primary)
         {
-            engine_.sequencer().setSelectedTrack(primary);
+            syncActiveMidiTrack(primary);
             if (dockPanel_ != nullptr)
                 dockPanel_->selectTracks(tracks, primary);
         });
     trackHeaders_->setOnTrackSelected(
         [this](int track, SampleId sampleId)
         {
-            engine_.sequencer().setSelectedTrack(track);
+            syncActiveMidiTrack(track);
             if (dockPanel_ != nullptr && trackHeaders_ != nullptr)
                 dockPanel_->selectTracks(trackHeaders_->selectedTracks(), track);
             if (sampleId.isValid())
@@ -2023,6 +2032,15 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     trackHeaders_->setOnFileDropped([this](const juce::String& filePath, int track)
                                     { fileDroppedOnTrack(filePath, track); });
+    trackHeaders_->setOnFoldersChanged([this]()
+    {
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
+        if (grid_ != nullptr)
+            grid_->repaint();
+        republish();
+        resized();
+    });
     trackHeaders_->onMouseWheel = [this](const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
         if (gridViewport_ != nullptr)
@@ -2726,7 +2744,9 @@ void PatternView::addMidiTrack()
     if (newIdx >= 0)
     {
         trackHeaders_->setSelectedTrack(newIdx);
-        engine_.sequencer().setSelectedTrack(newIdx);
+        syncActiveMidiTrack(newIdx);
+        if (dockPanel_ != nullptr)
+            dockPanel_->selectTrack(newIdx);
     }
     if (dockPanel_ != nullptr)
         dockPanel_->refreshFromModel();
@@ -3312,18 +3332,100 @@ void PatternView::finishMidiRecording()
     if (onPushUndo_)
         onPushUndo_();
 
-    if (auto newClipId = song_.placeMidiClip(currentPattern_, targetTrack, recordStartStep_, clipLenSteps))
+    const int recordedNoteCount = static_cast<int>(notes.size());
+    bool overdubbed = false;
+    ClipId resultClipId;
+
+    // Check for existing MIDI clips on this track that overlap the recorded range -> overdub / merge!
+    std::vector<Clip> overlappingClips;
+    if (const auto* freshPat = song_.findPattern(currentPattern_);
+        freshPat != nullptr && targetTrack >= 0 && targetTrack < static_cast<int>(freshPat->tracks.size()))
+    {
+        for (const auto& existing : freshPat->tracks[static_cast<std::size_t>(targetTrack)].clips)
+        {
+            if (!existing.isMidi())
+                continue;
+            const double exStart = existing.startStep;
+            const double exEnd = existing.startStep + std::max(0.25, existing.lengthSteps);
+            if (exStart < clipEndStep - 1e-6 && exEnd > recordStartStep_ + 1e-6)
+                overlappingClips.push_back(existing);
+        }
+    }
+
+    if (!overlappingClips.empty())
+    {
+        std::sort(overlappingClips.begin(), overlappingClips.end(),
+                  [](const Clip& a, const Clip& b) { return a.startStep < b.startStep; });
+
+        double mergedStart = recordStartStep_;
+        double mergedEnd = clipEndStep;
+        for (const auto& ex : overlappingClips)
+        {
+            mergedStart = std::min(mergedStart, ex.startStep);
+            mergedEnd = std::max(mergedEnd, ex.startStep + std::max(0.25, ex.lengthSteps));
+        }
+
+        std::vector<MidiNote> mergedNotes;
+        std::vector<MidiCCEvent> mergedCCs;
+        for (const auto& ex : overlappingClips)
+        {
+            const double shift = ex.startStep - mergedStart;
+            for (auto n : ex.midiNotes)
+            {
+                n.startStep = std::max(0.0, n.startStep - ex.offsetSteps + shift);
+                mergedNotes.push_back(n);
+            }
+            for (auto cc : ex.midiCC)
+            {
+                cc.step = std::max(0.0, cc.step - ex.offsetSteps + shift);
+                mergedCCs.push_back(cc);
+            }
+        }
+
+        const double recShift = recordStartStep_ - mergedStart;
+        for (auto n : notes)
+        {
+            n.startStep = std::max(0.0, n.startStep + recShift);
+            mergedNotes.push_back(n);
+        }
+        for (auto cc : ccs)
+        {
+            cc.step = std::max(0.0, cc.step + recShift);
+            mergedCCs.push_back(cc);
+        }
+
+        std::sort(mergedNotes.begin(), mergedNotes.end(),
+                  [](const MidiNote& a, const MidiNote& b) { return a.startStep < b.startStep; });
+        std::sort(mergedCCs.begin(), mergedCCs.end(),
+                  [](const MidiCCEvent& a, const MidiCCEvent& b) { return a.step < b.step; });
+
+        const ClipId keepId = overlappingClips.front().id;
+        for (std::size_t i = 1; i < overlappingClips.size(); ++i)
+            song_.removeClip(currentPattern_, overlappingClips[i].id);
+
+        song_.resizeClip(currentPattern_, keepId, mergedStart, std::max(static_cast<double>(spb), mergedEnd - mergedStart), 0.0);
+        song_.setClipMidiNotes(currentPattern_, keepId, std::move(mergedNotes));
+        song_.setClipMidiCC(currentPattern_, keepId, std::move(mergedCCs));
+        resultClipId = keepId;
+        overdubbed = true;
+    }
+    else if (auto newClipId = song_.placeMidiClip(currentPattern_, targetTrack, recordStartStep_, clipLenSteps))
     {
         song_.setClipMidiNotes(currentPattern_, *newClipId, std::move(notes));
         if (!ccs.empty())
             song_.setClipMidiCC(currentPattern_, *newClipId, std::move(ccs));
+        resultClipId = *newClipId;
+    }
+
+    if (resultClipId.isValid())
+    {
         if (grid_ != nullptr)
         {
-            grid_->setSelectedClip(*newClipId);
+            grid_->setSelectedClip(resultClipId);
             grid_->repaint();
         }
         if (dockPanel_ != nullptr)
-            dockPanel_->showPianoRollForClip(*newClipId, targetTrack);
+            dockPanel_->showPianoRollForClip(resultClipId, targetTrack);
     }
 
     if (trackHeaders_ != nullptr)
@@ -3332,7 +3434,13 @@ void PatternView::finishMidiRecording()
     publishSnapshotQuick();
     republish();
     if (onShowToast_)
-        onShowToast_("Recorded MIDI clip on Track " + juce::String(targetTrack + 1));
+    {
+        if (overdubbed)
+            onShowToast_("Overdubbed " + juce::String(recordedNoteCount) + " MIDI note" +
+                         (recordedNoteCount == 1 ? "" : "s") + " on Track " + juce::String(targetTrack + 1));
+        else
+            onShowToast_("Recorded MIDI clip on Track " + juce::String(targetTrack + 1));
+    }
 }
 
 void PatternView::onRecordFinished(AudioData recorded)
@@ -3402,29 +3510,80 @@ void PatternView::onRecordFinished(AudioData recorded)
         onShowToast_("Recorded " + juce::String(s.name) + " onto Track " + juce::String(targetTrackIdx + 1));
 }
 
-void PatternView::clipClicked(ClipId clipId)
+void PatternView::syncActiveMidiTrack(int trackIndex)
 {
-    if (dockPanel_ == nullptr || !clipId.isValid())
-        return;
-
-    int trackIdx = -1;
-    if (const auto* pat = song_.findPattern(currentPattern_))
+    engine_.sequencer().setSelectedTrack(trackIndex);
+    if (auto* vkb = VirtualMidiKeyboardWindow::activeInstance(); vkb != nullptr)
     {
-        for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
+        const auto* pat = song_.findPattern(currentPattern_);
+        if (pat != nullptr && trackIndex >= 0 && trackIndex < static_cast<int>(pat->tracks.size()) &&
+            pat->tracks[static_cast<std::size_t>(trackIndex)].isMidi())
         {
-            for (const auto& c : pat->tracks[static_cast<std::size_t>(t)].clips)
-            {
-                if (c.id == clipId)
-                {
-                    trackIdx = t;
-                    break;
-                }
-            }
-            if (trackIdx >= 0)
-                break;
+            const auto& trk = pat->tracks[static_cast<std::size_t>(trackIndex)];
+            const juce::String name = trk.name.empty()
+                ? ("MIDI Track " + juce::String(trackIndex + 1))
+                : juce::String::fromUTF8(trk.name.c_str());
+            vkb->setTargetTrack(trackIndex, name, trk.midiInputChannel, trk.drumMode);
+        }
+        else
+        {
+            vkb->setTargetTrack(-1, {}, 0, false);
         }
     }
-    dockPanel_->selectClip(clipId, trackIdx);
+}
+
+void PatternView::syncVirtualKeyboardTarget()
+{
+    const int selTrack = (trackHeaders_ != nullptr) ? trackHeaders_->firstSelectedTrack() : -1;
+    syncActiveMidiTrack(selTrack);
+}
+
+void PatternView::clipClicked(ClipId clipId)
+{
+    if (dockPanel_ == nullptr)
+        return;
+
+    std::unordered_set<ClipId> selClips;
+    if (grid_ != nullptr)
+    {
+        for (const auto& cid : grid_->selectedClips())
+        {
+            if (cid.isValid())
+                selClips.insert(cid);
+        }
+    }
+    if (clipId.isValid())
+        selClips.insert(clipId);
+
+    int trackIdx = -1;
+    if (clipId.isValid())
+    {
+        if (const auto* pat = song_.findPattern(currentPattern_))
+        {
+            for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
+            {
+                for (const auto& c : pat->tracks[static_cast<std::size_t>(t)].clips)
+                {
+                    if (c.id == clipId)
+                    {
+                        trackIdx = t;
+                        break;
+                    }
+                }
+                if (trackIdx >= 0)
+                    break;
+            }
+        }
+    }
+
+    if (trackIdx >= 0)
+    {
+        if (trackHeaders_ != nullptr)
+            trackHeaders_->setSelectedTrack(trackIdx);
+        syncActiveMidiTrack(trackIdx);
+    }
+
+    dockPanel_->selectClips(selClips, clipId, trackIdx);
 }
 
 void PatternView::clipDoubleClicked(ClipId clipId)
@@ -5985,10 +6144,9 @@ void PatternView::resized()
                 isUpdatingZoom_ = false;
 
                 const auto* pat = song_.findPattern(currentPattern_);
-                const int numTracks = pat != nullptr ? static_cast<int>(pat->tracks.size()) : 0;
                 const int totalSteps = pat != nullptr ? pat->lengthSteps() : kStepsPerBar;
                 const int neededGridWidth = grid_->stepToX(totalSteps);
-                const int neededGridHeight = PatternGrid::kRulerHeight + (numTracks + 1) * grid_->trackHeight();
+                const int neededGridHeight = PatternGrid::kRulerHeight + grid_->totalTracksHeight() + grid_->trackHeight();
                 const int finalGridH = std::max(timelineH, neededGridHeight);
                 trackHeaders_->setTrackHeight(grid_->trackHeight());
                 grid_->setSize(std::max(gridW, neededGridWidth), finalGridH);
@@ -6017,11 +6175,10 @@ void PatternView::resized()
     }
 
     const auto* pat = song_.findPattern(currentPattern_);
-    const int numTracks = pat != nullptr ? static_cast<int>(pat->tracks.size()) : 0;
     const int totalSteps = pat != nullptr ? pat->lengthSteps() : kStepsPerBar;
 
     const int neededGridWidth = grid_->stepToX(totalSteps);
-    const int neededGridHeight = PatternGrid::kRulerHeight + (numTracks + 1) * grid_->trackHeight();
+    const int neededGridHeight = PatternGrid::kRulerHeight + grid_->totalTracksHeight() + grid_->trackHeight();
     const int finalGridH = std::max(timelineH, neededGridHeight);
 
     trackHeaders_->setTrackHeight(grid_->trackHeight());

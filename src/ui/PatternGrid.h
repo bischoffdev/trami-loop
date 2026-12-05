@@ -218,9 +218,14 @@ class PatternGrid : public juce::Component,
     static constexpr int kRulerHeight = 36;
     static constexpr int kDefaultTrackHeight = 66;
     static constexpr int kMinTrackHeight = 66;
+    static constexpr int kFolderRowHeight = 36;
     static constexpr int kDefaultStepWidth = 16;
     static constexpr int kTrackHeight = kDefaultTrackHeight;
     static constexpr int kStepWidth = kDefaultStepWidth;
+
+    int totalTracksHeight() const;
+    int trackRowY(int track) const;
+    int yToTrack(int y) const;
 
   private:
     enum class DragMode
@@ -325,6 +330,7 @@ class PatternGrid : public juce::Component,
         None,
         RulerPending,
         SeekPlayhead,
+        PanRuler,
         ZoomRuler,
         SetRegion,
         MoveRegion,
@@ -344,6 +350,7 @@ class PatternGrid : public juce::Component,
     float rulerDragStartZoomX_ = 1.0f;
     double rulerDragAnchorStep_ = 0.0;
     int rulerDragAnchorViewportX_ = 0;
+    int rulerDragStartViewportX_ = 0;
     int rulerDragClickedStep_ = 0;
     int rulerDragRegionAnchorStep_ = 0;
     int rulerDragOriginalStart_ = 0;

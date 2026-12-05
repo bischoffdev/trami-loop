@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.0"
+  #define MyAppVersion "0.7.0"
 #endif
 #ifndef MyAppExePath
   #define MyAppExePath "..\..\build\src\TramiLoop_artefacts\Release\TramiLoop.exe"

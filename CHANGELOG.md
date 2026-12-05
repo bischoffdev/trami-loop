@@ -5,6 +5,23 @@ All notable changes to **TramiLoop** (`trami-loop`) will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-05
+
+### Added
+- **Collapsible Track Folders**: Create named, color-coded folders for tracks (`+ Track → Add Track Folder`, right-click → **Create Folder from Selected Tracks**, or **Create Empty Folder**), drag tracks directly in and out of folders, collapse/expand with miniature child clip overview bars in the timeline lane, mute/solo all folder tracks together, and persist folders in `.trami` projects with Undo/Redo support.
+- **Direct Panel Tab Drag-and-Drop & Multi-Tab Floating Windows**: Drag any panel tab directly from the Bottom, Left, Right, or Floating docks to dock along any edge, detach/tear off into a new floating window, or drop onto another floating window to combine panels into a tabbed detached view (persisted in workspace layouts).
+- **Track-Wide MIDI Piano Roll & Clip Selection Highlighting**: Displays all notes across every MIDI clip on the selected MIDI track in song timeline coordinates, automatically switches to the newly selected MIDI track, and highlights selected timeline clip regions and their notes.
+- **MIDI Overdub Recording**: Recording over an existing MIDI clip now merges/overdubs the newly recorded notes and CCs into the existing clip instead of stacking overlapping clips.
+- **Virtual MIDI Keyboard Track Sync & Layout Support**: Automatically follows the selected MIDI track (live routing, channel, track badge, and GM drum octave for drum tracks), adds **QWERTY / QWERTZ / AZERTY** layout support with regional auto-detection, and upgrades the toolbar steppers and sculpted 3D piano keys.
+
+### Changed
+- **Top Ruler Click / Pan / Zoom**: Single-clicking the timeline ruler places the playhead, dragging left/right pans the timeline view, and dragging up/down zooms horizontally — with each action locking out the others until mouse-up.
+- **Thumb-Only Volume Sliders**: Track, Mixer, Bus, and Master volume sliders now respond only to dragging their knob/fader cap (never jumping on rail clicks), so clicking anywhere else on a track header simply selects the track.
+- **User Layouts Only**: Removed built-in view presets from **View → Layouts** so only saved user layouts are listed.
+
+### Fixed
+- **Empty-State Onboarding Hint**: Dynamically sized and wrapped the empty-timeline hint banner so it no longer truncates at startup.
+
 ## [0.6.0] - Unreleased
 
 ### Added

@@ -198,29 +198,21 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         panelsMenu.addItem(kMenuViewDockAllPanels, "Reset All Panels to Bottom Dock", dock != nullptr);
         menu.addSubMenu("Panels", panelsMenu);
 
-        // Stored View Layouts submenu
+        // Stored User View Layouts submenu
         menu.addSeparator();
         juce::PopupMenu layoutsMenu;
-        const auto presets = LayoutManager::builtInPresets();
         const auto activeName = layoutManager_.activeLayoutName();
-        for (int i = 0; i < static_cast<int>(presets.size()); ++i)
-        {
-            const bool isActive = activeName.equalsIgnoreCase(presets[static_cast<std::size_t>(i)].name);
-            layoutsMenu.addItem(kMenuViewLayoutPresetBase + i, presets[static_cast<std::size_t>(i)].name, true, isActive);
-        }
-
         const auto& userLayouts = layoutManager_.userLayouts();
         if (!userLayouts.empty())
         {
-            layoutsMenu.addSeparator();
             for (int i = 0; i < static_cast<int>(userLayouts.size()) && i < 90; ++i)
             {
                 const bool isActive = activeName.equalsIgnoreCase(userLayouts[static_cast<std::size_t>(i)].name);
                 layoutsMenu.addItem(kMenuViewLayoutUserBase + i, userLayouts[static_cast<std::size_t>(i)].name, true, isActive);
             }
+            layoutsMenu.addSeparator();
         }
 
-        layoutsMenu.addSeparator();
         layoutsMenu.addItem(kMenuViewLayoutSaveAs, "Save Current Layout As...");
         if (layoutManager_.isUserLayout(activeName))
             layoutsMenu.addItem(kMenuViewLayoutUpdate, "Update \"" + activeName + "\"");
@@ -332,20 +324,6 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
                     menuItemsChanged();
                 }
             }
-            else if (menuItemID >= kMenuViewLayoutPresetBase && menuItemID < kMenuViewLayoutPresetBase + 50)
-            {
-                const auto presets = LayoutManager::builtInPresets();
-                const int idx = menuItemID - kMenuViewLayoutPresetBase;
-                if (idx >= 0 && idx < static_cast<int>(presets.size()))
-                {
-                    const auto& preset = presets[static_cast<std::size_t>(idx)];
-                    applyLayout(preset, false);
-                    layoutManager_.setActiveLayoutName(preset.name);
-                    layoutManager_.save();
-                    showToast("Layout: " + preset.name);
-                    menuItemsChanged();
-                }
-            }
             else if (menuItemID >= kMenuViewLayoutUserBase && menuItemID < kMenuViewLayoutUserBase + 90)
             {
                 const auto& userLayouts = layoutManager_.userLayouts();
@@ -411,6 +389,8 @@ ViewLayout MainContainer::captureCurrentLayout(const juce::String& name) const
                 st.zone = BottomDockPanel::zoneKey(zone);
                 st.detached = (zone == BottomDockPanel::DockZone::Floating);
                 st.floatingBounds = dock->floatingBoundsForTab(tab);
+                st.floatingGroup = dock->floatingGroupForTab(tab);
+                st.floatingActive = dock->isFloatingTabActive(tab);
                 layout.panels[BottomDockPanel::tabKey(tab)] = st;
             }
         }
@@ -447,7 +427,9 @@ void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBo
 
         if (auto* dock = patternView_->dockPanel())
         {
-            // Apply target dock zone for every panel
+            // Apply target dock zone for every panel (preserving combined floating window groups)
+            std::map<int, int> savedToLiveFloatingGroup;
+            std::vector<BottomDockPanel::Tab> floatingTabsToActivate;
             for (int i = 0; i < BottomDockPanel::kTabCount; ++i)
             {
                 const auto tab = static_cast<BottomDockPanel::Tab>(i);
@@ -455,6 +437,8 @@ void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBo
                 const auto it = layout.panels.find(key);
                 BottomDockPanel::DockZone targetZone = BottomDockPanel::DockZone::Bottom;
                 juce::Rectangle<int> savedBounds;
+                int savedGroup = 0;
+                bool savedFloatingActive = false;
                 if (it != layout.panels.end())
                 {
                     targetZone = it->second.zone.isNotEmpty()
@@ -462,6 +446,8 @@ void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBo
                                      : (it->second.detached ? BottomDockPanel::DockZone::Floating
                                                             : BottomDockPanel::DockZone::Bottom);
                     savedBounds = it->second.floatingBounds;
+                    savedGroup = it->second.floatingGroup;
+                    savedFloatingActive = it->second.floatingActive;
                 }
 
                 if (!savedBounds.isEmpty())
@@ -471,7 +457,27 @@ void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBo
                 if (targetZone == BottomDockPanel::DockZone::Floating && !savedBounds.isEmpty())
                     optBounds = savedBounds;
 
-                dock->setTabZone(tab, targetZone, optBounds, false);
+                if (targetZone == BottomDockPanel::DockZone::Floating && savedGroup > 0)
+                {
+                    const auto grpIt = savedToLiveFloatingGroup.find(savedGroup);
+                    const int liveGroup = (grpIt != savedToLiveFloatingGroup.end()) ? grpIt->second : 0;
+                    dock->attachTabToFloatingGroup(tab, liveGroup, optBounds, false);
+                    if (grpIt == savedToLiveFloatingGroup.end())
+                        savedToLiveFloatingGroup[savedGroup] = dock->floatingGroupForTab(tab);
+                }
+                else
+                {
+                    dock->setTabZone(tab, targetZone, optBounds, false);
+                }
+
+                if (targetZone == BottomDockPanel::DockZone::Floating && savedFloatingActive)
+                    floatingTabsToActivate.push_back(tab);
+            }
+
+            for (auto ft : floatingTabsToActivate)
+            {
+                if (dock->tabZone(ft) == BottomDockPanel::DockZone::Floating)
+                    dock->setActiveTab(ft);
             }
 
             if (auto tab = BottomDockPanel::tabFromKey(layout.activeDockTab))
@@ -1491,6 +1497,8 @@ void MainContainer::toggleVirtualMidiKeyboard()
                 menuItemsChanged();
             });
         });
+    if (patternView_ != nullptr)
+        patternView_->syncVirtualKeyboardTarget();
     menuItemsChanged();
 }
 

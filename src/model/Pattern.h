@@ -192,6 +192,7 @@ struct PatternTrack
     std::uint32_t colorArgb = 0;       ///< 0 = automatic color from sample; otherwise 0xFFRRGGBB custom track color.
     int latencySamples = 0;            ///< Per-channel latency in samples (manual/additional channel delay for PDC).
     int outputBus = -1;                ///< Output routing: -1 = Master, 0..buses.size()-1 = Bus channel index.
+    int folderId = 0;                  ///< 0 = top-level track; > 0 = TrackFolder::id this track belongs to.
     std::optional<PluginSlot> instrument; ///< Dedicated VST3/AU instrument slot (TrackType::Midi only).
     std::vector<PluginSlot> fxChain;   ///< Track-level VST3/AU plugin chain.
     std::vector<Clip> clips;
@@ -211,7 +212,27 @@ struct BusChannel
     std::vector<PluginSlot> fxChain;      ///< Bus-level VST3/AU plugin chain.
 };
 
-/// A song representing tracks with mixer settings, clips, markers, buses, and master bus automation/FX.
+/// Collapsible visual folder grouping tracks in the timeline.
+struct TrackFolder
+{
+    int id = 0;
+    std::string name = "Folder";
+    bool collapsed = false;
+    std::uint32_t colorArgb = 0xff3b82f6;
+};
+
+/// Unified visual row entry shared by TrackHeaderList and PatternGrid so folder rows and
+/// expanded/collapsed tracks stay pixel-aligned.
+struct VisualTrackRow
+{
+    bool isFolder = false;
+    int folderId = 0;   ///< Folder ID when isFolder == true, or parent folder ID when track is in a folder.
+    int trackIndex = -1; ///< Pattern::tracks index when isFolder == false.
+    int topY = 0;       ///< Cumulative Y offset from top of track area (below ruler).
+    int heightPx = 66;
+};
+
+/// A song representing tracks with mixer settings, clips, markers, buses, folders, and master bus automation/FX.
 struct Pattern
 {
     PatternId id;
@@ -219,14 +240,20 @@ struct Pattern
     int lengthBars = 1;
     int stepsPerBar = kStepsPerBar;
     std::vector<PatternTrack> tracks{1};
+    std::vector<TrackFolder> folders;
     std::vector<BusChannel> buses;
     std::vector<TimelineMarker> markers;
     std::vector<EnvelopePoint> masterVolumeAutomation; ///< Master bus volume automation (position in steps).
     std::vector<PluginSlot> masterFxChain;             ///< Master bus VST3/AU plugin chain.
 
     int lengthSteps() const noexcept;
+    const TrackFolder* findFolder(int folderId) const noexcept;
+    TrackFolder* findFolder(int folderId) noexcept;
     PatternTrack& track() noexcept { return tracks.front(); }
     const PatternTrack& track() const noexcept { return tracks.front(); }
 };
+
+/// Builds the ordered list of visible rows (folder headers + non-collapsed tracks) for a Pattern.
+std::vector<VisualTrackRow> buildVisualTrackRows(const Pattern& pat, int trackHeight, int folderHeight = 36);
 
 } // namespace trami

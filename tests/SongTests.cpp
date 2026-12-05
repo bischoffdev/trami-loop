@@ -768,3 +768,63 @@ TEST_CASE("Changing track recording source does not arm the track")
     REQUIRE(song.patternTrackInputStereo(patId, 0) == true);
     REQUIRE(song.findPattern(patId)->tracks[0].armed == false);
 }
+
+TEST_CASE("Track folders group tracks, collapse visual rows, drag in/out, rename, and ungroup")
+{
+    Song song;
+    const auto patId = song.addPattern("Folders", 2);
+    song.renamePatternTrack(patId, 0, "Kick");
+    song.addTrackToPattern(patId);
+    song.renamePatternTrack(patId, 1, "Bass");
+    song.addTrackToPattern(patId);
+    song.renamePatternTrack(patId, 2, "Snare");
+
+    // Create folder from non-contiguous selected tracks (Kick=0 and Snare=2)
+    const int drumsId = song.createTrackFolder(patId, "Drums", {0, 2});
+    REQUIRE(drumsId > 0);
+
+    const auto* pat = song.findPattern(patId);
+    REQUIRE(pat != nullptr);
+    REQUIRE(pat->folders.size() == 1);
+    REQUIRE(pat->folders[0].name == "Drums");
+    REQUIRE(pat->tracks[0].name == "Kick");
+    REQUIRE(pat->tracks[0].folderId == drumsId);
+    REQUIRE(pat->tracks[1].name == "Snare");
+    REQUIRE(pat->tracks[1].folderId == drumsId);
+    REQUIRE(pat->tracks[2].name == "Bass");
+    REQUIRE(pat->tracks[2].folderId == 0);
+
+    // Expanded visual rows: [Folder:Drums, Kick, Snare, Bass] = 4 rows
+    auto rows = buildVisualTrackRows(*pat, 66, 36);
+    REQUIRE(rows.size() == 4);
+    REQUIRE(rows[0].isFolder == true);
+    REQUIRE(rows[0].folderId == drumsId);
+    REQUIRE(rows[1].trackIndex == 0);
+    REQUIRE(rows[2].trackIndex == 1);
+    REQUIRE(rows[3].trackIndex == 2);
+
+    // Collapse folder -> hides Kick & Snare: [Folder:Drums, Bass] = 2 rows
+    REQUIRE(song.setTrackFolderCollapsed(patId, drumsId, true));
+    rows = buildVisualTrackRows(*pat, 66, 36);
+    REQUIRE(rows.size() == 2);
+    REQUIRE(rows[0].isFolder == true);
+    REQUIRE(rows[1].trackIndex == 2);
+
+    // Drag Bass (index 2) into Drums folder, then drag Snare out to top-level
+    REQUIRE(song.setTrackFolderCollapsed(patId, drumsId, false));
+    REQUIRE(song.setTrackFolder(patId, 2, drumsId));
+    REQUIRE(pat->tracks[2].name == "Bass");
+    REQUIRE(pat->tracks[2].folderId == drumsId);
+
+    REQUIRE(song.setTrackFolder(patId, 1, 0, 3));
+    REQUIRE(pat->tracks[2].name == "Snare");
+    REQUIRE(pat->tracks[2].folderId == 0);
+
+    // Rename and ungroup
+    REQUIRE(song.renameTrackFolder(patId, drumsId, "Rhythm Section"));
+    REQUIRE(pat->findFolder(drumsId)->name == "Rhythm Section");
+    REQUIRE(song.ungroupTrackFolder(patId, drumsId));
+    REQUIRE(pat->folders.empty());
+    for (const auto& trk : pat->tracks)
+        REQUIRE(trk.folderId == 0);
+}

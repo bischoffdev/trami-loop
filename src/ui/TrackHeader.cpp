@@ -302,17 +302,374 @@ void TrackHeaderList::setPattern(PatternId patternId)
     updateFromModel();
 }
 
-int TrackHeaderList::pointToTrack(juce::Point<int> pt) const
+void TrackHeaderList::rebuildVisualRows()
+{
+    visualRows_.clear();
+    if (const auto* pat = song_.findPattern(patternId_))
+        visualRows_ = buildVisualTrackRows(*pat, trackHeight_, kFolderRowHeight);
+}
+
+int TrackHeaderList::totalTracksHeight() const
+{
+    if (const auto* pat = song_.findPattern(patternId_))
+    {
+        const auto rows = buildVisualTrackRows(*pat, trackHeight_, kFolderRowHeight);
+        if (!rows.empty())
+            return rows.back().topY + rows.back().heightPx;
+    }
+    return trackHeight_;
+}
+
+int TrackHeaderList::pointToVisualRow(juce::Point<int> pt) const
 {
     if (pt.y < PatternGrid::kRulerHeight)
         return -1;
-    const int t = (pt.y - PatternGrid::kRulerHeight) / trackHeight_;
+    const int relY = pt.y - PatternGrid::kRulerHeight;
+    for (int i = 0; i < static_cast<int>(visualRows_.size()); ++i)
+    {
+        const auto& r = visualRows_[static_cast<std::size_t>(i)];
+        if (relY >= r.topY && relY < r.topY + r.heightPx)
+            return i;
+    }
+    return -1;
+}
+
+int TrackHeaderList::visualRowTopYForTrack(int track) const
+{
+    for (const auto& r : visualRows_)
+    {
+        if (!r.isFolder && r.trackIndex == track)
+            return PatternGrid::kRulerHeight + r.topY;
+    }
+    return -1;
+}
+
+int TrackHeaderList::pointToTrack(juce::Point<int> pt) const
+{
+    const int rowIdx = pointToVisualRow(pt);
+    if (rowIdx < 0 || rowIdx >= static_cast<int>(visualRows_.size()))
+        return -1;
+    const auto& r = visualRows_[static_cast<std::size_t>(rowIdx)];
+    return r.isFolder ? -1 : r.trackIndex;
+}
+
+void TrackHeaderList::createEmptyFolder()
+{
+    if (onPushUndo_)
+        onPushUndo_();
+    const int newFolderId = song_.createTrackFolder(patternId_, "");
+    updateFromModel();
+    if (onFoldersChanged_)
+        onFoldersChanged_();
+    for (auto& fc : folderControls_)
+    {
+        if (fc.folderId == newFolderId && fc.nameLabel != nullptr)
+        {
+            fc.nameLabel->showEditor();
+            break;
+        }
+    }
+}
+
+void TrackHeaderList::rebuildFolderControls()
+{
     const auto* pat = song_.findPattern(patternId_);
-    if (!pat)
-        return -1;
-    if (t < 0 || t >= static_cast<int>(pat->tracks.size()))
-        return -1;
-    return t;
+    if (pat == nullptr)
+    {
+        folderControls_.clear();
+        return;
+    }
+
+    // Check if folder IDs match existing controls
+    bool same = (folderControls_.size() == pat->folders.size());
+    if (same)
+    {
+        for (std::size_t i = 0; i < pat->folders.size(); ++i)
+        {
+            if (folderControls_[i].folderId != pat->folders[i].id)
+            {
+                same = false;
+                break;
+            }
+        }
+    }
+
+    if (!same)
+    {
+        folderControls_.clear();
+        folderControls_.reserve(pat->folders.size());
+        for (const auto& f : pat->folders)
+        {
+            FolderControls fc;
+            fc.folderId = f.id;
+            const int fid = f.id;
+
+            fc.nameLabel = std::make_unique<juce::Label>();
+            fc.nameLabel->setFont(Typography::bold(11.5f));
+            fc.nameLabel->setColour(juce::Label::textColourId, Palette::text);
+            fc.nameLabel->setColour(juce::Label::backgroundWhenEditingColourId, Palette::surface);
+            fc.nameLabel->setColour(juce::Label::textWhenEditingColourId, Palette::text);
+            fc.nameLabel->setColour(juce::Label::outlineWhenEditingColourId, Palette::accent);
+            fc.nameLabel->setEditable(false, true, false);
+            fc.nameLabel->setInterceptsMouseClicks(true, false);
+            fc.nameLabel->setTooltip("Double-click to rename folder");
+            fc.nameLabel->onTextChange = [this, fid, lbl = fc.nameLabel.get()]()
+            {
+                if (onPushUndo_)
+                    onPushUndo_();
+                song_.renameTrackFolder(patternId_, fid, lbl->getText().trim().toStdString());
+                updateFromModel();
+                if (onFoldersChanged_)
+                    onFoldersChanged_();
+            };
+            addAndMakeVisible(*fc.nameLabel);
+
+            fc.muteButton = std::make_unique<DAWMuteButton>();
+            fc.muteButton->setTooltip("Mute all tracks in folder");
+            fc.muteButton->onClick = [this, fid, btn = fc.muteButton.get()]()
+            {
+                if (auto* p = song_.findPattern(patternId_))
+                {
+                    if (onPushUndo_)
+                        onPushUndo_();
+                    const bool wantMute = btn->getToggleState();
+                    for (int t = 0; t < static_cast<int>(p->tracks.size()); ++t)
+                    {
+                        if (p->tracks[static_cast<std::size_t>(t)].folderId == fid)
+                            p->tracks[static_cast<std::size_t>(t)].muted = wantMute;
+                    }
+                    updateFromModel();
+                    if (onFoldersChanged_)
+                        onFoldersChanged_();
+                }
+            };
+            addAndMakeVisible(*fc.muteButton);
+
+            fc.soloButton = std::make_unique<DAWSoloButton>();
+            fc.soloButton->setTooltip("Solo all tracks in folder");
+            fc.soloButton->onClick = [this, fid, btn = fc.soloButton.get()]()
+            {
+                if (auto* p = song_.findPattern(patternId_))
+                {
+                    if (onPushUndo_)
+                        onPushUndo_();
+                    const bool wantSolo = btn->getToggleState();
+                    for (int t = 0; t < static_cast<int>(p->tracks.size()); ++t)
+                    {
+                        if (p->tracks[static_cast<std::size_t>(t)].folderId == fid)
+                            p->tracks[static_cast<std::size_t>(t)].solo = wantSolo;
+                    }
+                    updateFromModel();
+                    if (onFoldersChanged_)
+                        onFoldersChanged_();
+                }
+            };
+            addAndMakeVisible(*fc.soloButton);
+
+            folderControls_.push_back(std::move(fc));
+        }
+    }
+
+    // Sync folder labels and M/S states from model
+    for (auto& fc : folderControls_)
+    {
+        const auto* f = pat->findFolder(fc.folderId);
+        if (f == nullptr)
+            continue;
+        if (!fc.nameLabel->isBeingEdited())
+            fc.nameLabel->setText(juce::String::fromUTF8(f->name.c_str()), juce::dontSendNotification);
+
+        int childCount = 0;
+        bool allMuted = true;
+        bool allSolo = true;
+        for (const auto& trk : pat->tracks)
+        {
+            if (trk.folderId == f->id)
+            {
+                ++childCount;
+                if (!trk.muted) allMuted = false;
+                if (!trk.solo)  allSolo = false;
+            }
+        }
+        fc.muteButton->setToggleState(childCount > 0 && allMuted, juce::dontSendNotification);
+        fc.soloButton->setToggleState(childCount > 0 && allSolo, juce::dontSendNotification);
+    }
+}
+
+void TrackHeaderList::showColorPickerForFolder(int folderId, juce::Rectangle<int> anchorRect)
+{
+    const auto* pat = song_.findPattern(patternId_);
+    if (pat == nullptr)
+        return;
+    const auto* f = pat->findFolder(folderId);
+    if (f == nullptr)
+        return;
+
+    auto picker = std::make_unique<TrackColorPicker>(
+        f->colorArgb,
+        [this, folderId](std::uint32_t chosenArgb)
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+            song_.setTrackFolderColor(patternId_, folderId, chosenArgb != 0 ? chosenArgb : 0xff3b82f6);
+            if (onFoldersChanged_)
+                onFoldersChanged_();
+            repaint();
+        });
+
+    juce::CallOutBox::launchAsynchronously(std::move(picker), anchorRect, this);
+}
+
+void TrackHeaderList::showFolderContextMenu(int folderId, juce::Point<int> screenPos)
+{
+    const auto* pat = song_.findPattern(patternId_);
+    if (pat == nullptr)
+        return;
+    const auto* f = pat->findFolder(folderId);
+    if (f == nullptr)
+        return;
+
+    juce::PopupMenu m;
+    m.addItem(1, "Rename Folder...");
+    m.addItem(2, f->collapsed ? "Expand Folder" : "Collapse Folder");
+    m.addItem(3, "Folder Color...");
+    m.addSeparator();
+    m.addItem(4, "Ungroup Folder (Keep Tracks)");
+    m.addItem(5, "Delete Folder and Tracks");
+
+    juce::Component::SafePointer<TrackHeaderList> safeThis(this);
+    m.showMenuAsync(
+        juce::PopupMenu::Options().withTargetScreenArea(juce::Rectangle<int>(screenPos.x, screenPos.y, 1, 1)),
+        [safeThis, folderId](int result)
+        {
+            if (safeThis == nullptr || result == 0)
+                return;
+            if (result == 1)
+            {
+                for (auto& fc : safeThis->folderControls_)
+                {
+                    if (fc.folderId == folderId && fc.nameLabel != nullptr)
+                    {
+                        fc.nameLabel->showEditor();
+                        break;
+                    }
+                }
+            }
+            else if (result == 2)
+            {
+                if (const auto* p = safeThis->song_.findPattern(safeThis->patternId_))
+                {
+                    if (const auto* fld = p->findFolder(folderId))
+                    {
+                        safeThis->song_.setTrackFolderCollapsed(safeThis->patternId_, folderId, !fld->collapsed);
+                        safeThis->updateFromModel();
+                        if (safeThis->onFoldersChanged_)
+                            safeThis->onFoldersChanged_();
+                    }
+                }
+            }
+            else if (result == 3)
+            {
+                int rowY = PatternGrid::kRulerHeight;
+                for (const auto& r : safeThis->visualRows_)
+                    if (r.isFolder && r.folderId == folderId)
+                        rowY = PatternGrid::kRulerHeight + r.topY;
+                safeThis->showColorPickerForFolder(folderId, juce::Rectangle<int>(0, rowY, 16, kFolderRowHeight));
+            }
+            else if (result == 4)
+            {
+                if (safeThis->onPushUndo_)
+                    safeThis->onPushUndo_();
+                safeThis->song_.ungroupTrackFolder(safeThis->patternId_, folderId);
+                safeThis->updateFromModel();
+                if (safeThis->onFoldersChanged_)
+                    safeThis->onFoldersChanged_();
+            }
+            else if (result == 5)
+            {
+                if (safeThis->onPushUndo_)
+                    safeThis->onPushUndo_();
+                safeThis->song_.deleteTrackFolderWithTracks(safeThis->patternId_, folderId);
+                safeThis->selectedTracks_.clear();
+                safeThis->updateFromModel();
+                if (safeThis->onFoldersChanged_)
+                    safeThis->onFoldersChanged_();
+            }
+        });
+}
+
+void TrackHeaderList::resolveReorderDrop(juce::Point<int> pt)
+{
+    dragDropIntoFolder_ = false;
+    dragDropTargetFolderId_ = 0;
+    dragDropInsertTrackIdx_ = -1;
+    dragDropIndicatorY_ = -1;
+
+    const auto* pat = song_.findPattern(patternId_);
+    if (pat == nullptr)
+        return;
+
+    const int relY = pt.y - PatternGrid::kRulerHeight;
+    if (relY < 0 || visualRows_.empty())
+    {
+        dragDropTargetFolderId_ = 0;
+        dragDropInsertTrackIdx_ = 0;
+        dragDropIndicatorY_ = PatternGrid::kRulerHeight;
+        return;
+    }
+
+    for (std::size_t i = 0; i < visualRows_.size(); ++i)
+    {
+        const auto& r = visualRows_[i];
+        if (relY >= r.topY && relY < r.topY + r.heightPx)
+        {
+            if (r.isFolder)
+            {
+                // Top 6px of a folder row drops ABOVE the folder as a top-level track
+                if (relY - r.topY < 6)
+                {
+                    int firstInFolder = static_cast<int>(pat->tracks.size());
+                    for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
+                    {
+                        if (pat->tracks[static_cast<std::size_t>(t)].folderId == r.folderId)
+                        {
+                            firstInFolder = t;
+                            break;
+                        }
+                    }
+                    dragDropIntoFolder_ = false;
+                    dragDropTargetFolderId_ = 0;
+                    dragDropInsertTrackIdx_ = firstInFolder;
+                    dragDropIndicatorY_ = PatternGrid::kRulerHeight + r.topY;
+                }
+                else
+                {
+                    // Dropping onto the folder row places the track INTO this folder!
+                    dragDropIntoFolder_ = true;
+                    dragDropTargetFolderId_ = r.folderId;
+                    dragDropInsertTrackIdx_ = -1;
+                    dragDropIndicatorY_ = PatternGrid::kRulerHeight + r.topY;
+                }
+                return;
+            }
+            else
+            {
+                const bool lowerHalf = (relY - r.topY) >= (r.heightPx / 2);
+                dragDropIntoFolder_ = false;
+                dragDropTargetFolderId_ = r.folderId;
+                dragDropInsertTrackIdx_ = lowerHalf ? (r.trackIndex + 1) : r.trackIndex;
+                dragDropIndicatorY_ = PatternGrid::kRulerHeight + (lowerHalf ? (r.topY + r.heightPx) : r.topY);
+                return;
+            }
+        }
+    }
+
+    // Below the last visual row -> drop at end as a top-level track (pulls out of any folder!)
+    const auto& last = visualRows_.back();
+    dragDropIntoFolder_ = false;
+    dragDropTargetFolderId_ = 0;
+    dragDropInsertTrackIdx_ = static_cast<int>(pat->tracks.size());
+    dragDropIndicatorY_ = PatternGrid::kRulerHeight + last.topY + last.heightPx;
 }
 
 std::vector<int> TrackHeaderList::targetTracksFor(int primaryTrack) const
@@ -625,7 +982,7 @@ void TrackHeaderList::updateFromModel()
             };
             addAndMakeVisible(c.volLabel.get());
 
-            c.volumeSlider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
+            c.volumeSlider = std::make_unique<DAWVolumeSlider>(juce::Slider::LinearHorizontal, juce::Slider::NoTextBox);
             c.volumeSlider->setScrollWheelEnabled(false);
             c.volumeSlider->setRange(0.0, 2.0, 0.01);
             c.volumeSlider->setDoubleClickReturnValue(true, 1.0);
@@ -966,6 +1323,8 @@ void TrackHeaderList::updateFromModel()
             }
         }
     }
+    rebuildVisualRows();
+    rebuildFolderControls();
     resized();
     repaint();
 }
@@ -1012,6 +1371,7 @@ void TrackHeaderList::setTrackHeight(int height)
     if (trackHeight_ != clamped)
     {
         trackHeight_ = clamped;
+        rebuildVisualRows();
         resized();
         repaint();
     }
@@ -1042,10 +1402,101 @@ void TrackHeaderList::paint(juce::Graphics& g)
     };
     constexpr std::size_t kPaletteCount = sizeof(kModernPalette) / sizeof(kModernPalette[0]);
 
-    for (int t = 0; t < numTracks; ++t)
+    for (const auto& row : visualRows_)
     {
-        const int y = PatternGrid::kRulerHeight + t * trackHeight_;
+        const int y = PatternGrid::kRulerHeight + row.topY;
 
+        if (row.isFolder)
+        {
+            const auto* folder = (pat != nullptr) ? pat->findFolder(row.folderId) : nullptr;
+            if (folder == nullptr)
+                continue;
+
+            const juce::Colour fCol = (folder->colorArgb != 0) ? juce::Colour(folder->colorArgb) : Palette::accent;
+            juce::ColourGradient rowGrad(Palette::tone(0xff2c303a).interpolatedWith(fCol, 0.14f), 0.0f, static_cast<float>(y),
+                                         Palette::tone(0xff23262f).interpolatedWith(fCol, 0.08f), 0.0f, static_cast<float>(y + row.heightPx), false);
+            g.setGradientFill(rowGrad);
+            g.fillRect(0, y, getWidth(), row.heightPx);
+
+            // Left folder color accent bar
+            g.setColour(fCol);
+            g.fillRect(0, y, 6, row.heightPx - 1);
+
+            // Subtle top highlight & bottom border
+            g.setColour(fCol.withAlpha(0.32f));
+            g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
+            g.setColour(Palette::tone(0xff141418));
+            g.drawHorizontalLine(y + row.heightPx - 1, 0.0f, static_cast<float>(getWidth()));
+
+            // Collapse/expand chevron (x = 12..24)
+            {
+                const float cx = 17.5f;
+                const float cy = static_cast<float>(y) + static_cast<float>(row.heightPx) * 0.5f;
+                juce::Path chev;
+                if (folder->collapsed)
+                {
+                    chev.startNewSubPath(cx - 2.5f, cy - 4.0f);
+                    chev.lineTo(cx + 2.5f, cy);
+                    chev.lineTo(cx - 2.5f, cy + 4.0f);
+                }
+                else
+                {
+                    chev.startNewSubPath(cx - 4.0f, cy - 2.2f);
+                    chev.lineTo(cx, cy + 2.5f);
+                    chev.lineTo(cx + 4.0f, cy - 2.2f);
+                }
+                g.setColour(Palette::text);
+                g.strokePath(chev, juce::PathStrokeType(1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+            }
+
+            // Sleek vector folder icon (x = 29..43)
+            {
+                const float fx = 29.0f;
+                const float fy = static_cast<float>(y) + static_cast<float>(row.heightPx) * 0.5f - 5.5f;
+                juce::Path fp;
+                fp.startNewSubPath(fx, fy + 2.0f);
+                fp.lineTo(fx, fy + 10.5f);
+                fp.lineTo(fx + 13.5f, fy + 10.5f);
+                fp.lineTo(fx + 13.5f, fy + 2.5f);
+                fp.lineTo(fx + 6.5f, fy + 2.5f);
+                fp.lineTo(fx + 5.0f, fy + 0.5f);
+                fp.lineTo(fx + 1.2f, fy + 0.5f);
+                fp.closeSubPath();
+                g.setColour(fCol.withAlpha(0.85f));
+                g.fillPath(fp);
+            }
+
+            // Child track count pill
+            int childCount = 0;
+            for (const auto& trk : pat->tracks)
+                if (trk.folderId == folder->id)
+                    ++childCount;
+
+            const auto pillRect = juce::Rectangle<float>(static_cast<float>(getWidth() - 80), static_cast<float>(y + 9), 22.0f, 18.0f);
+            g.setColour(Palette::panelBackground.withAlpha(0.75f));
+            g.fillRoundedRectangle(pillRect, 4.0f);
+            g.setColour(fCol.withAlpha(0.45f));
+            g.drawRoundedRectangle(pillRect, 4.0f, 0.9f);
+            g.setColour(Palette::textDim);
+            g.setFont(Typography::bold(10.0f));
+            g.drawText(juce::String(childCount), pillRect.toNearestInt(), juce::Justification::centred, false);
+
+            // Highlight when dragging a track directly INTO this folder
+            if (isReorderDrag_ && dragDropIntoFolder_ && dragDropTargetFolderId_ == folder->id)
+            {
+                g.setColour(Palette::accent.withAlpha(0.24f));
+                g.fillRect(0, y, getWidth(), row.heightPx);
+                g.setColour(Palette::accent);
+                g.drawRect(1.0f, static_cast<float>(y + 1), static_cast<float>(getWidth() - 2), static_cast<float>(row.heightPx - 2), 2.0f);
+            }
+            continue;
+        }
+
+        const int t = row.trackIndex;
+        if (t < 0 || t >= numTracks)
+            continue;
+
+        const int indent = (row.folderId > 0) ? kFolderIndent : 0;
         const bool isSelected = (selectedTracks_.count(t) > 0);
         // Sleek brushed dark-charcoal track row gradient (brighter when selected)
         const juce::Colour topRow = isSelected
@@ -1057,13 +1508,26 @@ void TrackHeaderList::paint(juce::Graphics& g)
         juce::ColourGradient rowGrad(topRow, 0.0f, static_cast<float>(y),
                                      botRow, 0.0f, static_cast<float>(y + trackHeight_), false);
         g.setGradientFill(rowGrad);
-        g.fillRect(0, y, getWidth(), trackHeight_);
+        g.fillRect(indent, y, getWidth() - indent, trackHeight_);
+
+        // Folder tree gutter + vertical connector line for child tracks
+        if (indent > 0)
+        {
+            const auto* parentFolder = pat->findFolder(row.folderId);
+            const juce::Colour fCol = (parentFolder != nullptr && parentFolder->colorArgb != 0)
+                                          ? juce::Colour(parentFolder->colorArgb)
+                                          : Palette::accent;
+            g.setColour(Palette::tone(0xff1d1f26));
+            g.fillRect(0, y, indent, trackHeight_);
+            g.setColour(fCol.withAlpha(0.75f));
+            g.fillRect(3, y, 3, trackHeight_);
+        }
 
         // Subtle top inner highlight
         g.setColour(isSelected ? Palette::accent.withAlpha(0.55f) : Palette::ink().withAlpha(0.06f));
-        g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
+        g.drawHorizontalLine(y, static_cast<float>(indent), static_cast<float>(getWidth()));
 
-        // Clickable left color indicator bar (8px wide; custom track color overrides auto color)
+        // Clickable left color indicator bar
         juce::Colour badgeCol = Palette::accent.withAlpha(0.75f);
         const auto& track = pat->tracks[static_cast<std::size_t>(t)];
         SampleId sid = track.sampleId;
@@ -1077,23 +1541,23 @@ void TrackHeaderList::paint(juce::Graphics& g)
                                   : juce::Colour(kModernPalette[(sid.value - 1) % kPaletteCount]);
 
         g.setColour(badgeCol);
-        g.fillRect(0, y, kStripWidth + 2, trackHeight_ - 1);
+        g.fillRect(indent, y, kStripWidth + 2, trackHeight_ - 1);
 
         if (isSelected)
         {
             g.setColour(Palette::accent.withAlpha(0.75f));
-            g.drawRect(static_cast<float>(kStripWidth + 2), static_cast<float>(y),
-                       static_cast<float>(getWidth() - kStripWidth - 3), static_cast<float>(trackHeight_ - 1), 1.2f);
+            g.drawRect(static_cast<float>(indent + kStripWidth + 2), static_cast<float>(y),
+                       static_cast<float>(getWidth() - indent - kStripWidth - 3), static_cast<float>(trackHeight_ - 1), 1.2f);
         }
 
         // Horizontal separator between tracks
         g.setColour(Palette::tone(0xff16161a));
-        g.drawHorizontalLine(y + trackHeight_ - 1, 0.0f, static_cast<float>(getWidth()));
+        g.drawHorizontalLine(y + trackHeight_ - 1, static_cast<float>(indent), static_cast<float>(getWidth()));
 
         // Per-Track Live Stereo / Mono Peak Meter bar along the bottom of the track header
         {
-            const float meterX = static_cast<float>(kStripWidth + 8);
-            const float meterW = std::max(24.0f, static_cast<float>(getWidth() - kStripWidth - 16));
+            const float meterX = static_cast<float>(indent + kStripWidth + 8);
+            const float meterW = std::max(24.0f, static_cast<float>(getWidth() - indent - kStripWidth - 16));
             const float meterY = static_cast<float>(y + trackHeight_ - 12);
             const float chanH = 3.5f;
             const float gapH = 1.5f;
@@ -1141,27 +1605,28 @@ void TrackHeaderList::paint(juce::Graphics& g)
             }
         }
 
-        // Drag hover highlight
-        if (dragHoverTrack_ == t)
+        // File drag hover highlight
+        if (!isReorderDrag_ && dragHoverTrack_ == t)
         {
-            if (isReorderDrag_)
-            {
-                g.setColour(Palette::accent);
-                g.fillRect(0, y, getWidth(), 3);
-            }
-            else
-            {
-                g.setColour(Palette::accent.withAlpha(0.22f));
-                g.fillRect(0, y, getWidth(), trackHeight_);
-                g.setColour(Palette::accent);
-                g.drawRect(1.0f, static_cast<float>(y + 1), static_cast<float>(getWidth() - 2), static_cast<float>(trackHeight_ - 2), 2.0f);
-            }
+            g.setColour(Palette::accent.withAlpha(0.22f));
+            g.fillRect(indent, y, getWidth() - indent, trackHeight_);
+            g.setColour(Palette::accent);
+            g.drawRect(static_cast<float>(indent + 1), static_cast<float>(y + 1),
+                       static_cast<float>(getWidth() - indent - 2), static_cast<float>(trackHeight_ - 2), 2.0f);
         }
     }
 
-    if (dragHoverTrack_ >= numTracks)
+    // Reorder insertion line (indented when dropping inside a folder, full-width when dropping at top-level)
+    if (isReorderDrag_ && !dragDropIntoFolder_ && dragDropIndicatorY_ >= PatternGrid::kRulerHeight)
     {
-        const int y = PatternGrid::kRulerHeight + numTracks * trackHeight_ + 4;
+        const int lineX = (dragDropTargetFolderId_ > 0) ? kFolderIndent : 0;
+        g.setColour(Palette::accent);
+        g.fillRect(lineX, dragDropIndicatorY_ - 1, getWidth() - lineX, 3);
+    }
+
+    if (!isReorderDrag_ && dragHoverTrack_ >= numTracks)
+    {
+        const int y = PatternGrid::kRulerHeight + totalTracksHeight() + 4;
         const auto dropRect = juce::Rectangle<float>(14.0f, static_cast<float>(y), static_cast<float>(getWidth() - 22), 28.0f);
         g.setColour(Palette::accent.withAlpha(0.25f));
         g.fillRoundedRectangle(dropRect, 5.0f);
@@ -1180,15 +1645,67 @@ void TrackHeaderList::resized()
     const int numTracks = static_cast<int>(controls_.size());
     constexpr int kStripWidth = 14;
 
-    for (int t = 0; t < numTracks; ++t)
+    auto setTrackControlsVisible = [](TrackControls& c, bool vis)
     {
-        const int y = PatternGrid::kRulerHeight + t * trackHeight_;
+        if (c.nameLabel)    c.nameLabel->setVisible(vis);
+        if (c.fxButton)     c.fxButton->setVisible(vis);
+        if (c.typeButton)   c.typeButton->setVisible(vis);
+        if (c.muteButton)   c.muteButton->setVisible(vis);
+        if (c.soloButton)   c.soloButton->setVisible(vis);
+        if (c.armButton)    c.armButton->setVisible(vis);
+        if (c.inputButton)  c.inputButton->setVisible(vis);
+        if (c.volLabel)     c.volLabel->setVisible(vis);
+        if (c.volumeSlider) c.volumeSlider->setVisible(vis);
+        if (c.panLabel)     c.panLabel->setVisible(vis);
+        if (c.panSlider)    c.panSlider->setVisible(vis);
+    };
+
+    for (int t = 0; t < numTracks; ++t)
+        setTrackControlsVisible(controls_[static_cast<std::size_t>(t)], false);
+
+    for (auto& fc : folderControls_)
+    {
+        int rowY = -1;
+        for (const auto& r : visualRows_)
+        {
+            if (r.isFolder && r.folderId == fc.folderId)
+            {
+                rowY = PatternGrid::kRulerHeight + r.topY;
+                break;
+            }
+        }
+        if (rowY < 0)
+        {
+            fc.nameLabel->setVisible(false);
+            fc.muteButton->setVisible(false);
+            fc.soloButton->setVisible(false);
+            continue;
+        }
+        fc.nameLabel->setVisible(true);
+        fc.muteButton->setVisible(true);
+        fc.soloButton->setVisible(true);
+        fc.nameLabel->setBounds(46, rowY + 7, std::max(40, getWidth() - 130), 22);
+        fc.muteButton->setBounds(getWidth() - 52, rowY + 8, 22, 20);
+        fc.soloButton->setBounds(getWidth() - 28, rowY + 8, 22, 20);
+    }
+
+    for (const auto& row : visualRows_)
+    {
+        if (row.isFolder)
+            continue;
+        const int t = row.trackIndex;
+        if (t < 0 || t >= numTracks)
+            continue;
+
+        const int y = PatternGrid::kRulerHeight + row.topY;
+        const int indent = (row.folderId > 0) ? kFolderIndent : 0;
         auto& c = controls_[static_cast<std::size_t>(t)];
+        setTrackControlsVisible(c, true);
         const bool isArmed = (pat != nullptr && t < static_cast<int>(pat->tracks.size()) &&
                               pat->tracks[static_cast<std::size_t>(t)].armed);
 
-        // Top row: Clean bold track name + FX + Type/Instrument (Props & Delete live in right-click menu)
-        const int nameX = kStripWidth + 8;
+        // Top row: Clean bold track name + FX + Type/Instrument
+        const int nameX = indent + kStripWidth + 8;
         constexpr int rightBtnsW = 90;
         const int nameW = std::max(40, getWidth() - nameX - rightBtnsW);
         c.nameLabel->setBounds(nameX, y + 3, nameW, 20);
@@ -1202,21 +1719,20 @@ void TrackHeaderList::resized()
             c.deleteButton->setVisible(false);
 
         // Middle row: [ M | S ] (•) [Input only when armed]  [=== Volume ===] [0.0dB]  (Pan) [ C ]
-        // Leave bottom 14px free for the live stereo peak meter bar
         const int btnY = y + 26;
         const int btnH = std::clamp(trackHeight_ - 44, 19, 22);
 
-        c.muteButton->setBounds(kStripWidth + 8, btnY, 22, btnH);
-        c.soloButton->setBounds(kStripWidth + 30, btnY, 22, btnH);
-        c.armButton->setBounds(kStripWidth + 55, btnY, 19, btnH);
+        c.muteButton->setBounds(indent + kStripWidth + 8, btnY, 22, btnH);
+        c.soloButton->setBounds(indent + kStripWidth + 30, btnY, 22, btnH);
+        c.armButton->setBounds(indent + kStripWidth + 55, btnY, 19, btnH);
         if (c.inputButton != nullptr)
         {
             c.inputButton->setVisible(isArmed);
             if (isArmed)
-                c.inputButton->setBounds(kStripWidth + 77, btnY, 84, btnH);
+                c.inputButton->setBounds(indent + kStripWidth + 77, btnY, 84, btnH);
         }
 
-        const int slidersX = isArmed ? (kStripWidth + 165) : (kStripWidth + 80);
+        const int slidersX = indent + (isArmed ? (kStripWidth + 165) : (kStripWidth + 80));
         const int availW = std::max(40, getWidth() - slidersX - 8);
 
         c.volumeSlider->setVisible(true);
@@ -1256,19 +1772,78 @@ void TrackHeaderList::resized()
 
 void TrackHeaderList::mouseMove(const juce::MouseEvent& e)
 {
-    const int t = pointToTrack(e.getPosition());
-    if (t >= 0 && e.x <= 18)
-        setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    else
-        setMouseCursor(juce::MouseCursor::NormalCursor);
+    const int rowIdx = pointToVisualRow(e.getPosition());
+    if (rowIdx >= 0 && rowIdx < static_cast<int>(visualRows_.size()))
+    {
+        const auto& r = visualRows_[static_cast<std::size_t>(rowIdx)];
+        if (r.isFolder && e.x <= 46)
+        {
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+            return;
+        }
+        const int indent = (r.folderId > 0) ? kFolderIndent : 0;
+        if (!r.isFolder && e.x >= indent && e.x <= indent + 18)
+        {
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+            return;
+        }
+    }
+    setMouseCursor(juce::MouseCursor::NormalCursor);
 }
 
 void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
 {
-    const int t = pointToTrack(e.getPosition());
     const auto* pat = song_.findPattern(patternId_);
+    const int rowIdx = pointToVisualRow(e.getPosition());
+
+    // Handle Folder Header row click / right-click
+    if (pat != nullptr && rowIdx >= 0 && rowIdx < static_cast<int>(visualRows_.size()) &&
+        visualRows_[static_cast<std::size_t>(rowIdx)].isFolder)
+    {
+        const auto& row = visualRows_[static_cast<std::size_t>(rowIdx)];
+        const int fid = row.folderId;
+        const int rowY = PatternGrid::kRulerHeight + row.topY;
+
+        if (e.mods.isPopupMenu())
+        {
+            showFolderContextMenu(fid, localPointToGlobal(e.getPosition()));
+            return;
+        }
+
+        // Click left color bar -> pick folder color
+        if (e.x <= 8)
+        {
+            showColorPickerForFolder(fid, juce::Rectangle<int>(0, rowY, 16, kFolderRowHeight));
+            return;
+        }
+
+        // Click chevron or folder icon -> toggle collapse/expand
+        if (const auto* f = pat->findFolder(fid))
+        {
+            song_.setTrackFolderCollapsed(patternId_, fid, !f->collapsed);
+            updateFromModel();
+            if (onFoldersChanged_)
+                onFoldersChanged_();
+        }
+        return;
+    }
+
+    const int t = pointToTrack(e.getPosition());
     if (!pat || t < 0 || t >= static_cast<int>(pat->tracks.size()))
     {
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu m;
+            m.addItem(1, "Create Empty Folder...");
+            const auto screenPt = localPointToGlobal(e.getPosition());
+            m.showMenuAsync(
+                juce::PopupMenu::Options().withTargetScreenArea(juce::Rectangle<int>(screenPt.x, screenPt.y, 1, 1)),
+                [this](int res) {
+                    if (res == 1)
+                        createEmptyFolder();
+                });
+            return;
+        }
         if (onMarqueeStart)
             onMarqueeStart(e);
         return;
@@ -1324,6 +1899,15 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         m.addItem(10, "Move Track Up", t > 0);
         m.addItem(11, "Move Track Down", t < static_cast<int>(pat->tracks.size()) - 1);
         m.addSeparator();
+        const auto folderTargets = targetTracksFor(t);
+        const juce::String createFolderTitle = (folderTargets.size() > 1)
+            ? ("Create Folder from Selected Tracks (" + juce::String(static_cast<int>(folderTargets.size())) + ")")
+            : "Create Folder from Track";
+        m.addItem(50, createFolderTitle);
+        m.addItem(51, "Create Empty Folder");
+        if (track.folderId > 0)
+            m.addItem(52, "Remove from Folder");
+        m.addSeparator();
         m.addItem(5, "Delete Track", pat->tracks.size() > 1);
 
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
@@ -1368,8 +1952,8 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                             }
                             else if (result == 41)
                             {
-                                const int rowY = PatternGrid::kRulerHeight + t * trackHeight_;
-                                showColorPickerForTrack(t, juce::Rectangle<int>(0, rowY, 16, trackHeight_));
+                                const int rowY = visualRowTopYForTrack(t);
+                                showColorPickerForTrack(t, juce::Rectangle<int>(0, rowY >= 0 ? rowY : PatternGrid::kRulerHeight, 16, trackHeight_));
                             }
                             else if (result >= 30 && result <= 33)
                             {
@@ -1413,15 +1997,51 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                                 onMoveTrack_(t, t - 1);
                             else if (result == 11 && onMoveTrack_)
                                 onMoveTrack_(t, t + 1);
+                            else if (result == 50)
+                            {
+                                const auto targets = targetTracksFor(t);
+                                if (!targets.empty())
+                                {
+                                    if (onPushUndo_)
+                                        onPushUndo_();
+                                    const int newFid = song_.createTrackFolder(patternId_, "", targets);
+                                    updateFromModel();
+                                    if (onFoldersChanged_)
+                                        onFoldersChanged_();
+                                    for (auto& fc : folderControls_)
+                                    {
+                                        if (fc.folderId == newFid && fc.nameLabel != nullptr)
+                                        {
+                                            fc.nameLabel->showEditor();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            else if (result == 51)
+                            {
+                                createEmptyFolder();
+                            }
+                            else if (result == 52)
+                            {
+                                if (onPushUndo_)
+                                    onPushUndo_();
+                                for (int target : targetTracksFor(t))
+                                    song_.setTrackFolder(patternId_, target, 0, target);
+                                updateFromModel();
+                                if (onFoldersChanged_)
+                                    onFoldersChanged_();
+                            }
                             else if (result == 5 && onDeleteTrack_)
                                 onDeleteTrack_(t);
                         });
         return;
     }
 
-    const int y = PatternGrid::kRulerHeight + t * trackHeight_;
-    // Clicking the left track color bar (x <= 18) opens the 32-color picker
-    if (e.x <= 18)
+    const int y = visualRowTopYForTrack(t);
+    const int indent = (track.folderId > 0) ? kFolderIndent : 0;
+    // Clicking the left track color bar opens the 32-color picker
+    if (e.x >= indent && e.x <= indent + 18)
     {
         if (selectedTracks_.count(t) == 0)
         {
@@ -1430,7 +2050,7 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
             lastClickedTrack_ = t;
             repaint();
         }
-        showColorPickerForTrack(t, juce::Rectangle<int>(0, y, 16, trackHeight_));
+        showColorPickerForTrack(t, juce::Rectangle<int>(indent, y >= 0 ? y : PatternGrid::kRulerHeight, 16, trackHeight_));
         return;
     }
 
@@ -1495,7 +2115,9 @@ void TrackHeaderList::mouseDrag(const juce::MouseEvent& e)
             {
                 if (!container->isDragAndDropActive())
                 {
-                    const int trackY = PatternGrid::kRulerHeight + t * trackHeight_;
+                    const int trackY = visualRowTopYForTrack(t);
+                    if (trackY < 0)
+                        return;
                     const auto trackBounds = juce::Rectangle<int>(0, trackY, getWidth(), trackHeight_);
                     auto dragImg = createComponentSnapshot(trackBounds, true, 1.0f);
                     {
@@ -1582,13 +2204,22 @@ bool TrackHeaderList::isInterestedInDragSource(const SourceDetails& dragSourceDe
 void TrackHeaderList::itemDragEnter(const SourceDetails& dragSourceDetails)
 {
     isReorderDrag_ = dragSourceDetails.description.toString().startsWith("pattern_track_drag:");
-    dragHoverTrack_ = pointToTrack(dragSourceDetails.localPosition);
+    if (isReorderDrag_)
+        resolveReorderDrop(dragSourceDetails.localPosition);
+    else
+        dragHoverTrack_ = pointToTrack(dragSourceDetails.localPosition);
     repaint();
 }
 
 void TrackHeaderList::itemDragMove(const SourceDetails& dragSourceDetails)
 {
     isReorderDrag_ = dragSourceDetails.description.toString().startsWith("pattern_track_drag:");
+    if (isReorderDrag_)
+    {
+        resolveReorderDrop(dragSourceDetails.localPosition);
+        repaint();
+        return;
+    }
     const int t = pointToTrack(dragSourceDetails.localPosition);
     if (t != dragHoverTrack_)
     {
@@ -1601,27 +2232,45 @@ void TrackHeaderList::itemDragExit(const SourceDetails& /*dragSourceDetails*/)
 {
     dragHoverTrack_ = -1;
     isReorderDrag_ = false;
+    dragDropIntoFolder_ = false;
+    dragDropTargetFolderId_ = 0;
+    dragDropInsertTrackIdx_ = -1;
+    dragDropIndicatorY_ = -1;
     repaint();
 }
 
 void TrackHeaderList::itemDropped(const SourceDetails& dragSourceDetails)
 {
+    const bool wasReorder = isReorderDrag_;
+    const int targetFolderId = dragDropTargetFolderId_;
+    const int insertIdx = dragDropInsertTrackIdx_;
+
     dragHoverTrack_ = -1;
     isReorderDrag_ = false;
+    dragDropIntoFolder_ = false;
+    dragDropTargetFolderId_ = 0;
+    dragDropInsertTrackIdx_ = -1;
+    dragDropIndicatorY_ = -1;
     repaint();
+
     if (!dragSourceDetails.description.isString())
         return;
 
     const juce::String desc = dragSourceDetails.description.toString();
-    if (desc.startsWith("pattern_track_drag:"))
+    if (wasReorder && desc.startsWith("pattern_track_drag:"))
     {
         const int fromTrack = desc.fromFirstOccurrenceOf("pattern_track_drag:", false, false).getIntValue();
-        const int toTrack = pointToTrack(dragSourceDetails.localPosition);
         const auto* pat = song_.findPattern(patternId_);
-        if (pat != nullptr && fromTrack != toTrack && toTrack >= 0 && toTrack < static_cast<int>(pat->tracks.size()))
+        if (pat != nullptr && fromTrack >= 0 && fromTrack < static_cast<int>(pat->tracks.size()))
         {
-            if (onMoveTrack_)
-                onMoveTrack_(fromTrack, toTrack);
+            if (onPushUndo_)
+                onPushUndo_();
+            if (targetFolderId > 0)
+                song_.setTrackFolderCollapsed(patternId_, targetFolderId, false);
+            song_.setTrackFolder(patternId_, fromTrack, targetFolderId, insertIdx);
+            updateFromModel();
+            if (onFoldersChanged_)
+                onFoldersChanged_();
         }
         return;
     }

@@ -118,7 +118,6 @@ private:
         kMenuViewVirtualKeyboard,
         kMenuViewPanelBase = 3100,
         kMenuViewDockAllPanels = 3150,
-        kMenuViewLayoutPresetBase = 3200,
         kMenuViewLayoutUserBase = 3300,
         kMenuViewLayoutSaveAs = 3400,
         kMenuViewLayoutUpdate = 3401,
