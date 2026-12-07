@@ -149,15 +149,6 @@ Launch the built app with `open build/src/TramiLoop_artefacts/Release/TramiLoop.
 
 ---
 
-## Code Signing Policy
-
-Free code signing on Windows is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Committers & Reviewers**: [Benjamin Bischoff](https://github.com/bischoffdev)
-- **Privacy Policy**: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
-
----
-
 ## License
 
 This project is licensed under the GNU Affero General Public License v3 (AGPLv3) — see [LICENSE](LICENSE) for details.
