@@ -36,10 +36,7 @@ Built around a single horizontal timeline with tempo-synced Rubber Band time-str
 
 Download the latest release from [GitHub Releases](https://github.com/bischoffdev/trami-loop/releases/latest):
 
-- **macOS**: Open `TramiLoop-v<version>-macOS.dmg` and drag **TramiLoop.app** to **Applications**. If Gatekeeper blocks an unsigned build, run:
-  ```bash
-  xattr -cr /Applications/TramiLoop.app
-  ```
+- **macOS**: Open `TramiLoop-v<version>-macOS.dmg` and drag **TramiLoop.app** to **Applications**.
 - **Windows**: Run `TramiLoop-v<version>-Windows-Setup.exe` (per-user install, no admin prompt). If SmartScreen warns, choose **More info → Run anyway**.
 
 ---
