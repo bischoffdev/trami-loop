@@ -52,6 +52,7 @@ target_sources(TramiLoop PRIVATE
     io/WavExporter.cpp
     io/AcidChunkReader.cpp
     io/AcidProjectReader.cpp
+    io/UpdateChecker.cpp
     ui/TramiLookAndFeel.cpp
     ui/IconButton.cpp
     ui/PatternGrid.cpp

@@ -98,6 +98,8 @@ struct TrackMixSnapshot
     bool midiArmed = false;        ///< True when MIDI track is armed for recording
     bool midiMonitor = true;       ///< True when MIDI track monitors live MIDI input
     int midiInputChannel = 0;      ///< 0 = Omni, 1..16 = channel filter
+    int midiOutputChannel = 0;     ///< 0 = Original, 1..16 = outgoing channel remap
+    int instrumentTargetTrack = -1; ///< -1 = own instrument, >= 0 = shared host track
     int outputBus = -1;            ///< -1 = Master, 0..kMaxBuses-1 = Bus index
 };
 

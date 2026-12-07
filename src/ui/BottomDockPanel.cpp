@@ -26,6 +26,15 @@ public:
         }
     }
 
+    void setExternalHighlight(bool h)
+    {
+        if (externalHighlight_ != h)
+        {
+            externalHighlight_ = h;
+            repaint();
+        }
+    }
+
     void setFloating(bool floating)
     {
         if (floating_ != floating)
@@ -129,11 +138,20 @@ public:
         const auto labelText = floating_ ? (getButtonText() + " " + juce::String::fromUTF8("\xe2\x86\x97"))
                                          : getButtonText();
         g.drawText(labelText, getLocalBounds(), juce::Justification::centred, false);
+
+        if (externalHighlight_)
+        {
+            g.setColour(Palette::accent.withAlpha(0.28f));
+            g.fillRect(b);
+            g.setColour(Palette::accent);
+            g.drawRect(b.reduced(1.0f), 2.0f);
+        }
     }
 
 private:
     bool active_ = false;
     bool floating_ = false;
+    bool externalHighlight_ = false;
     bool isDragging_ = false;
 };
 
@@ -267,6 +285,12 @@ public:
             host_->setActiveTab(tab);
             updateWindowTitle();
         }
+    }
+
+    void setTabHighlighted(Tab tab, bool on)
+    {
+        if (host_ != nullptr)
+            host_->setTabHighlighted(tab, on);
     }
 
     bool containsTab(Tab tab) const noexcept
@@ -450,6 +474,32 @@ private:
             g.drawHorizontalLine(kTabBarHeight - 1, 0.0f, static_cast<float>(getWidth()));
         }
 
+        void paintOverChildren(juce::Graphics& g) override
+        {
+            if (externalHighlight_)
+            {
+                g.setColour(Palette::accent);
+                g.drawRect(getLocalBounds().toFloat().reduced(1.5f), 3.0f);
+            }
+        }
+
+        void setTabHighlighted(Tab tab, bool on)
+        {
+            bool matched = false;
+            for (std::size_t i = 0; i < tabs_.size() && i < tabButtons_.size(); ++i)
+            {
+                const bool isHit = on && (tabs_[i] == tab);
+                tabButtons_[i]->setExternalHighlight(isHit);
+                if (isHit)
+                    matched = true;
+            }
+            if (externalHighlight_ != matched)
+            {
+                externalHighlight_ = matched;
+                repaint();
+            }
+        }
+
         void resized() override
         {
             auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTabBarHeight);
@@ -515,6 +565,7 @@ private:
         std::vector<std::unique_ptr<DockTabButton>> tabButtons_;
         std::optional<Tab> activeTab_;
         juce::TextButton dockBtn_;
+        bool externalHighlight_ = false;
     };
 
     BottomDockPanel& owner_;
@@ -739,6 +790,32 @@ public:
             g.drawVerticalLine(0, 0.0f, static_cast<float>(getHeight()));
     }
 
+    void paintOverChildren(juce::Graphics& g) override
+    {
+        if (externalHighlight_)
+        {
+            g.setColour(Palette::accent);
+            g.drawRect(getLocalBounds().toFloat().reduced(1.5f), 3.0f);
+        }
+    }
+
+    void setTabHighlighted(Tab tab, bool on)
+    {
+        bool matched = false;
+        for (std::size_t i = 0; i < tabs_.size() && i < tabButtons_.size(); ++i)
+        {
+            const bool isHit = on && (tabs_[i] == tab);
+            tabButtons_[i]->setExternalHighlight(isHit);
+            if (isHit)
+                matched = true;
+        }
+        if (externalHighlight_ != matched)
+        {
+            externalHighlight_ = matched;
+            repaint();
+        }
+    }
+
     void resized() override
     {
         auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTabBarHeight);
@@ -811,6 +888,7 @@ private:
     std::optional<Tab> activeTab_;
     std::unique_ptr<DockIconButton> detachBtn_;
     std::unique_ptr<DockIconButton> collapseBtn_;
+    bool externalHighlight_ = false;
 };
 
 juce::String BottomDockPanel::zoneKey(DockZone zone)
@@ -2102,6 +2180,54 @@ void BottomDockPanel::resized()
         {
             if (auto* p = panelForTab(tab))
                 p->setBounds(content);
+        }
+    }
+}
+
+void BottomDockPanel::setTabHighlighted(Tab tab, bool highlighted)
+{
+    if (auto* btn = tabButtonForTab(tab))
+        btn->setExternalHighlight(highlighted);
+    if (leftDock_ != nullptr)
+        leftDock_->setTabHighlighted(tab, highlighted);
+    if (rightDock_ != nullptr)
+        rightDock_->setTabHighlighted(tab, highlighted);
+    for (auto& win : floatingWindows_)
+    {
+        if (win != nullptr)
+            win->setTabHighlighted(tab, highlighted);
+    }
+}
+
+void BottomDockPanel::revealTab(Tab tab)
+{
+    const auto zone = tabZone(tab);
+    if (zone == DockZone::Bottom)
+    {
+        if (collapsed_ && onRevealRequested)
+            onRevealRequested();
+        setActiveTab(tab);
+    }
+    else if (zone == DockZone::Left)
+    {
+        if (leftDock_ != nullptr)
+            leftDock_->setActiveTab(tab);
+        if (onLeftRevealRequested)
+            onLeftRevealRequested();
+    }
+    else if (zone == DockZone::Right)
+    {
+        if (rightDock_ != nullptr)
+            rightDock_->setActiveTab(tab);
+        if (onRightRevealRequested)
+            onRightRevealRequested();
+    }
+    else if (zone == DockZone::Floating)
+    {
+        if (auto* win = findFloatingWindowForTab(tab))
+        {
+            win->setActiveTab(tab);
+            win->toFront(true);
         }
     }
 }

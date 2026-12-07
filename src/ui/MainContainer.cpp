@@ -1,6 +1,7 @@
 #include "ui/MainContainer.h"
 #include "BinaryData.h"
 #include "io/AcidProjectReader.h"
+#include "model/Version.h"
 #include "ui/TramiLookAndFeel.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -10,6 +11,94 @@
 
 namespace trami
 {
+
+class MainContainer::UpdateBanner final : public juce::Component
+{
+public:
+    UpdateBanner()
+    {
+        messageLabel_.setFont(Typography::bold(12.0f));
+        messageLabel_.setJustificationType(juce::Justification::centredLeft);
+        addAndMakeVisible(messageLabel_);
+
+        downloadBtn_.setButtonText("Download");
+        downloadBtn_.setTooltip("Open the GitHub release page in your browser");
+        downloadBtn_.onClick = [this]()
+        {
+            if (releaseUrl_.isNotEmpty())
+                juce::URL(releaseUrl_).launchInDefaultBrowser();
+        };
+        addAndMakeVisible(downloadBtn_);
+
+        skipBtn_.setButtonText("Skip Version");
+        skipBtn_.setTooltip("Don't notify again for this version");
+        skipBtn_.onClick = [this]()
+        {
+            if (onSkip)
+                onSkip(latestTag_);
+        };
+        addAndMakeVisible(skipBtn_);
+
+        dismissBtn_.setButtonText("x");
+        dismissBtn_.setTooltip("Dismiss notification");
+        dismissBtn_.onClick = [this]()
+        {
+            if (onDismiss)
+                onDismiss();
+        };
+        addAndMakeVisible(dismissBtn_);
+
+        setVisible(false);
+    }
+
+    void showRelease(const juce::String& latestTag, const juce::String& currentVersion, const juce::String& releaseUrl)
+    {
+        latestTag_ = latestTag;
+        releaseUrl_ = releaseUrl;
+        const juce::String curTag = juce::String(normalizeVersionTag(currentVersion.toStdString()));
+        messageLabel_.setText("New version available: TramiLoop " + latestTag + " (current: " + curTag + ")",
+                              juce::dontSendNotification);
+        setVisible(true);
+        repaint();
+    }
+
+    std::function<void(const juce::String&)> onSkip;
+    std::function<void()> onDismiss;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds();
+        g.setColour(Palette::accent.interpolatedWith(Palette::surface, 0.72f));
+        g.fillRect(r);
+        g.setColour(Palette::accent.withAlpha(0.55f));
+        g.drawHorizontalLine(r.getBottom() - 1, 0.0f, static_cast<float>(r.getWidth()));
+
+        // Subtle accent pill bar on the left edge
+        g.setColour(Palette::accent);
+        g.fillRect(0, 0, 3, r.getHeight());
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(10, 4);
+        messageLabel_.setColour(juce::Label::textColourId, Palette::ink());
+        dismissBtn_.setBounds(area.removeFromRight(24));
+        area.removeFromRight(6);
+        skipBtn_.setBounds(area.removeFromRight(88));
+        area.removeFromRight(6);
+        downloadBtn_.setBounds(area.removeFromRight(84));
+        area.removeFromRight(10);
+        messageLabel_.setBounds(area);
+    }
+
+private:
+    juce::Label messageLabel_;
+    juce::TextButton downloadBtn_;
+    juce::TextButton skipBtn_;
+    juce::TextButton dismissBtn_;
+    juce::String latestTag_;
+    juce::String releaseUrl_;
+};
 
 MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stretchCache)
     : song_(song), engine_(engine), stretchCache_(stretchCache)
@@ -27,7 +116,8 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     patternView_ = std::make_unique<PatternView>(song_, engine_, stretchCache_);
     patternView_->setOnPushUndo([this]() { pushUndoState(); });
     patternView_->setOnOpenProject([this]() { openProjectDialog(); });
-    patternView_->setOnSaveProjectAs([this]() { saveProjectDialog(false, {}, true); });
+    patternView_->setOnSaveProject([this]() { saveProjectDialog(false, {}, true); });
+    patternView_->setOnSaveProjectAs([this]() { saveProjectDialog(true); });
     patternView_->setOnSongRenamed([this](const juce::String& newName)
     {
         currentProjectName_ = newName;
@@ -89,6 +179,23 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     engine_.sequencer().setMasterVolume(song_.masterVolume());
 
     addAndMakeVisible(transportBar_.get());
+    updateBanner_ = std::make_unique<UpdateBanner>();
+    updateBanner_->onSkip = [this](const juce::String& skippedTag)
+    {
+        auto prefs = LayoutManager::loadPreferences();
+        prefs.skippedUpdateVersion = skippedTag;
+        LayoutManager::savePreferences(prefs);
+        if (updateBanner_ != nullptr)
+            updateBanner_->setVisible(false);
+        resized();
+    };
+    updateBanner_->onDismiss = [this]()
+    {
+        if (updateBanner_ != nullptr)
+            updateBanner_->setVisible(false);
+        resized();
+    };
+    addChildComponent(updateBanner_.get());
     addAndMakeVisible(toastOverlay_);
 
     if (song_.patterns().empty())
@@ -99,6 +206,14 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     transportBar_->setLoopRange(patternView_->loopStartStep(), patternView_->loopEndStep(), false);
     updateWindowTitle();
     menuItemsChanged();
+
+    // Check GitHub Releases in the background shortly after startup
+    juce::Component::SafePointer<MainContainer> safeThis(this);
+    juce::Timer::callAfterDelay(2000, [safeThis]()
+    {
+        if (safeThis != nullptr)
+            safeThis->checkForUpdates(false);
+    });
 }
 
 MainContainer::~MainContainer()
@@ -237,6 +352,8 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
     else if (topLevelMenuIndex == 4) // Help
     {
         menu.addItem(kMenuHelpShortcuts, "Keyboard Shortcuts...\t" + mod + "/");
+        menu.addSeparator();
+        menu.addItem(kMenuHelpCheckUpdates, "Check for Updates...");
     }
 
     return menu;
@@ -299,6 +416,7 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuSettingsMidi:  showMidiSettingsDialog(); break;
         case kMenuSettingsTheme: setLightTheme(!Palette::isLight()); break;
         case kMenuHelpShortcuts: showKeyboardShortcutsDialog(); break;
+        case kMenuHelpCheckUpdates: checkForUpdates(true); break;
         case kMenuFileRecentClear: clearRecentProjects(); break;
         default:
         {
@@ -585,7 +703,7 @@ void MainContainer::saveLastSessionLayout()
 {
     layoutManager_.saveLastSession(captureCurrentLayout("lastSession"));
 
-    ToolPreferences prefs;
+    ToolPreferences prefs = LayoutManager::loadPreferences();
     prefs.lightTheme = Palette::isLight();
     prefs.autoCrossfade = song_.autoCrossfadeEnabled();
     prefs.envelopeLock = song_.envelopeLockEnabled();
@@ -1608,6 +1726,55 @@ void MainContainer::showExportDialog()
         });
 }
 
+void MainContainer::checkForUpdates(bool manualTrigger)
+{
+    const juce::String currentVersion = JUCE_APPLICATION_VERSION_STRING;
+    if (manualTrigger)
+        showToast("Checking for updates...");
+
+    juce::Component::SafePointer<MainContainer> safeThis(this);
+    updateChecker_.checkForUpdatesAsync(
+        currentVersion, manualTrigger,
+        [safeThis, currentVersion](const UpdateCheckResult& res)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            if (res.status == UpdateCheckResult::Status::UpdateAvailable)
+            {
+                if (!res.manualTrigger)
+                {
+                    const auto prefs = LayoutManager::loadPreferences();
+                    if (prefs.skippedUpdateVersion.isNotEmpty() &&
+                        prefs.skippedUpdateVersion == res.latestTag)
+                    {
+                        return;
+                    }
+                }
+
+                if (safeThis->updateBanner_ != nullptr)
+                {
+                    safeThis->updateBanner_->showRelease(res.latestTag, currentVersion, res.releaseUrl);
+                    safeThis->resized();
+                }
+                if (res.manualTrigger)
+                    safeThis->showToast("Update available: TramiLoop " + res.latestTag);
+            }
+            else if (res.status == UpdateCheckResult::Status::UpToDate)
+            {
+                if (res.manualTrigger)
+                {
+                    const juce::String curTag = juce::String(normalizeVersionTag(currentVersion.toStdString()));
+                    safeThis->showToast("TramiLoop " + curTag + " is up to date");
+                }
+            }
+            else if (res.manualTrigger)
+            {
+                safeThis->showToast("Could not check for updates", true);
+            }
+        });
+}
+
 void MainContainer::showToast(const juce::String& message, bool isError)
 {
     toastOverlay_.show(message, isError);
@@ -1804,9 +1971,17 @@ void MainContainer::resized()
     if (transportBar_ != nullptr)
         transportBar_->setBounds(0, getHeight() - kBottomBarHeight, mainW, kBottomBarHeight);
 
+    // Optional GitHub update notification banner
+    int contentY = kMenuBarHeight;
+    if (updateBanner_ != nullptr && updateBanner_->isVisible())
+    {
+        constexpr int kUpdateBannerHeight = 34;
+        updateBanner_->setBounds(0, contentY, mainW, kUpdateBannerHeight);
+        contentY += kUpdateBannerHeight;
+    }
+
     // Main workspace area (no redundant top bar — single clean workspace toolbar in PatternView)
-    const int contentY = kMenuBarHeight;
-    const int contentH = getHeight() - contentY - kBottomBarHeight;
+    const int contentH = std::max(0, getHeight() - contentY - kBottomBarHeight);
 
     if (patternView_ != nullptr)
         patternView_->setBounds(0, contentY, mainW, contentH);

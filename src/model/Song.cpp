@@ -1212,10 +1212,43 @@ bool Song::removeTrackFromPattern(PatternId patternId, int trackIndex)
     }
 
     pattern->tracks.erase(pattern->tracks.begin() + trackIndex);
+    for (auto& trk : pattern->tracks)
+    {
+        if (trk.instrumentTargetTrack == trackIndex)
+            trk.instrumentTargetTrack = -1;
+        else if (trk.instrumentTargetTrack > trackIndex)
+            --trk.instrumentTargetTrack;
+    }
     return true;
 }
 
-int Song::duplicateTrackInPattern(PatternId patternId, int trackIndex)
+int Song::nextAvailableMidiChannelForInstrument(PatternId patternId, int hostTrackIndex) const noexcept
+{
+    const Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || hostTrackIndex < 0 || hostTrackIndex >= static_cast<int>(pattern->tracks.size()))
+        return 1;
+
+    std::array<bool, 17> used{};
+    for (int i = 0; i < static_cast<int>(pattern->tracks.size()); ++i)
+    {
+        const auto& t = pattern->tracks[static_cast<std::size_t>(i)];
+        if (!t.isMidi())
+            continue;
+        if (i == hostTrackIndex || t.instrumentTargetTrack == hostTrackIndex)
+        {
+            const int ch = (t.midiOutputChannel >= 1 && t.midiOutputChannel <= 16) ? t.midiOutputChannel : 1;
+            used[static_cast<std::size_t>(ch)] = true;
+        }
+    }
+    for (int ch = 1; ch <= 16; ++ch)
+    {
+        if (!used[static_cast<std::size_t>(ch)])
+            return ch;
+    }
+    return 1;
+}
+
+int Song::duplicateTrackInPattern(PatternId patternId, int trackIndex, bool shareInstrument)
 {
     Pattern* pattern = findPattern(patternId);
     if (pattern == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pattern->tracks.size()) ||
@@ -1226,8 +1259,62 @@ int Song::duplicateTrackInPattern(PatternId patternId, int trackIndex)
     for (auto& clip : newTrack.clips)
         clip.id = clipIds_.next();
 
+    if (shareInstrument && newTrack.isMidi())
+    {
+        const int rootHost = (newTrack.instrumentTargetTrack >= 0 &&
+                              newTrack.instrumentTargetTrack < static_cast<int>(pattern->tracks.size()))
+                                 ? newTrack.instrumentTargetTrack
+                                 : trackIndex;
+        newTrack.instrument = std::nullopt;
+        newTrack.instrumentTargetTrack = rootHost;
+        // Keep the same MIDI output channel as the source track by default (user can change Ch 1-16 anytime)
+    }
+
     pattern->tracks.push_back(std::move(newTrack));
     return static_cast<int>(pattern->tracks.size() - 1);
+}
+
+bool Song::setTrackInstrumentTarget(PatternId patternId, int trackIndex, int targetTrack)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return false;
+    auto& trk = pattern->tracks[static_cast<std::size_t>(trackIndex)];
+    if (!trk.isMidi())
+        return false;
+
+    if (targetTrack < 0)
+    {
+        trk.instrumentTargetTrack = -1;
+        return true;
+    }
+    if (targetTrack >= static_cast<int>(pattern->tracks.size()) || targetTrack == trackIndex)
+        return false;
+    const auto& host = pattern->tracks[static_cast<std::size_t>(targetTrack)];
+    if (!host.isMidi())
+        return false;
+
+    // Resolve to root host so tracks never form chains
+    const int rootHost = (host.instrumentTargetTrack >= 0 &&
+                          host.instrumentTargetTrack < static_cast<int>(pattern->tracks.size()) &&
+                          host.instrumentTargetTrack != trackIndex)
+                             ? host.instrumentTargetTrack
+                             : targetTrack;
+    trk.instrument = std::nullopt;
+    trk.instrumentTargetTrack = rootHost;
+    return true;
+}
+
+bool Song::setTrackMidiOutputChannel(PatternId patternId, int trackIndex, int channel)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndex < 0 || trackIndex >= static_cast<int>(pattern->tracks.size()))
+        return false;
+    auto& trk = pattern->tracks[static_cast<std::size_t>(trackIndex)];
+    if (!trk.isMidi())
+        return false;
+    trk.midiOutputChannel = std::clamp(channel, 0, 16);
+    return true;
 }
 
 bool Song::movePatternTrack(PatternId patternId, int fromIndex, int toIndex)
@@ -1239,9 +1326,24 @@ bool Song::movePatternTrack(PatternId patternId, int fromIndex, int toIndex)
     if (fromIndex < 0 || fromIndex >= count || toIndex < 0 || toIndex >= count || fromIndex == toIndex)
         return false;
 
+    auto remapIndex = [fromIndex, toIndex](int idx) noexcept -> int
+    {
+        if (idx < 0)
+            return idx;
+        if (idx == fromIndex)
+            return toIndex;
+        if (fromIndex < toIndex && idx > fromIndex && idx <= toIndex)
+            return idx - 1;
+        if (fromIndex > toIndex && idx >= toIndex && idx < fromIndex)
+            return idx + 1;
+        return idx;
+    };
+
     auto track = std::move(pattern->tracks[static_cast<std::size_t>(fromIndex)]);
     pattern->tracks.erase(pattern->tracks.begin() + fromIndex);
     pattern->tracks.insert(pattern->tracks.begin() + toIndex, std::move(track));
+    for (auto& t : pattern->tracks)
+        t.instrumentTargetTrack = remapIndex(t.instrumentTargetTrack);
     return true;
 }
 

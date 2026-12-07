@@ -29,6 +29,7 @@ public:
 
     void setPattern(PatternId patternId, bool forceReload = false);
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
 
@@ -96,6 +97,7 @@ public:
     using PushUndoCallback = std::function<void()>;
     void setOnPushUndo(PushUndoCallback cb) { onPushUndo_ = std::move(cb); }
     void setOnOpenProject(std::function<void()> cb) { onOpenProject_ = std::move(cb); }
+    void setOnSaveProject(std::function<void()> cb) { onSaveProject_ = std::move(cb); }
     void setOnSaveProjectAs(std::function<void()> cb) { onSaveProjectAs_ = std::move(cb); }
     bool isDockVisible() const noexcept { return showBrowser_; }
     void setDockVisible(bool visible);
@@ -147,7 +149,7 @@ public:
     void addTrack();
     void addMidiTrack();
     void openTrackInstrumentPicker(int track, bool forcePicker = false);
-    void duplicateTrack(int track);
+    void duplicateTrack(int track, bool shareInstrument = false);
     void deleteTrack(int track);
     void moveTrack(int from, int to);
     void duplicateCurrentPattern();
@@ -169,6 +171,7 @@ public:
     struct ClipboardClipItem
     {
         SampleId sampleId;
+        bool isMidi = false;
         int sourceTrackIndex = 0;
         std::string sourceTrackName;
         SampleId sourceTrackSampleId;
@@ -183,6 +186,8 @@ public:
         std::vector<EnvelopePoint> volumeEnvelope;
         std::vector<EnvelopePoint> panEnvelope;
         std::vector<PluginSlot> fxChain;
+        std::vector<MidiNote> midiNotes;
+        std::vector<MidiCCEvent> midiCC;
         double originalStartStep = 0.0;
         double span = 0.0;
     };
@@ -242,7 +247,8 @@ private:
     // Toolbar controls
     class EdgeDockOpenButton;
     IconButton openProjectButton_{"Open", IconButton::Icon::Open, "Open"};
-    IconButton saveAsButton_{"Save", IconButton::Icon::Save, "Save"};
+    IconButton saveButton_{"Save", IconButton::Icon::Save, "Save"};
+    IconButton saveAsButton_{"Save As", IconButton::Icon::SaveAs, "Save As"};
     juce::Label patternTitle_;
     std::unique_ptr<EdgeDockOpenButton> leftDockOpenBtn_;
     std::unique_ptr<EdgeDockOpenButton> rightDockOpenBtn_;
@@ -252,15 +258,16 @@ private:
     juce::ComboBox rasterCombo_;
 
     IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "Track"};
+    bool highlightAddTrackBtn_ = false;
     IconButton addMidiTrackButton_{"AddMidiTrack", IconButton::Icon::Plus, "MIDI"};
     IconButton followToggle_{"Follow", IconButton::Icon::Follow, "Follow"};
     juce::TextButton optionsButton_{"Options"};
 
-    // Edit Tool & Action buttons (icon-only cursor tools for a calm, compact toolbar)
-    IconButton selectToolButton_{"Select", IconButton::Icon::SelectTool, ""};
-    IconButton paintToolButton_{"Paint", IconButton::Icon::PaintTool, ""};
-    IconButton eraseToolButton_{"Erase", IconButton::Icon::EraseTool, ""};
-    IconButton splitButton_{"Split", IconButton::Icon::SplitTool, ""};
+    // Edit Tool & Action buttons
+    IconButton selectToolButton_{"Select", IconButton::Icon::SelectTool, "Select"};
+    IconButton paintToolButton_{"Paint", IconButton::Icon::PaintTool, "Paint"};
+    IconButton eraseToolButton_{"Erase", IconButton::Icon::EraseTool, "Erase"};
+    IconButton splitButton_{"Split", IconButton::Icon::SplitTool, "Split"};
     IconButton joinButton_{"Join", IconButton::Icon::JoinClips, "Join"};
     IconButton markerButton_{"Marker", IconButton::Icon::Marker, "Marker"};
 
@@ -281,6 +288,7 @@ private:
     std::vector<ToolbarGroupPill> toolbarGroupRects_;
     std::vector<int> toolbarSepXs_;
     std::function<void()> onOpenProject_;
+    std::function<void()> onSaveProject_;
     std::function<void()> onSaveProjectAs_;
 
     double recordStartStep_ = 0.0;

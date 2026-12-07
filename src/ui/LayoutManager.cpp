@@ -83,6 +83,7 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
     p.explorerAutoPreview = static_cast<bool>(v.getProperty("explorerAutoPreview", p.explorerAutoPreview));
     p.explorerSyncPreview = static_cast<bool>(v.getProperty("explorerSyncPreview", p.explorerSyncPreview));
     p.explorerTreeWidth = std::clamp(static_cast<int>(v.getProperty("explorerTreeWidth", p.explorerTreeWidth)), 130, 600);
+    p.skippedUpdateVersion = v.getProperty("skippedUpdateVersion", "").toString().trim();
     return p;
 }
 
@@ -116,6 +117,8 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
     obj->setProperty("explorerAutoPreview", p.explorerAutoPreview);
     obj->setProperty("explorerSyncPreview", p.explorerSyncPreview);
     obj->setProperty("explorerTreeWidth", p.explorerTreeWidth);
+    if (p.skippedUpdateVersion.isNotEmpty())
+        obj->setProperty("skippedUpdateVersion", p.skippedUpdateVersion);
 
     return prefsFile.replaceWithText(juce::JSON::toString(juce::var(obj), false));
 }

@@ -62,6 +62,11 @@ public:
 
     void setCollapsed(bool collapsed);
     bool isCollapsed() const noexcept { return collapsed_; }
+
+    /// Highlights a tab's button/container wherever it is currently docked or floating.
+    void setTabHighlighted(Tab tab, bool highlighted);
+    /// Reveals and activates a tab wherever it is currently docked or floating.
+    void revealTab(Tab tab);
     juce::StringArray tabTitlesInZone(DockZone zone) const;
 
     void setActiveTab(Tab tab);

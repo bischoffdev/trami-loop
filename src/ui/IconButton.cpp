@@ -391,6 +391,29 @@ void IconButton::drawIcon(juce::Graphics& g, juce::Rectangle<float> area, juce::
         g.fillRect(cx - 3.5f, cy + 1.0f, 7.0f, 4.0f);
         break;
     }
+    case Icon::SaveAs:
+    {
+        // Floppy disk shifted slightly top-left with a crisp '+' badge bottom-right
+        const float ox = cx - 1.5f;
+        const float oy = cy - 1.0f;
+        juce::Path p;
+        p.startNewSubPath(ox - 5.0f, oy - 5.0f);
+        p.lineTo(ox + 2.5f, oy - 5.0f);
+        p.lineTo(ox + 5.0f, oy - 2.5f);
+        p.lineTo(ox + 5.0f, oy + 1.2f);
+        p.startNewSubPath(ox + 1.0f, oy + 5.0f);
+        p.lineTo(ox - 5.0f, oy + 5.0f);
+        p.lineTo(ox - 5.0f, oy - 5.0f);
+        g.strokePath(p, juce::PathStrokeType(1.35f));
+        g.fillRect(ox - 3.0f, oy - 4.2f, 4.5f, 2.5f);
+        g.fillRect(ox - 3.0f, oy + 0.8f, 3.8f, 3.2f);
+        // '+' badge at bottom-right
+        const float bx = cx + 4.2f;
+        const float by = cy + 3.8f;
+        g.drawLine(bx - 2.6f, by, bx + 2.6f, by, 1.5f);
+        g.drawLine(bx, by - 2.6f, bx, by + 2.6f, 1.5f);
+        break;
+    }
     case Icon::Open:
     {
         juce::Path p;

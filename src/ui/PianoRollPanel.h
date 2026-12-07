@@ -64,7 +64,8 @@ private:
         PianoKey,
         RulerZoom,
         MarqueeSelect,
-        PaintDrum
+        PaintDrum,
+        ResizeKeyStrip
     };
 
     void timerCallback() override;
@@ -115,6 +116,7 @@ private:
     void showContextMenu(juce::Point<int> pt, int hitNoteIdx);
     void zoomAroundX(float newPixelsPerStep, float mouseX);
     void zoomAroundY(float newRowHeight, float mouseY);
+    void applyMoveNotesDrag(juce::Point<int> pt, bool shiftDown);
 
     static bool isBlackKey(int midiNote) noexcept;
     static juce::String noteName(int midiNote);
@@ -122,8 +124,8 @@ private:
 
     static constexpr int kToolbarH = 28;
     static constexpr int kRulerH = 20;
-    static constexpr int kKeyWidth = 50;
-    static constexpr int kDrumKeyWidth = 108;
+    static constexpr int kKeyWidth = 80;
+    static constexpr int kDrumKeyWidth = 118;
     static constexpr int kVelLaneH = 54;
     static constexpr int kMinNote = 0;
     static constexpr int kMaxNote = 127;
@@ -159,6 +161,8 @@ private:
     juce::TextButton zoomInBtn_{"+"};
 
     double gridDivisionSteps_ = 2.0; ///< 8.0 = 1/4, 4.0 = 1/8, 2.0 = 1/16, 1.0 = 1/32 (32 steps/bar)
+    int pianoKeyWidth_ = kKeyWidth;
+    int drumKeyWidth_ = kDrumKeyWidth;
     float pixelsPerStep_ = 20.0f;
     float rowHeight_ = 14.0f;
     double scrollXSteps_ = 0.0;
@@ -171,6 +175,10 @@ private:
     DragMode dragMode_ = DragMode::None;
     int dragPrimaryIndex_ = -1;
     juce::Point<int> dragStartPt_;
+    juce::Point<int> lastDragPt_;
+    bool lastDragShiftDown_ = false;
+    float dragStartScrollTopRow_ = 0.0f;
+    double dragStartScrollXSteps_ = 0.0;
     juce::Point<int> lastVelDragPt_;
     juce::Point<int> marqueeEndPt_;
     double lastPaintedDrumStep_ = -1.0;

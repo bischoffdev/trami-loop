@@ -304,3 +304,61 @@ TEST_CASE("ProjectSerializer round-trips MIDI tracks, notes, CC, and instrument 
     REQUIRE(c.midiCC[0].controller == 74);
     REQUIRE(c.midiCC[0].value == 100);
 }
+
+TEST_CASE("Shared MIDI instrument tracks route notes and live MIDI on custom output channels and persist")
+{
+    constexpr double rate = 44100.0;
+    Song song;
+    song.setBpm(120.0);
+    const auto pat = song.addPattern("KontaktMulti", 1);
+
+    const int t0 = song.addMidiTrackToPattern(pat, "Kontakt Piano");
+    PluginSlot inst;
+    inst.name = "Kontakt 7";
+    inst.format = "VST3";
+    inst.identifierString = "kontakt-7-id";
+    REQUIRE(song.setTrackInstrument(pat, t0, inst));
+
+    // Duplicate sharing instrument -> defaults to the same MIDI channel as the source track
+    const int t1 = song.duplicateTrackInPattern(pat, t0, true);
+    REQUIRE(t1 == t0 + 1);
+    const auto* patPtr = song.findPattern(pat);
+    REQUIRE(patPtr != nullptr);
+    REQUIRE(patPtr->tracks[static_cast<std::size_t>(t1)].instrumentTargetTrack == t0);
+    REQUIRE_FALSE(patPtr->tracks[static_cast<std::size_t>(t1)].instrument.has_value());
+    REQUIRE(patPtr->tracks[static_cast<std::size_t>(t1)].midiOutputChannel == 0);
+
+    // User explicitly sets output channel to Ch 2 (e.g. for multi-timbral Kontakt)
+    REQUIRE(song.setTrackMidiOutputChannel(pat, t1, 2));
+    REQUIRE(patPtr->tracks[static_cast<std::size_t>(t1)].midiOutputChannel == 2);
+
+    // Place a note on t1 (stored on ch 1) -> must be emitted to host track t0 on MIDI ch 2 (status 0x91)
+    auto clipId = song.placeMidiClip(pat, t1, 0.0, 16.0);
+    REQUIRE(clipId.has_value());
+    REQUIRE(song.setClipMidiNotes(pat, *clipId, {{64, 100, 1, 0.0, 4.0}}));
+
+    SampleBank emptyBank;
+    auto snap = SnapshotBuilder::buildPattern(song, pat, emptyBank, rate);
+    REQUIRE(snap != nullptr);
+    bool foundCh2OnHost = false;
+    for (const auto& ev : snap->midiEvents)
+    {
+        if (ev.track == t0 && ev.status == 0x91 && ev.data1 == 64 && ev.data2 == 100)
+            foundCh2OnHost = true;
+    }
+    REQUIRE(foundCh2OnHost);
+
+    // Round-trip through ProjectSerializer
+    const auto tempDir = std::filesystem::temp_directory_path() / "trami_test_shared_midi_inst";
+    std::filesystem::remove_all(tempDir);
+    StretchCache cache;
+    REQUIRE(ProjectSerializer::saveProject(song, cache, tempDir));
+    StretchCache loadedCache;
+    SampleImporter importer;
+    auto loaded = ProjectSerializer::loadProject(tempDir, loadedCache, importer, rate);
+    REQUIRE(loaded.has_value());
+    const auto& lp = loaded->patterns().front();
+    REQUIRE(lp.tracks[static_cast<std::size_t>(t1)].instrumentTargetTrack == t0);
+    REQUIRE(lp.tracks[static_cast<std::size_t>(t1)].midiOutputChannel == 2);
+    std::filesystem::remove_all(tempDir);
+}

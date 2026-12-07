@@ -61,6 +61,8 @@ struct ToolPreferences
     bool explorerAutoPreview = true;
     bool explorerSyncPreview = true;
     int explorerTreeWidth = 230;
+
+    juce::String skippedUpdateVersion;
 };
 
 /// Stores and recalls named workspace view configurations (main window bounds,

@@ -159,6 +159,11 @@ class PatternGrid : public juce::Component,
     bool isLoopEnabled() const noexcept { return loopEnabled_; }
     void paintRuler(juce::Graphics& g, int renderWidth);
 
+    std::function<void(bool hovered)> onOnboardingExplorerHover;
+    std::function<void()> onOnboardingExplorerClicked;
+    std::function<void(bool hovered)> onOnboardingAddTrackHover;
+    std::function<void()> onOnboardingAddTrackClicked;
+
     void setZoom(float zoomX, float zoomY);
     float zoomX() const noexcept { return zoomX_; }
     float zoomY() const noexcept { return zoomY_; }
@@ -356,6 +361,9 @@ class PatternGrid : public juce::Component,
     int rulerDragOriginalStart_ = 0;
     int rulerDragOriginalEnd_ = 16;
     juce::String currentTooltip_;
+    juce::Rectangle<int> onboardingExplorerRect_;
+    juce::Rectangle<int> onboardingAddTrackRect_;
+    int hoveredOnboardingLink_ = 0; // 0 = none, 1 = Explorer, 2 = + Track
     LiveRecordingPreview liveRecording_;
     float waveformDisplayGain_ = 1.0f;
 };

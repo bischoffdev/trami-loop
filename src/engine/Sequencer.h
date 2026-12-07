@@ -236,6 +236,8 @@ private:
         std::atomic<bool> midiArmed{false};
         std::atomic<bool> midiMonitor{true};
         std::atomic<int> midiInputChannel{0};
+        std::atomic<int> midiOutputChannel{0};
+        std::atomic<int> instrumentTargetTrack{-1};
         std::atomic<int> outputBus{-1};
     };
 

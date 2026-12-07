@@ -513,8 +513,8 @@ PatternGrid::DragMode PatternGrid::hitTestResize(juce::Point<int> pt) const
         if (pt.x >= b.getRight() - edgeMargin)
             return DragMode::ResizeRight;
 
-        // 2. Top handles: Fade In / Fade Out & Volume Gain line (disabled when a multi-point volume envelope is active)
-        if (it->volumeEnvelope.empty())
+        // 2. Top handles: Fade In / Fade Out & Volume Gain line (audio clips only, disabled when multi-point volume envelope is active)
+        if (!it->isMidi() && it->volumeEnvelope.empty())
         {
             if (pt.y <= b.getY() + 14)
             {
@@ -566,6 +566,33 @@ void PatternGrid::mouseMove(const juce::MouseEvent& e)
 {
     if (drag_.active)
         return;
+
+    const auto pos = e.getPosition();
+    const int nextOnbHover = onboardingExplorerRect_.contains(pos)
+                                 ? 1
+                                 : (onboardingAddTrackRect_.contains(pos) ? 2 : 0);
+    if (nextOnbHover != hoveredOnboardingLink_)
+    {
+        const int prev = hoveredOnboardingLink_;
+        hoveredOnboardingLink_ = nextOnbHover;
+        if (prev == 1 && onOnboardingExplorerHover)
+            onOnboardingExplorerHover(false);
+        if (prev == 2 && onOnboardingAddTrackHover)
+            onOnboardingAddTrackHover(false);
+        if (nextOnbHover == 1 && onOnboardingExplorerHover)
+            onOnboardingExplorerHover(true);
+        if (nextOnbHover == 2 && onOnboardingAddTrackHover)
+            onOnboardingAddTrackHover(true);
+        repaint();
+    }
+    if (nextOnbHover != 0)
+    {
+        currentTooltip_ = (nextOnbHover == 1)
+                              ? "Click to open Explorer (highlights where Explorer is currently docked)"
+                              : "Click to add an Audio Track, MIDI Track, or Track Folder";
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        return;
+    }
 
     const float playheadPx = static_cast<float>(stepToX(playheadStep_));
     const bool isNearPlayhead =
@@ -702,6 +729,16 @@ void PatternGrid::mouseMove(const juce::MouseEvent& e)
 
 void PatternGrid::mouseExit(const juce::MouseEvent&)
 {
+    if (hoveredOnboardingLink_ != 0)
+    {
+        const int prev = hoveredOnboardingLink_;
+        hoveredOnboardingLink_ = 0;
+        if (prev == 1 && onOnboardingExplorerHover)
+            onOnboardingExplorerHover(false);
+        if (prev == 2 && onOnboardingAddTrackHover)
+            onOnboardingAddTrackHover(false);
+        repaint();
+    }
     if (splitHoverTrack_ != -1)
     {
         splitHoverTrack_ = -1;
@@ -1447,9 +1484,9 @@ void PatternGrid::paint(juce::Graphics& g)
                         g.fillPath(triR);
                     }
 
-                    // Clickable Pitch Box on the right: [ 0 ▾] or [+7 ▾]
-                    const auto pitchBox = clipPitchBoxBounds(bounds);
-                    const int effTranspose = song_.effectiveClipTranspose(sample, clip.transposeSemitones, trackKind);
+                    // Clickable Pitch Box on the right (audio clips only): [ 0 ▾] or [+7 ▾]
+                    const auto pitchBox = clip.isMidi() ? juce::Rectangle<int>() : clipPitchBoxBounds(bounds);
+                    const int effTranspose = clip.isMidi() ? 0 : song_.effectiveClipTranspose(sample, clip.transposeSemitones, trackKind);
                     if (!pitchBox.isEmpty())
                     {
                         const auto pb = pitchBox.toFloat();
@@ -1476,8 +1513,8 @@ void PatternGrid::paint(juce::Graphics& g)
                         g.fillPath(arrow);
                     }
 
-                    // Clickable Per-Clip FX badge to the left of the Pitch Box: [fx]
-                    const auto fxBox = clipFxBoxBounds(bounds);
+                    // Clickable Per-Clip FX badge to the left of the Pitch Box (audio clips only): [fx]
+                    const auto fxBox = clip.isMidi() ? juce::Rectangle<int>() : clipFxBoxBounds(bounds);
                     if (!fxBox.isEmpty())
                     {
                         const auto fb = fxBox.toFloat();
@@ -1600,7 +1637,7 @@ void PatternGrid::paint(juce::Graphics& g)
                                          ? envDragPoints_
                                          : clip.panEnvelope;
 
-                if (!volPts.empty() && waveBounds.getWidth() >= 12 && waveBounds.getHeight() >= 12)
+                if (!clip.isMidi() && !volPts.empty() && waveBounds.getWidth() >= 12 && waveBounds.getHeight() >= 12)
                 {
                     juce::Path envPath;
                     const int numCurveSegs = std::clamp(waveBounds.getWidth() / 4, 16, 96);
@@ -1633,7 +1670,7 @@ void PatternGrid::paint(juce::Graphics& g)
                     }
                 }
 
-                if (!panPts.empty() && waveBounds.getWidth() >= 12 && waveBounds.getHeight() >= 12)
+                if (!clip.isMidi() && !panPts.empty() && waveBounds.getWidth() >= 12 && waveBounds.getHeight() >= 12)
                 {
                     juce::Path panPath;
                     const int numCurveSegs = std::clamp(waveBounds.getWidth() / 4, 16, 96);
@@ -1682,8 +1719,8 @@ void PatternGrid::paint(juce::Graphics& g)
                     }
                 }
 
-                // Legacy flat Volume Gain Line & Fade In/Out handles — strictly inside waveBounds, hidden when multi-point volume envelope is active
-                if (volPts.empty() && waveBounds.getWidth() >= 12 && waveBounds.getHeight() >= 12)
+                // Legacy flat Volume Gain Line & Fade In/Out handles — audio clips only, strictly inside waveBounds, hidden when multi-point volume envelope is active
+                if (!clip.isMidi() && volPts.empty() && waveBounds.getWidth() >= 12 && waveBounds.getHeight() >= 12)
                 {
                     const float gainNorm = std::clamp(effectiveGain, 0.0f, 2.0f) * 0.5f;
                     const float gainY =
@@ -2174,28 +2211,119 @@ void PatternGrid::paint(juce::Graphics& g)
             break;
         }
     }
+    onboardingExplorerRect_ = {};
+    onboardingAddTrackRect_ = {};
     if (!hasAnyClips && !liveRecording_.active && dragHoverTrack_ < 0)
     {
-        const juce::String hintText =
-            "Click Explorer in the bottom dock bar to browse & drag audio loops, or click + Track above to add an Audio or MIDI track";
-        const auto font = Typography::regular(12.5f);
-        const int singleLineW =
-            static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font, hintText))) + 32;
+        const auto textFont = Typography::regular(12.5f);
+        const auto linkFont = Typography::bold(12.5f);
+        auto measure = [](const juce::Font& f, const juce::String& s) {
+            return static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(f, s)));
+        };
+
+        const juce::String s1 = "Open ";
+        const juce::String link1 = "Explorer";
+        const juce::String s2 = " to browse & drag audio loops, or click ";
+        const juce::String s2Wrap = " to browse & drag audio loops,";
+        const juce::String s3Wrap = "or click ";
+        const juce::String link2 = "+ Track";
+        const juce::String s4 = " to add an Audio or MIDI track";
+
+        constexpr int kPillPadX = 7;
+        const int wS1 = measure(textFont, s1);
+        const int wL1 = measure(linkFont, link1) + kPillPadX * 2;
+        const int wS2 = measure(textFont, s2);
+        const int wL2 = measure(linkFont, link2) + kPillPadX * 2;
+        const int wS4 = measure(textFont, s4);
+
+        const int singleLineW = wS1 + wL1 + wS2 + wL2 + wS4 + 32;
         const auto visBounds = g.getClipBounds();
-        const int maxAvailW = std::max(240, visBounds.getWidth() - 40);
-        const int hintW = std::min(singleLineW, maxAvailW);
-        const bool needsWrap = singleLineW > maxAvailW;
-        const int hintH = needsWrap ? 52 : 44;
+        const int maxAvailW = std::max(260, visBounds.getWidth() - 40);
+        const bool twoLines = singleLineW > maxAvailW;
+
+        const int line1W = wS1 + wL1 + measure(textFont, s2Wrap);
+        const int line2W = measure(textFont, s3Wrap) + wL2 + wS4;
+        const int hintW = twoLines ? std::min(std::max(line1W, line2W) + 32, maxAvailW) : singleLineW;
+        const int hintH = twoLines ? 62 : 44;
         const int hintY = std::max(kRulerHeight + 24, visBounds.getY() + visBounds.getHeight() / 2 - hintH / 2);
         const int hintX = visBounds.getX() + (visBounds.getWidth() - hintW) / 2;
         const juce::Rectangle<int> hintRect(hintX, hintY, hintW, hintH);
-        g.setColour(Palette::surface.withAlpha(0.75f));
+
+        g.setColour(Palette::surface.withAlpha(0.82f));
         g.fillRoundedRectangle(hintRect.toFloat(), 6.0f);
-        g.setColour(Palette::gridLine.withAlpha(0.6f));
+        g.setColour(Palette::gridLine.withAlpha(0.65f));
         g.drawRoundedRectangle(hintRect.toFloat(), 6.0f, 1.0f);
-        g.setColour(Palette::textDim);
-        g.setFont(font);
-        g.drawFittedText(hintText, hintRect.reduced(14, 6), juce::Justification::centred, needsWrap ? 3 : 1, 1.0f);
+
+        auto drawLinkPill = [&](const juce::Rectangle<int>& r, const juce::String& label, bool hovered)
+        {
+            g.setColour(Palette::accent.withAlpha(hovered ? 0.30f : 0.14f));
+            g.fillRoundedRectangle(r.toFloat(), 4.0f);
+            g.setColour(Palette::accent.withAlpha(hovered ? 0.95f : 0.50f));
+            g.drawRoundedRectangle(r.toFloat(), 4.0f, hovered ? 1.4f : 1.0f);
+            g.setColour(hovered ? Palette::ink() : Palette::accent);
+            g.setFont(linkFont);
+            g.drawText(label, r, juce::Justification::centred, false);
+        };
+
+        const int rowH = 22;
+        if (!twoLines)
+        {
+            int curX = hintRect.getX() + (hintRect.getWidth() - (wS1 + wL1 + wS2 + wL2 + wS4)) / 2;
+            const int rowY = hintRect.getY() + (hintRect.getHeight() - rowH) / 2;
+
+            g.setFont(textFont);
+            g.setColour(Palette::textDim);
+            g.drawText(s1, curX, rowY, wS1, rowH, juce::Justification::centredLeft, false);
+            curX += wS1;
+
+            onboardingExplorerRect_ = {curX, rowY, wL1, rowH};
+            drawLinkPill(onboardingExplorerRect_, link1, hoveredOnboardingLink_ == 1);
+            curX += wL1;
+
+            g.setFont(textFont);
+            g.setColour(Palette::textDim);
+            g.drawText(s2, curX, rowY, wS2, rowH, juce::Justification::centredLeft, false);
+            curX += wS2;
+
+            onboardingAddTrackRect_ = {curX, rowY, wL2, rowH};
+            drawLinkPill(onboardingAddTrackRect_, link2, hoveredOnboardingLink_ == 2);
+            curX += wL2;
+
+            g.setFont(textFont);
+            g.setColour(Palette::textDim);
+            g.drawText(s4, curX, rowY, wS4, rowH, juce::Justification::centredLeft, false);
+        }
+        else
+        {
+            const int wS2W = measure(textFont, s2Wrap);
+            const int wS3W = measure(textFont, s3Wrap);
+            const int y1 = hintRect.getY() + 8;
+            const int y2 = hintRect.getY() + 33;
+
+            int x1 = hintRect.getX() + (hintRect.getWidth() - (wS1 + wL1 + wS2W)) / 2;
+            g.setFont(textFont);
+            g.setColour(Palette::textDim);
+            g.drawText(s1, x1, y1, wS1, rowH, juce::Justification::centredLeft, false);
+            x1 += wS1;
+            onboardingExplorerRect_ = {x1, y1, wL1, rowH};
+            drawLinkPill(onboardingExplorerRect_, link1, hoveredOnboardingLink_ == 1);
+            x1 += wL1;
+            g.setFont(textFont);
+            g.setColour(Palette::textDim);
+            g.drawText(s2Wrap, x1, y1, wS2W, rowH, juce::Justification::centredLeft, false);
+
+            int x2 = hintRect.getX() + (hintRect.getWidth() - (wS3W + wL2 + wS4)) / 2;
+            g.setFont(textFont);
+            g.setColour(Palette::textDim);
+            g.drawText(s3Wrap, x2, y2, wS3W, rowH, juce::Justification::centredLeft, false);
+            x2 += wS3W;
+            onboardingAddTrackRect_ = {x2, y2, wL2, rowH};
+            drawLinkPill(onboardingAddTrackRect_, link2, hoveredOnboardingLink_ == 2);
+            x2 += wL2;
+            g.setFont(textFont);
+            g.setColour(Palette::textDim);
+            g.drawText(s4, x2, y2, wS4, rowH, juce::Justification::centredLeft, false);
+        }
     }
 
     // 6. Floating HUD badge when dragging envelope handles or clip
@@ -2221,6 +2349,30 @@ void PatternGrid::paint(juce::Graphics& g)
 void PatternGrid::mouseDown(const juce::MouseEvent& e)
 {
     dragCurrentMousePos_ = e.getPosition();
+
+    if (!e.mods.isRightButtonDown())
+    {
+        if (onboardingExplorerRect_.contains(e.getPosition()))
+        {
+            hoveredOnboardingLink_ = 0;
+            if (onOnboardingExplorerHover)
+                onOnboardingExplorerHover(false);
+            if (onOnboardingExplorerClicked)
+                onOnboardingExplorerClicked();
+            repaint();
+            return;
+        }
+        if (onboardingAddTrackRect_.contains(e.getPosition()))
+        {
+            hoveredOnboardingLink_ = 0;
+            if (onOnboardingAddTrackHover)
+                onOnboardingAddTrackHover(false);
+            if (onOnboardingAddTrackClicked)
+                onOnboardingAddTrackClicked();
+            repaint();
+            return;
+        }
+    }
 
     if (e.mods.isRightButtonDown())
     {
@@ -2262,8 +2414,9 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             }
         }
 
-        // 2. Right-click directly on a Clip Multi-Point Envelope point -> delete that point
-        if (const Clip* clipEnvRClick = findClipAt(e.getPosition()))
+        // 2. Right-click directly on a Clip Multi-Point Envelope point -> delete that point (audio clips only)
+        if (const Clip* clipEnvRClick = findClipAt(e.getPosition());
+            clipEnvRClick != nullptr && !clipEnvRClick->isMidi())
         {
             if (patForRClick != nullptr && rClickTrack >= 0 && rClickTrack < static_cast<int>(patForRClick->tracks.size()) &&
                 (!clipEnvRClick->volumeEnvelope.empty() || !clipEnvRClick->panEnvelope.empty()))
@@ -2320,68 +2473,72 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             const float curFadeIn = clip->fadeInSteps;
             const float curFadeOut = clip->fadeOutSteps;
             const int curTranspose = clip->transposeSemitones;
-
-            juce::PopupMenu m;
-            juce::PopupMenu volMenu;
-            volMenu.addItem(101, "0.0 dB (100%)", true, std::abs(curGain - 1.0f) < 0.01f);
-            volMenu.addItem(102, "+3.0 dB (141%)", true, std::abs(curGain - 1.41f) < 0.05f);
-            volMenu.addItem(103, "+6.0 dB (200%)", true, std::abs(curGain - 2.0f) < 0.05f);
-            volMenu.addItem(104, "-3.0 dB (71%)", true, std::abs(curGain - 0.71f) < 0.05f);
-            volMenu.addItem(105, "-6.0 dB (50%)", true, std::abs(curGain - 0.50f) < 0.05f);
-            volMenu.addItem(106, "-12.0 dB (25%)", true, std::abs(curGain - 0.25f) < 0.05f);
-            volMenu.addItem(107, "Mute Clip (0%)", true, curGain < 0.01f);
-            m.addSubMenu("Volume Gain", volMenu);
-
-            juce::PopupMenu transposeMenu;
-            transposeMenu.addItem(401, "Transpose Up (+1 st) [+]", true, false);
-            transposeMenu.addItem(402, "Transpose Down (-1 st) [-]", true, false);
-            transposeMenu.addSeparator();
-            transposeMenu.addItem(412, "+12 st (Octave Up)", true, curTranspose == 12);
-            transposeMenu.addItem(407, "+7 st (Fifth Up)", true, curTranspose == 7);
-            transposeMenu.addItem(405, "+5 st (Fourth Up)", true, curTranspose == 5);
-            transposeMenu.addItem(404, "+4 st (Major 3rd)", true, curTranspose == 4);
-            transposeMenu.addItem(403, "+3 st (Minor 3rd)", true, curTranspose == 3);
-            transposeMenu.addItem(400, "0 st (Original Pitch)", true, curTranspose == 0);
-            transposeMenu.addItem(423, "-3 st (Minor 3rd)", true, curTranspose == -3);
-            transposeMenu.addItem(424, "-4 st (Major 3rd)", true, curTranspose == -4);
-            transposeMenu.addItem(425, "-5 st (Fourth Down)", true, curTranspose == -5);
-            transposeMenu.addItem(427, "-7 st (Fifth Down)", true, curTranspose == -7);
-            transposeMenu.addItem(432, "-12 st (Octave Down)", true, curTranspose == -12);
-            transposeMenu.addSeparator();
-            transposeMenu.addItem(450, "Reset Transpose (0 st)", true, false);
-
-            juce::String transposeHeader = "Transpose (Pitch)";
-            if (curTranspose != 0)
-                transposeHeader += juce::String::formatted(" [%+d st]", curTranspose);
-            m.addSubMenu(transposeHeader, transposeMenu);
-
+            const bool isMidiClip = clip->isMidi();
             const bool multi = (isClipSelected(cid) && selectedClips_.size() > 1);
             const double clickStep = xToStep(e.getPosition().x);
 
-            juce::PopupMenu envPresetMenu;
-            envPresetMenu.addItem(501, "Add Volume Envelope Point Here");
-            envPresetMenu.addItem(502, "Volume Preset: Fade In (Fast Curve)");
-            envPresetMenu.addItem(503, "Volume Preset: Fade Out (Slow Curve)");
-            envPresetMenu.addItem(504, "Volume Preset: Duck / Swell");
-            envPresetMenu.addSeparator();
-            envPresetMenu.addItem(505, "Pan Preset: Sweep Left -> Right");
-            envPresetMenu.addItem(506, "Pan Preset: Ping-Pong L-R-L");
-            envPresetMenu.addSeparator();
-            envPresetMenu.addItem(508, "Reverse Multi-Point Curve(s)",
-                                  !clip->volumeEnvelope.empty() || !clip->panEnvelope.empty());
-            envPresetMenu.addItem(509, "Reverse Curve with Clip (Env Lock)", true, song_.envelopeLockEnabled());
-            envPresetMenu.addItem(507, "Clear Multi-Point Envelopes", !clip->volumeEnvelope.empty() || !clip->panEnvelope.empty());
-            m.addSubMenu("Multi-Point Envelopes", envPresetMenu);
+            juce::PopupMenu m;
+            if (!isMidiClip)
+            {
+                juce::PopupMenu volMenu;
+                volMenu.addItem(101, "0.0 dB (100%)", true, std::abs(curGain - 1.0f) < 0.01f);
+                volMenu.addItem(102, "+3.0 dB (141%)", true, std::abs(curGain - 1.41f) < 0.05f);
+                volMenu.addItem(103, "+6.0 dB (200%)", true, std::abs(curGain - 2.0f) < 0.05f);
+                volMenu.addItem(104, "-3.0 dB (71%)", true, std::abs(curGain - 0.71f) < 0.05f);
+                volMenu.addItem(105, "-6.0 dB (50%)", true, std::abs(curGain - 0.50f) < 0.05f);
+                volMenu.addItem(106, "-12.0 dB (25%)", true, std::abs(curGain - 0.25f) < 0.05f);
+                volMenu.addItem(107, "Mute Clip (0%)", true, curGain < 0.01f);
+                m.addSubMenu("Volume Gain", volMenu);
 
-            const bool hasClipFx = !clip->fxChain.empty();
-            const bool allClipFxBypassed = hasClipFx && std::all_of(clip->fxChain.begin(), clip->fxChain.end(),
-                                                                    [](const PluginSlot& s) { return s.bypassed; });
-            m.addSeparator();
-            m.addItem(610, "Clip FX Chain (VST3 / AU)...");
-            m.addItem(611, "Bypass All Clip FX", hasClipFx, allClipFxBypassed);
+                juce::PopupMenu transposeMenu;
+                transposeMenu.addItem(401, "Transpose Up (+1 st) [+]", true, false);
+                transposeMenu.addItem(402, "Transpose Down (-1 st) [-]", true, false);
+                transposeMenu.addSeparator();
+                transposeMenu.addItem(412, "+12 st (Octave Up)", true, curTranspose == 12);
+                transposeMenu.addItem(407, "+7 st (Fifth Up)", true, curTranspose == 7);
+                transposeMenu.addItem(405, "+5 st (Fourth Up)", true, curTranspose == 5);
+                transposeMenu.addItem(404, "+4 st (Major 3rd)", true, curTranspose == 4);
+                transposeMenu.addItem(403, "+3 st (Minor 3rd)", true, curTranspose == 3);
+                transposeMenu.addItem(400, "0 st (Original Pitch)", true, curTranspose == 0);
+                transposeMenu.addItem(423, "-3 st (Minor 3rd)", true, curTranspose == -3);
+                transposeMenu.addItem(424, "-4 st (Major 3rd)", true, curTranspose == -4);
+                transposeMenu.addItem(425, "-5 st (Fourth Down)", true, curTranspose == -5);
+                transposeMenu.addItem(427, "-7 st (Fifth Down)", true, curTranspose == -7);
+                transposeMenu.addItem(432, "-12 st (Octave Down)", true, curTranspose == -12);
+                transposeMenu.addSeparator();
+                transposeMenu.addItem(450, "Reset Transpose (0 st)", true, false);
+
+                juce::String transposeHeader = "Transpose (Pitch)";
+                if (curTranspose != 0)
+                    transposeHeader += juce::String::formatted(" [%+d st]", curTranspose);
+                m.addSubMenu(transposeHeader, transposeMenu);
+
+                juce::PopupMenu envPresetMenu;
+                envPresetMenu.addItem(501, "Add Volume Envelope Point Here");
+                envPresetMenu.addItem(502, "Volume Preset: Fade In (Fast Curve)");
+                envPresetMenu.addItem(503, "Volume Preset: Fade Out (Slow Curve)");
+                envPresetMenu.addItem(504, "Volume Preset: Duck / Swell");
+                envPresetMenu.addSeparator();
+                envPresetMenu.addItem(505, "Pan Preset: Sweep Left -> Right");
+                envPresetMenu.addItem(506, "Pan Preset: Ping-Pong L-R-L");
+                envPresetMenu.addSeparator();
+                envPresetMenu.addItem(508, "Reverse Multi-Point Curve(s)",
+                                      !clip->volumeEnvelope.empty() || !clip->panEnvelope.empty());
+                envPresetMenu.addItem(509, "Reverse Curve with Clip (Env Lock)", true, song_.envelopeLockEnabled());
+                envPresetMenu.addItem(507, "Clear Multi-Point Envelopes", !clip->volumeEnvelope.empty() || !clip->panEnvelope.empty());
+                m.addSubMenu("Multi-Point Envelopes", envPresetMenu);
+
+                const bool hasClipFx = !clip->fxChain.empty();
+                const bool allClipFxBypassed = hasClipFx && std::all_of(clip->fxChain.begin(), clip->fxChain.end(),
+                                                                        [](const PluginSlot& s) { return s.bypassed; });
+                m.addSeparator();
+                m.addItem(610, "Clip FX Chain (VST3 / AU)...");
+                m.addItem(611, "Bypass All Clip FX", hasClipFx, allClipFxBypassed);
+            }
             m.addItem(601, "Split Clip Here / At Playhead (S)");
             m.addItem(602, "Join Selected Clips (J)", multi);
-            m.addItem(5, "Reverse (R)", true, clip->reversed);
+            if (!isMidiClip)
+                m.addItem(5, "Reverse (R)", true, clip->reversed);
             m.addSeparator();
             if (multi)
             {
@@ -2965,8 +3122,9 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
         }
     }
 
-    // Check if clicking on a Clip Multi-Point Envelope node OR directly on its curve (left-click adds a point)
-    if (const Clip* clipForEnv = findClipAt(e.getPosition()))
+    // Check if clicking on a Clip Multi-Point Envelope node OR directly on its curve (audio clips only)
+    if (const Clip* clipForEnv = findClipAt(e.getPosition());
+        clipForEnv != nullptr && !clipForEnv->isMidi())
     {
         if ((!clipForEnv->volumeEnvelope.empty() || !clipForEnv->panEnvelope.empty()) && track >= 0 && track < numTracks)
         {
@@ -3084,10 +3242,11 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
         }
     }
 
-    // Click directly on a Clip's bottom-bar FX Badge or Pitch Box
+    // Click directly on an Audio Clip's bottom-bar FX Badge or Pitch Box
     if (editTool_ == EditTool::Select && !e.mods.isPopupMenu())
     {
-        if (const Clip* clipForPitch = findClipAt(e.getPosition()))
+        if (const Clip* clipForPitch = findClipAt(e.getPosition());
+            clipForPitch != nullptr && !clipForPitch->isMidi())
         {
             if (track >= 0 && track < numTracks)
             {
@@ -3637,6 +3796,8 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
     }
     else if (drag_.mode == DragMode::FadeIn)
     {
+        if (e.getDistanceFromDragStart() < 3)
+            return;
         const int dx = e.getPosition().x - drag_.startMousePos.x;
         const float deltaSteps = static_cast<float>(dx) / static_cast<float>(stepWidth_);
         for (auto& item : drag_.items)
@@ -3651,6 +3812,8 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
     }
     else if (drag_.mode == DragMode::FadeOut)
     {
+        if (e.getDistanceFromDragStart() < 3)
+            return;
         const int dx = drag_.startMousePos.x - e.getPosition().x;
         const float deltaSteps = static_cast<float>(dx) / static_cast<float>(stepWidth_);
         for (auto& item : drag_.items)
@@ -3665,6 +3828,8 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
     }
     else if (drag_.mode == DragMode::Gain)
     {
+        if (e.getDistanceFromDragStart() < 3)
+            return;
         const int dy = drag_.startMousePos.y - e.getPosition().y;
         const float deltaGain = static_cast<float>(dy) / 45.0f;
         for (auto& item : drag_.items)
@@ -3824,6 +3989,23 @@ void PatternGrid::mouseUp(const juce::MouseEvent& e)
 
     if (drag_.mode == DragMode::PaintClip)
     {
+        const bool didPaintDrag = (e.getDistanceFromDragStart() >= 3);
+        if (!didPaintDrag)
+        {
+            if (const Clip* clickedMidi = findClipAt(e.getPosition());
+                clickedMidi != nullptr && clickedMidi->isMidi())
+            {
+                setSelectedClip(clickedMidi->id);
+                listener_.clipClicked(clickedMidi->id);
+                paintTrack_ = -1;
+                paintCurrentLen_ = 0.0;
+                drag_.active = false;
+                drag_.mode = DragMode::None;
+                dragTooltipText_ = {};
+                repaint();
+                return;
+            }
+        }
         if (paintTrack_ >= 0 && paintCurrentLen_ > 0.0)
             listener_.clipPainted(paintTrack_, paintCurrentStart_, paintCurrentLen_);
         paintTrack_ = -1;

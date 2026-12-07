@@ -120,7 +120,10 @@ public:
     int addTrackToPattern(PatternId pattern, SampleId sample = {});
     int addMidiTrackToPattern(PatternId pattern, std::string name = {});
     bool removeTrackFromPattern(PatternId pattern, int trackIndex);
-    int duplicateTrackInPattern(PatternId pattern, int trackIndex);
+    int duplicateTrackInPattern(PatternId pattern, int trackIndex, bool shareInstrument = false);
+    bool setTrackInstrumentTarget(PatternId pattern, int trackIndex, int targetTrack);
+    bool setTrackMidiOutputChannel(PatternId pattern, int trackIndex, int channel);
+    int nextAvailableMidiChannelForInstrument(PatternId pattern, int hostTrackIndex) const noexcept;
     bool movePatternTrack(PatternId pattern, int fromIndex, int toIndex);
     bool renamePatternTrack(PatternId pattern, int trackIndex, std::string name);
     std::string patternTrackName(PatternId pattern, int trackIndex) const;

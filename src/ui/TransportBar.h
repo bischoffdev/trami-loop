@@ -123,8 +123,9 @@ private:
     // Mode button
     juce::TextButton modeButton_{"Measure"};
 
-    // Tempo cluster
-    juce::Label tempoLabel_;
+    // Tempo cluster (draggable / scrollable / editable BPM label)
+    class TempoLabel;
+    std::unique_ptr<TempoLabel> tempoLabel_;
     StepperButton tempoUp_{true};
     StepperButton tempoDown_{false};
 
@@ -150,6 +151,16 @@ private:
     // Real-time MIDI Input activity indicator (next to Performance)
     class MidiIndicator;
     std::unique_ptr<MidiIndicator> midiIndicator_;
+
+    // Cached 3-zone layout rects (computed in resized(), shared by paint() & mouseDown())
+    juce::Rectangle<int> musicPillRect_;
+    juce::Rectangle<int> bpmSlotRect_;
+    juce::Rectangle<int> swingSlotRect_;
+    juce::Rectangle<int> transportPillRect_;
+    juce::Rectangle<int> lcdRect_;
+    juce::Rectangle<int> modeChipRect_;
+    juce::Rectangle<int> loopRangeRect_;
+    juce::Rectangle<int> clickPillRect_;
 };
 
 } // namespace trami

@@ -55,6 +55,8 @@ public:
     void setOnAddTrack(AddTrackCallback cb) { onAddTrack_ = std::move(cb); }
     void setOnTrackTypeChanged(TrackTypeChangedCallback cb) { onTrackTypeChanged_ = std::move(cb); }
     void setOnDuplicateTrack(DuplicateTrackCallback cb) { onDuplicateTrack_ = std::move(cb); }
+    void setOnDuplicateTrackShared(DuplicateTrackCallback cb) { onDuplicateTrackShared_ = std::move(cb); }
+    void setOnTrackMidiRoutingChanged(std::function<void(int)> cb) { onTrackMidiRoutingChanged_ = std::move(cb); }
     void setOnDeleteTrack(DeleteTrackCallback cb) { onDeleteTrack_ = std::move(cb); }
     void setOnMoveTrack(MoveTrackCallback cb) { onMoveTrack_ = std::move(cb); }
     void setOnTrackRenamed(TrackRenamedCallback cb) { onTrackRenamed_ = std::move(cb); }
@@ -119,6 +121,7 @@ private:
     {
         std::unique_ptr<juce::Label> nameLabel;
         std::unique_ptr<juce::TextButton> fxButton;
+        std::unique_ptr<juce::TextButton> midiOutChButton;
         std::unique_ptr<juce::TextButton> propsButton;
         std::unique_ptr<juce::TextButton> typeButton;
         std::unique_ptr<juce::TextButton> deleteButton;
@@ -154,6 +157,8 @@ private:
     AddTrackCallback onAddTrack_;
     TrackTypeChangedCallback onTrackTypeChanged_;
     DuplicateTrackCallback onDuplicateTrack_;
+    DuplicateTrackCallback onDuplicateTrackShared_;
+    std::function<void(int)> onTrackMidiRoutingChanged_;
     DeleteTrackCallback onDeleteTrack_;
     MoveTrackCallback onMoveTrack_;
     TrackRenamedCallback onTrackRenamed_;

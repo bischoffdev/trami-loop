@@ -4,6 +4,7 @@
 #include "engine/StretchCache.h"
 #include "io/ProjectSerializer.h"
 #include "io/SampleImporter.h"
+#include "io/UpdateChecker.h"
 #include "io/WavExporter.h"
 #include "model/Song.h"
 #include "model/UndoManager.h"
@@ -50,6 +51,7 @@ public:
     void showSettingsDialog();
     void showMidiSettingsDialog();
     void showKeyboardShortcutsDialog();
+    void checkForUpdates(bool manualTrigger);
     void setLightTheme(bool light);
     void toggleVirtualMidiKeyboard();
 
@@ -125,8 +127,11 @@ private:
         kMenuSettingsAudio = 4001,
         kMenuSettingsMidi,
         kMenuSettingsTheme,
-        kMenuHelpShortcuts = 5001
+        kMenuHelpShortcuts = 5001,
+        kMenuHelpCheckUpdates = 5002
     };
+
+    class UpdateBanner;
 
 #if !JUCE_MAC
     std::unique_ptr<juce::MenuBarComponent> menuBar_;
@@ -140,6 +145,8 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser_;
     juce::TooltipWindow tooltipWindow_{nullptr, 400};
     ToastOverlay toastOverlay_;
+    std::unique_ptr<UpdateBanner> updateBanner_;
+    UpdateChecker updateChecker_;
 };
 
 } // namespace trami

@@ -8,6 +8,7 @@ add_executable(trami_tests
     ExportTests.cpp
     AcidTests.cpp
     MidiTests.cpp
+    VersionTests.cpp
     ../src/io/SampleImporter.cpp
     ../src/io/ProjectSerializer.cpp
     ../src/io/WavExporter.cpp

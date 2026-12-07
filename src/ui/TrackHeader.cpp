@@ -846,6 +846,39 @@ void TrackHeaderList::updateFromModel()
             c.fxButton = std::move(fxBtn);
             addAndMakeVisible(c.fxButton.get());
 
+            c.midiOutChButton = std::make_unique<juce::TextButton>("Ch 1");
+            c.midiOutChButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
+            c.midiOutChButton->setColour(juce::TextButton::textColourOffId, Palette::text);
+            c.midiOutChButton->setTooltip("MIDI Output Channel sent to the track's instrument (click to choose Ch 1-16)");
+            c.midiOutChButton->onClick = [this, t]() {
+                const auto* p = song_.findPattern(patternId_);
+                if (p == nullptr || t < 0 || t >= static_cast<int>(p->tracks.size()))
+                    return;
+                const int curCh = p->tracks[static_cast<std::size_t>(t)].midiOutputChannel;
+                const int effCh = (curCh >= 1 && curCh <= 16) ? curCh : 1;
+                juce::PopupMenu menu;
+                menu.addSectionHeader("MIDI Output Channel");
+                for (int ch = 1; ch <= 16; ++ch)
+                    menu.addItem(ch, "Channel " + juce::String(ch), true, effCh == ch);
+                auto* anchor = (t < static_cast<int>(controls_.size()))
+                                   ? controls_[static_cast<std::size_t>(t)].midiOutChButton.get()
+                                   : nullptr;
+                menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(anchor),
+                                   [this, t](int res) {
+                                       if (res < 1 || res > 16)
+                                           return;
+                                       if (onPushUndo_)
+                                           onPushUndo_();
+                                       if (song_.setTrackMidiOutputChannel(patternId_, t, res))
+                                       {
+                                           updateFromModel();
+                                           if (onTrackMidiRoutingChanged_)
+                                               onTrackMidiRoutingChanged_(t);
+                                       }
+                                   });
+            };
+            addChildComponent(c.midiOutChButton.get());
+
             c.propsButton = std::make_unique<juce::TextButton>("P");
             c.propsButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.10f));
             c.propsButton->setColour(juce::TextButton::textColourOffId, Palette::accent);
@@ -1228,21 +1261,58 @@ void TrackHeaderList::updateFromModel()
 
             if (track.isMidi())
             {
-                if (track.instrument.has_value())
+                const int sharedIdx = (track.instrumentTargetTrack >= 0 &&
+                                       track.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
+                                       track.instrumentTargetTrack != t &&
+                                       pat->tracks[static_cast<std::size_t>(track.instrumentTargetTrack)].isMidi())
+                                          ? track.instrumentTargetTrack
+                                          : -1;
+                const int effOutCh = (track.midiOutputChannel >= 1 && track.midiOutputChannel <= 16)
+                                         ? track.midiOutputChannel
+                                         : 1;
+
+                if (c.midiOutChButton != nullptr)
                 {
-                    juce::String instName = juce::String::fromUTF8(track.instrument->name.c_str());
-                    if (instName.length() > 7)
-                        instName = instName.substring(0, 6) + ".";
-                    c.typeButton->setButtonText(instName.isNotEmpty() ? instName : "INST");
-                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8b5cf6).withAlpha(0.35f));
-                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffc4b5fd));
-                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + " Instrument: " +
-                                             juce::String::fromUTF8(track.instrument->name.c_str()) +
+                    c.midiOutChButton->setButtonText("Ch " + juce::String(effOutCh));
+                    const bool customCh = (effOutCh > 1);
+                    c.midiOutChButton->setColour(juce::TextButton::buttonColourId,
+                                                 customCh ? juce::Colour(0xff0ea5e9).withAlpha(0.28f)
+                                                          : Palette::surface.brighter(0.08f));
+                    c.midiOutChButton->setColour(juce::TextButton::textColourOffId,
+                                                 customCh ? juce::Colour(0xff7dd3fc) : Palette::textDim);
+                    c.midiOutChButton->setTooltip("Track " + juce::String(t + 1) +
+                                                  " sends MIDI to its instrument on Channel " + juce::String(effOutCh) +
+                                                  " (click to change Ch 1-16)");
+                }
+
+                if (sharedIdx >= 0)
+                {
+                    const auto& hostTrk = pat->tracks[static_cast<std::size_t>(sharedIdx)];
+                    const juce::String hostInst = hostTrk.instrument.has_value()
+                                                      ? juce::String::fromUTF8(hostTrk.instrument->name.c_str())
+                                                      : ("Track " + juce::String(sharedIdx + 1));
+                    c.typeButton->setButtonText(juce::String::fromUTF8("\xe2\x86\x92 ") +
+                                                "T" + juce::String(sharedIdx + 1) + ": " + hostInst);
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff14b8a6).withAlpha(0.32f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff5eead4));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + " shares instrument from Track " +
+                                             juce::String(sharedIdx + 1) + " (" + hostInst + "), sending on MIDI Ch " +
+                                             juce::String(effOutCh) +
+                                             " - Click to open GUI, Shift+click to pick own instrument");
+                }
+                else if (track.instrument.has_value())
+                {
+                    const juce::String instName = juce::String::fromUTF8(track.instrument->name.c_str());
+                    c.typeButton->setButtonText(instName.isNotEmpty() ? instName : "Instrument");
+                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8b5cf6).withAlpha(0.36f));
+                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffddd6fe));
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + " Instrument: " + instName +
+                                             " (sending on MIDI Ch " + juce::String(effOutCh) + ")" +
                                              " - Click to open GUI, Shift+click to pick another instrument");
                 }
                 else
                 {
-                    c.typeButton->setButtonText("INST");
+                    c.typeButton->setButtonText("+ Instrument");
                     c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
                     c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffa78bfa));
                     c.typeButton->setTooltip("Track " + juce::String(t + 1) + " (MIDI): Click to choose a VST3/AU instrument");
@@ -1647,9 +1717,10 @@ void TrackHeaderList::resized()
 
     auto setTrackControlsVisible = [](TrackControls& c, bool vis)
     {
-        if (c.nameLabel)    c.nameLabel->setVisible(vis);
-        if (c.fxButton)     c.fxButton->setVisible(vis);
-        if (c.typeButton)   c.typeButton->setVisible(vis);
+        if (c.nameLabel)       c.nameLabel->setVisible(vis);
+        if (c.fxButton)        c.fxButton->setVisible(vis);
+        if (c.midiOutChButton) c.midiOutChButton->setVisible(false);
+        if (c.typeButton)      c.typeButton->setVisible(vis);
         if (c.muteButton)   c.muteButton->setVisible(vis);
         if (c.soloButton)   c.soloButton->setVisible(vis);
         if (c.armButton)    c.armButton->setVisible(vis);
@@ -1704,15 +1775,34 @@ void TrackHeaderList::resized()
         const bool isArmed = (pat != nullptr && t < static_cast<int>(pat->tracks.size()) &&
                               pat->tracks[static_cast<std::size_t>(t)].armed);
 
-        // Top row: Clean bold track name + FX + Type/Instrument
+        // Top row: Clean bold track name + FX + [Ch N] + Type/Instrument pill
+        const bool isMidiRow = (pat != nullptr && t < static_cast<int>(pat->tracks.size()) &&
+                                pat->tracks[static_cast<std::size_t>(t)].isMidi());
         const int nameX = indent + kStripWidth + 8;
-        constexpr int rightBtnsW = 90;
+        const int typeBtnW = isMidiRow ? std::clamp(getWidth() * 34 / 100, 92, 140) : 50;
+        const int chBtnW = isMidiRow ? 36 : 0;
+        const int chGap = isMidiRow ? 3 : 0;
+        const int fxBtnW = 26;
+        const int rightBtnsW = typeBtnW + chBtnW + chGap + fxBtnW + 14;
         const int nameW = std::max(40, getWidth() - nameX - rightBtnsW);
         c.nameLabel->setBounds(nameX, y + 3, nameW, 20);
-        if (c.fxButton != nullptr)
-            c.fxButton->setBounds(getWidth() - 86, y + 3, 26, 19);
+        int rx = getWidth() - 6;
         if (c.typeButton != nullptr)
-            c.typeButton->setBounds(getWidth() - 56, y + 3, 50, 19);
+        {
+            rx -= typeBtnW;
+            c.typeButton->setBounds(rx, y + 3, typeBtnW, 19);
+        }
+        if (c.midiOutChButton != nullptr)
+        {
+            c.midiOutChButton->setVisible(isMidiRow);
+            if (isMidiRow)
+            {
+                rx -= (chBtnW + chGap);
+                c.midiOutChButton->setBounds(rx, y + 3, chBtnW, 19);
+            }
+        }
+        if (c.fxButton != nullptr)
+            c.fxButton->setBounds(rx - fxBtnW - 4, y + 3, fxBtnW, 19);
         if (c.propsButton != nullptr)
             c.propsButton->setVisible(false);
         if (c.deleteButton != nullptr)
@@ -1866,11 +1956,45 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         juce::PopupMenu m;
         if (isMidiTrack)
         {
+            const bool isShared = (track.instrumentTargetTrack >= 0 &&
+                                   track.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
+                                   track.instrumentTargetTrack != t);
+            const bool hasEffectiveInst = track.instrument.has_value() ||
+                                          (isShared && pat->tracks[static_cast<std::size_t>(track.instrumentTargetTrack)].instrument.has_value());
             const juce::String instTitle = track.instrument.has_value()
                 ? ("Change Instrument (" + juce::String::fromUTF8(track.instrument->name.c_str()) + ")...")
-                : "Select Instrument (VST3 / AU)...";
+                : "Select Own Instrument (VST3 / AU)...";
             m.addItem(23, instTitle);
-            m.addItem(24, "Open Instrument GUI", track.instrument.has_value());
+            m.addItem(24, isShared ? "Open Shared Instrument GUI" : "Open Instrument GUI", hasEffectiveInst);
+
+            juce::PopupMenu outChMenu;
+            outChMenu.addItem(200, "Original (Ch 1)", true, track.midiOutputChannel == 0);
+            outChMenu.addSeparator();
+            for (int ch = 1; ch <= 16; ++ch)
+                outChMenu.addItem(200 + ch, "Channel " + juce::String(ch), true, track.midiOutputChannel == ch);
+            m.addSubMenu("MIDI Output Channel", outChMenu);
+
+            juce::PopupMenu routeMenu;
+            routeMenu.addItem(300, "Own Instrument", true, !isShared);
+            bool anyShareHost = false;
+            for (int ot = 0; ot < static_cast<int>(pat->tracks.size()); ++ot)
+            {
+                if (ot == t)
+                    continue;
+                const auto& oTrk = pat->tracks[static_cast<std::size_t>(ot)];
+                if (oTrk.isMidi() && oTrk.instrument.has_value() && oTrk.instrumentTargetTrack < 0)
+                {
+                    if (!anyShareHost)
+                    {
+                        routeMenu.addSeparator();
+                        anyShareHost = true;
+                    }
+                    const juce::String hostLabel = "Share from Track " + juce::String(ot + 1) + " (" +
+                                                   juce::String::fromUTF8(oTrk.instrument->name.c_str()) + ")";
+                    routeMenu.addItem(301 + ot, hostLabel, true, track.instrumentTargetTrack == ot);
+                }
+            }
+            m.addSubMenu("Instrument Routing", routeMenu);
             m.addSeparator();
         }
         m.addItem(21, "Track FX Chain (VST3 / AU)...");
@@ -1895,7 +2019,15 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         envMenu.addItem(33, "Aux FX Send Envelope", true, visEnv == TrackEnvelopeType::FxSend);
         m.addSubMenu("Track Envelope / Automation", envMenu);
         m.addSeparator();
-        m.addItem(4, "Duplicate Track");
+        if (isMidiTrack && (track.instrument.has_value() || track.instrumentTargetTrack >= 0))
+        {
+            m.addItem(4, "Duplicate Track (Clone Instrument)");
+            m.addItem(7, "Duplicate Track (Share Instrument)");
+        }
+        else
+        {
+            m.addItem(4, "Duplicate Track");
+        }
         m.addItem(10, "Move Track Up", t > 0);
         m.addItem(11, "Move Track Down", t < static_cast<int>(pat->tracks.size()) - 1);
         m.addSeparator();
@@ -1993,6 +2125,42 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                             }
                             else if (result == 4 && onDuplicateTrack_)
                                 onDuplicateTrack_(t);
+                            else if (result == 7 && onDuplicateTrackShared_)
+                                onDuplicateTrackShared_(t);
+                            else if (result >= 200 && result <= 216)
+                            {
+                                if (onPushUndo_)
+                                    onPushUndo_();
+                                if (song_.setTrackMidiOutputChannel(patternId_, t, result - 200))
+                                {
+                                    updateFromModel();
+                                    if (onTrackMidiRoutingChanged_)
+                                        onTrackMidiRoutingChanged_(t);
+                                }
+                            }
+                            else if (result == 300)
+                            {
+                                if (onPushUndo_)
+                                    onPushUndo_();
+                                if (song_.setTrackInstrumentTarget(patternId_, t, -1))
+                                {
+                                    updateFromModel();
+                                    if (onTrackMidiRoutingChanged_)
+                                        onTrackMidiRoutingChanged_(t);
+                                }
+                            }
+                            else if (result >= 301 && result < 301 + kTracksPerPattern)
+                            {
+                                if (onPushUndo_)
+                                    onPushUndo_();
+                                const int targetHost = result - 301;
+                                if (song_.setTrackInstrumentTarget(patternId_, t, targetHost))
+                                {
+                                    updateFromModel();
+                                    if (onTrackMidiRoutingChanged_)
+                                        onTrackMidiRoutingChanged_(t);
+                                }
+                            }
                             else if (result == 10 && onMoveTrack_)
                                 onMoveTrack_(t, t - 1);
                             else if (result == 11 && onMoveTrack_)

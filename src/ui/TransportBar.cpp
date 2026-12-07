@@ -253,28 +253,130 @@ void TransportBar::TimeSigButton::setTimeSignature(int numerator, int denominato
 
 void TransportBar::TimeSigButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
-    auto bounds = getLocalBounds().toFloat();
+    auto bounds = getLocalBounds().toFloat().reduced(1.0f);
     if (shouldDrawButtonAsDown)
-        g.setColour(Palette::surface.brighter(0.12f));
+    {
+        g.setColour(Palette::ink().withAlpha(0.12f));
+        g.fillRoundedRectangle(bounds, 4.0f);
+    }
     else if (shouldDrawButtonAsHighlighted)
-        g.setColour(Palette::surface.brighter(0.06f));
-    else
-        g.setColour(Palette::surface);
-
-    g.fillRoundedRectangle(bounds, 4.0f);
-    g.setColour(shouldDrawButtonAsHighlighted ? Palette::accent : Palette::tone(0xff2d333b));
-    g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
+    {
+        g.setColour(Palette::ink().withAlpha(0.07f));
+        g.fillRoundedRectangle(bounds, 4.0f);
+    }
 
     g.setFont(Typography::bold(11.0f));
-    g.setColour(shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::text);
+    g.setColour(shouldDrawButtonAsHighlighted ? Palette::accent : Palette::tone(0xffe2e8f0));
     g.drawText(juce::String(numerator_), 0, 1, getWidth(), 14, juce::Justification::centred);
 
-    g.setColour(Palette::gridLine.brighter(0.2f));
-    g.drawHorizontalLine(16, 4.0f, static_cast<float>(getWidth() - 4));
+    g.setColour(Palette::ink().withAlpha(0.22f));
+    g.drawHorizontalLine(16, 7.0f, static_cast<float>(getWidth() - 7));
 
-    g.setColour(shouldDrawButtonAsHighlighted ? Palette::ink() : Palette::text);
+    g.setColour(shouldDrawButtonAsHighlighted ? Palette::accent : Palette::tone(0xffe2e8f0));
     g.drawText(juce::String(denominator_), 0, 16, getWidth(), 15, juce::Justification::centred);
 }
+
+// ==============================================================================
+// TransportBar::TempoLabel (draggable / scrollable / editable BPM)
+// ==============================================================================
+class TransportBar::TempoLabel : public juce::Label
+{
+public:
+    TempoLabel(Song& song, ActionCallback onModified, std::function<void()> onUpdate)
+        : song_(song), onModified_(std::move(onModified)), onUpdate_(std::move(onUpdate))
+    {
+        setFont(Typography::bold(13.0f));
+        setColour(juce::Label::textColourId, Palette::tone(0xffe2e8f0));
+        setJustificationType(juce::Justification::centred);
+        setEditable(true, true, false);
+        setTooltip("Tempo in BPM (20 - 300). Drag up/down, scroll, or click to type");
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+
+        onEditorShow = [this]()
+        {
+            if (auto* ed = getCurrentTextEditor())
+            {
+                ed->setFont(Typography::bold(13.0f));
+                ed->setJustification(juce::Justification::centred);
+                ed->setText(juce::String(std::round(song_.bpm())), false);
+                ed->selectAll();
+            }
+        };
+
+        onTextChange = [this]()
+        {
+            const double val = getText().trim().getDoubleValue();
+            if (val > 0.0)
+            {
+                song_.setBpm(juce::jlimit(20.0, 300.0, val));
+                if (onModified_)
+                    onModified_();
+            }
+            if (onUpdate_)
+                onUpdate_();
+        };
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        dragStartBpm_ = song_.bpm();
+        dragStartY_ = e.getScreenY();
+        isDragging_ = false;
+        juce::Label::mouseDown(e);
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        const int dy = dragStartY_ - e.getScreenY();
+        if (std::abs(dy) > 2 || isDragging_)
+        {
+            isDragging_ = true;
+            const double step = e.mods.isShiftDown() ? 0.1 : 0.5;
+            const double next = std::clamp(std::round((dragStartBpm_ + dy * step) * 10.0) / 10.0, 20.0, 300.0);
+            if (std::abs(next - song_.bpm()) > 0.01)
+            {
+                song_.setBpm(next);
+                if (onModified_)
+                    onModified_();
+                if (onUpdate_)
+                    onUpdate_();
+            }
+            return;
+        }
+        juce::Label::mouseDrag(e);
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (isDragging_)
+        {
+            isDragging_ = false;
+            return;
+        }
+        juce::Label::mouseUp(e);
+    }
+
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (std::abs(wheel.deltaY) < 0.001f)
+            return;
+        const double delta = (wheel.deltaY > 0.0f ? 1.0 : -1.0) * (e.mods.isShiftDown() ? 0.5 : 1.0);
+        const double next = std::clamp(song_.bpm() + delta, 20.0, 300.0);
+        song_.setBpm(next);
+        if (onModified_)
+            onModified_();
+        if (onUpdate_)
+            onUpdate_();
+    }
+
+private:
+    Song& song_;
+    ActionCallback onModified_;
+    std::function<void()> onUpdate_;
+    double dragStartBpm_ = 120.0;
+    int dragStartY_ = 0;
+    bool isDragging_ = false;
+};
 
 // ==============================================================================
 // SwingLabel Implementation
@@ -818,58 +920,15 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     positionLabel_.setInterceptsMouseClicks(false, false);
     addAndMakeVisible(positionLabel_);
 
-    // Mode button
-    modeButton_.setColour(juce::TextButton::buttonColourId, Palette::surface);
-    modeButton_.setColour(juce::TextButton::textColourOffId, Palette::text);
-    modeButton_.setColour(juce::TextButton::buttonOnColourId, Palette::accent.withAlpha(0.35f));
-    modeButton_.setTooltip("Toggle Time Display Mode (Measure / Seconds)");
-    modeButton_.onClick = [this]() {
-        showSeconds_ = !showSeconds_;
-        modeButton_.setButtonText(showSeconds_ ? "Seconds" : "Measure");
-        timerCallback();
-    };
-    addAndMakeVisible(modeButton_);
+    // Mode button retired in favor of inline BARS/TIME chip inside the unified LCD
+    modeButton_.setVisible(false);
 
-    // Tempo Steppers & Label
-    tempoUp_.onClick = [this]() {
-        song_.setBpm(std::min(300.0, song_.bpm() + 1.0));
-        updateDisplay();
-        if (onModelModified_)
-            onModelModified_();
-    };
-    addAndMakeVisible(tempoUp_);
+    // Tempo Label (draggable / scrollable / click-to-type; steppers retired)
+    tempoUp_.setVisible(false);
+    tempoDown_.setVisible(false);
 
-    tempoDown_.onClick = [this]() {
-        song_.setBpm(std::max(20.0, song_.bpm() - 1.0));
-        updateDisplay();
-        if (onModelModified_)
-            onModelModified_();
-    };
-    addAndMakeVisible(tempoDown_);
-
-    tempoLabel_.setFont(Typography::bold(13.5f));
-    tempoLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffe2e8f0));
-    tempoLabel_.setJustificationType(juce::Justification::centred);
-    tempoLabel_.setEditable(true, true, false);
-    tempoLabel_.setTooltip("Tempo in BPM. Click to type a new value, or use arrow buttons");
-    tempoLabel_.onEditorShow = [this]() {
-        if (auto* ed = tempoLabel_.getCurrentTextEditor())
-        {
-            ed->setText(juce::String(std::round(song_.bpm())), false);
-            ed->selectAll();
-        }
-    };
-    tempoLabel_.onTextChange = [this]() {
-        const double val = tempoLabel_.getText().trim().getDoubleValue();
-        if (val > 0.0)
-        {
-            song_.setBpm(juce::jlimit(20.0, 300.0, val));
-            if (onModelModified_)
-                onModelModified_();
-        }
-        updateDisplay();
-    };
-    addAndMakeVisible(tempoLabel_);
+    tempoLabel_ = std::make_unique<TempoLabel>(song_, onModelModified_, [this]() { updateDisplay(); });
+    addAndMakeVisible(tempoLabel_.get());
 
     // Metronome Click
     metroButton_.setClickingTogglesState(true);
@@ -887,7 +946,7 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     swingSlider_ = std::make_unique<SwingSlider>(song_, onModelModified_, [this]() { updateDisplay(); },
                                                  [this](double s) { if (onSwingChanged_) onSwingChanged_(s); });
     swingSlider_->setValue(song_.swing() * 100.0, juce::dontSendNotification);
-    addAndMakeVisible(swingSlider_.get());
+    swingSlider_->setVisible(false);
 
     addAndMakeVisible(timeSigButton_);
     timeSigButton_.onClick = [this]() {
@@ -981,8 +1040,10 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
 
     // Master Level & Volume Capsule (Screenshot 2)
 
-    // Master Project Key selector
+    // Master Project Key selector (compact borderless inside Musical Context pill)
     keyCombo_.setTooltip("Master Project Key (automatic loop key conforming)");
+    keyCombo_.setColour(juce::ComboBox::backgroundColourId, juce::Colours::transparentBlack);
+    keyCombo_.setColour(juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
     keyCombo_.addItem("Key: Off", 100);
     static constexpr const char* kPitchNames[12] = {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
@@ -1050,15 +1111,15 @@ void TransportBar::setLoopRange(int start, int end, bool isBars)
 
 void TransportBar::mouseDown(const juce::MouseEvent& e)
 {
-    constexpr int totalW = 1022;
-    const int startX = (getWidth() >= totalW + 24) ? std::max(12, (getWidth() - totalW) / 2) : 8;
-    constexpr int barY = 7;
-    constexpr int barH = 34;
-    const int posBoxX = startX + 218 + 10;
-    const int loopBoxX = posBoxX + 122 + 6;
-    const auto loopBox = juce::Rectangle<int>(loopBoxX, barY, 104, barH);
+    if (modeChipRect_.contains(e.getPosition()))
+    {
+        showSeconds_ = !showSeconds_;
+        timerCallback();
+        repaint();
+        return;
+    }
 
-    if (loopBox.contains(e.getPosition()))
+    if (loopRangeRect_.contains(e.getPosition()))
     {
         juce::PopupMenu menu;
         if (loopIsBars_)
@@ -1104,8 +1165,14 @@ void TransportBar::mouseDown(const juce::MouseEvent& e)
 
 void TransportBar::updateDisplay()
 {
-    if (!tempoLabel_.isBeingEdited())
-        tempoLabel_.setText(juce::String(juce::roundToInt(song_.bpm())), juce::dontSendNotification);
+    if (tempoLabel_ != nullptr && !tempoLabel_->isBeingEdited())
+    {
+        const double bpm = song_.bpm();
+        if (std::abs(bpm - std::round(bpm)) < 0.05)
+            tempoLabel_->setText(juce::String(juce::roundToInt(bpm)), juce::dontSendNotification);
+        else
+            tempoLabel_->setText(juce::String(bpm, 1), juce::dontSendNotification);
+    }
     if (swingLabel_ != nullptr && !swingLabel_->isBeingEdited())
     {
         const double sw = song_.swing();
@@ -1153,12 +1220,6 @@ void TransportBar::paint(juce::Graphics& g)
     g.setColour(Palette::ink().withAlpha(0.14f));
     g.drawHorizontalLine(1, 0.0f, static_cast<float>(getWidth()));
 
-    constexpr int totalW = 1022;
-    constexpr int barY = 7;
-    constexpr int barH = 34;
-
-    const int startX = (getWidth() >= totalW + 24) ? std::max(12, (getWidth() - totalW) / 2) : 8;
-
     const auto drawRecessedLcd = [&g](juce::Rectangle<int> box) {
         const auto f = box.toFloat();
         juce::ColourGradient lcdGrad(Palette::tone(0xff141418), f.getX(), f.getY(),
@@ -1181,164 +1242,183 @@ void TransportBar::paint(juce::Graphics& g)
         g.drawRoundedRectangle(f.expanded(0.5f), 6.2f, 0.8f);
     };
 
-    // 1. Unified Metallic Transport Capsule ([ |◀ | ▶ | ● | ■ | Loop | 1234 ])
-    const auto transBox = juce::Rectangle<int>(startX, barY, 218, barH);
-    drawMetallicCapsule(transBox);
-
-    // 2. Position Display LCD
-    const int posBoxX = startX + 218 + 10;
-    const auto posBox = juce::Rectangle<int>(posBoxX, barY, 122, barH);
-    drawRecessedLcd(posBox);
-
-    // 4. Loop Range LCD (Start / End)
-    const int loopBoxX = posBoxX + 122 + 6;
-    const auto loopBox = juce::Rectangle<int>(loopBoxX, barY, 104, barH);
-    drawRecessedLcd(loopBox);
-
-    g.setColour(Palette::tone(0xff2c2c34));
-    g.drawHorizontalLine(barY + 17, static_cast<float>(loopBoxX + 2), static_cast<float>(loopBoxX + 102));
-    g.drawVerticalLine(loopBoxX + 40, static_cast<float>(barY + 2), static_cast<float>(barY + barH - 2));
-
-    g.setFont(Typography::bold(9.5f));
-    g.setColour(Palette::textDim);
-    g.drawText("Start", loopBoxX + 4, barY + 1, 34, 16, juce::Justification::centredLeft);
-    g.drawText("End", loopBoxX + 4, barY + 17, 34, 16, juce::Justification::centredLeft);
-
-    juce::String startStr, endStr;
-    if (loopIsBars_)
+    // ------------------------------------------------------------------
+    // Zone 1 (Left): Unified Musical Context Pill (BPM | 4/4 | Key | Swing)
+    // ------------------------------------------------------------------
+    if (!musicPillRect_.isEmpty())
     {
-        startStr = juce::String::formatted("%d : 1 : 000", loopStart_ + 1);
-        endStr = juce::String::formatted("%d : 1 : 000", loopEnd_ + 1);
-    }
-    else
-    {
-        const int spb = song_.stepsPerBar();
-        const int spBeat = song_.stepsPerBeat();
-        const int sBar = (loopStart_ / spb) + 1;
-        const int sBeat = ((loopStart_ % spb) / spBeat) + 1;
-        startStr = juce::String::formatted("%d : %d : 000", sBar, sBeat);
+        drawRecessedLcd(musicPillRect_);
 
-        const int eBar = (loopEnd_ / spb) + 1;
-        const int eBeat = ((loopEnd_ % spb) / spBeat) + 1;
-        endStr = juce::String::formatted("%d : %d : 000", eBar, eBeat);
+        g.setFont(Typography::bold(8.5f));
+        g.setColour(Palette::textDim);
+        g.drawText("BPM", bpmSlotRect_.getX(), musicPillRect_.getY() + 2, bpmSlotRect_.getWidth(), 10,
+                   juce::Justification::centred);
+
+        const bool hasSwing = song_.swing() > 0.001;
+        g.setColour(hasSwing ? Palette::accent : Palette::textDim);
+        g.drawText("SWING", swingSlotRect_.getX(), musicPillRect_.getY() + 2, swingSlotRect_.getWidth(), 10,
+                   juce::Justification::centred);
+
+        // Subtle internal vertical dividers
+        g.setColour(Palette::ink().withAlpha(0.12f));
+        const float divTop = static_cast<float>(musicPillRect_.getY() + 5);
+        const float divBot = static_cast<float>(musicPillRect_.getBottom() - 5);
+        g.drawVerticalLine(bpmSlotRect_.getRight(), divTop, divBot);
+        g.drawVerticalLine(timeSigButton_.getRight() + 1, divTop, divBot);
+        g.drawVerticalLine(swingSlotRect_.getX() - 1, divTop, divBot);
     }
 
-    g.setFont(Typography::bold(10.5f));
-    g.setColour(Palette::tone(0xffe8e8f2));
-    g.drawText(startStr, loopBoxX + 42, barY + 1, 58, 16, juce::Justification::centred);
-    g.drawText(endStr, loopBoxX + 42, barY + 17, 58, 16, juce::Justification::centred);
+    // ------------------------------------------------------------------
+    // Zone 2 (Center): 5-Button Transport Capsule + Unified Position/Loop LCD
+    // ------------------------------------------------------------------
+    if (!transportPillRect_.isEmpty())
+        drawMetallicCapsule(transportPillRect_);
 
-    // 5. Mode button is self-drawn
-    const int modeBtnX = loopBoxX + 104 + 6;
+    if (!lcdRect_.isEmpty())
+    {
+        drawRecessedLcd(lcdRect_);
 
-    // 6. Tempo LCD Box
-    const int tempoBoxX = modeBtnX + 68 + 6;
-    const auto tempoBox = juce::Rectangle<int>(tempoBoxX, barY, 66, barH);
-    drawRecessedLcd(tempoBox);
+        // Inline BARS / TIME clickable chip
+        const auto chipF = modeChipRect_.toFloat().reduced(1.0f, 7.0f);
+        g.setColour(Palette::ink().withAlpha(0.08f));
+        g.fillRoundedRectangle(chipF, 3.0f);
+        g.setColour(Palette::ink().withAlpha(0.16f));
+        g.drawRoundedRectangle(chipF, 3.0f, 0.8f);
+        g.setFont(Typography::bold(8.5f));
+        g.setColour(Palette::textDim.brighter(0.15f));
+        g.drawText(showSeconds_ ? "TIME" : "BARS", modeChipRect_, juce::Justification::centred);
 
-    g.setFont(Typography::bold(9.0f));
-    g.setColour(Palette::textDim);
-    g.drawText("BPM", tempoBoxX + 4, barY + 2, 42, 11, juce::Justification::centred);
+        // Divider before compact Loop range readout
+        g.setColour(Palette::ink().withAlpha(0.12f));
+        g.drawVerticalLine(loopRangeRect_.getX(),
+                           static_cast<float>(lcdRect_.getY() + 5),
+                           static_cast<float>(lcdRect_.getBottom() - 5));
 
-    g.setColour(Palette::tone(0xff2c2c34));
-    g.drawVerticalLine(tempoBoxX + 46, static_cast<float>(barY + 2), static_cast<float>(barY + barH - 2));
+        g.setFont(Typography::bold(8.5f));
+        g.setColour(isLooping_ ? Palette::accent : Palette::textDim);
+        g.drawText("LOOP", loopRangeRect_.getX() + 2, lcdRect_.getY() + 2, loopRangeRect_.getWidth() - 4, 10,
+                   juce::Justification::centred);
 
-    // 7. Metronome metallic capsule
-    const int metroBoxX = tempoBoxX + 66 + 6;
-    drawMetallicCapsule(juce::Rectangle<int>(metroBoxX, barY, 36, barH));
+        juce::String rangeStr;
+        if (loopIsBars_)
+        {
+            rangeStr = juce::String(loopStart_ + 1) + "-" + juce::String(loopEnd_ + 1);
+        }
+        else
+        {
+            const int spb = song_.stepsPerBar();
+            const int sBar = (loopStart_ / spb) + 1;
+            const int eBar = (loopEnd_ / spb) + 1;
+            rangeStr = juce::String(sBar) + "-" + juce::String(eBar);
+        }
 
-    // 8. Time Signature is drawn by timeSigButton_
-    const int timeSigX = metroBoxX + 36 + 6;
+        g.setFont(Typography::bold(11.5f));
+        g.setColour(isLooping_ ? Palette::tone(0xffeef2f7) : Palette::textDim.brighter(0.12f));
+        g.drawText(rangeStr, loopRangeRect_.getX() + 2, lcdRect_.getY() + 13, loopRangeRect_.getWidth() - 4, 18,
+                   juce::Justification::centred);
+    }
 
-    // 9. Swing / Groove LCD box
-    const int swingBoxX = timeSigX + 32 + 6;
-    constexpr int swingBoxW = 108;
-    drawRecessedLcd(juce::Rectangle<int>(swingBoxX, barY, swingBoxW, barH));
-
-    g.setFont(Typography::bold(9.5f));
-    const bool hasSwing = song_.swing() > 0.001;
-    g.setColour(hasSwing ? Palette::accent : Palette::textDim);
-    g.drawText("Swing", swingBoxX + 4, barY + 2, 42, 10, juce::Justification::centred);
-
-    g.setColour(Palette::tone(0xff2c2c34));
-    g.drawVerticalLine(swingBoxX + 48, static_cast<float>(barY + 2), static_cast<float>(barY + barH - 2));
+    // ------------------------------------------------------------------
+    // Zone 3 (Right): Click Capsule (Metronome + Pre-count)
+    // ------------------------------------------------------------------
+    if (!clickPillRect_.isEmpty())
+        drawMetallicCapsule(clickPillRect_);
 }
 
 void TransportBar::resized()
 {
-    constexpr int totalW = 1022;
     constexpr int barY = 7;
     constexpr int barH = 34;
+    constexpr int kMargin = 12;
+    const int w = getWidth();
 
-    const int startX = (getWidth() >= totalW + 24) ? std::max(12, (getWidth() - totalW) / 2) : 8;
+    // Zone 1 (Left): Musical Context Pill (BPM | 4/4 | Key | Swing)
+    constexpr int kBpmW = 54;
+    constexpr int kTimeSigW = 34;
+    constexpr int kKeyW = 76;
+    constexpr int kSwingW = 52;
+    constexpr int kMusicW = kBpmW + 1 + kTimeSigW + 1 + kKeyW + 1 + kSwingW + 6;
+    musicPillRect_ = {kMargin, barY, kMusicW, barH};
 
-    // Unified Metallic Transport Cluster (Screenshot 2 order: |◀  ▶  ●  ■  Loop  1234)
-    int btnX = startX + 1;
-    constexpr int btnW = 36;
+    int mx = musicPillRect_.getX() + 3;
+    bpmSlotRect_ = {mx, barY, kBpmW, barH};
+    if (tempoLabel_ != nullptr)
+        tempoLabel_->setBounds(mx, barY + 12, kBpmW, barH - 13);
+    mx += kBpmW + 1;
 
-    rewindButton_.setBounds(btnX, barY + 1, btnW, barH - 2);
-    rewindButton_.setBorderSides(false, true);
-    btnX += btnW;
+    timeSigButton_.setBounds(mx, barY + 1, kTimeSigW, barH - 2);
+    mx += kTimeSigW + 1;
 
-    playButton_.setBounds(btnX, barY + 1, btnW, barH - 2);
-    playButton_.setBorderSides(false, true);
-    btnX += btnW;
+    keyCombo_.setBounds(mx, barY + 3, kKeyW, barH - 6);
+    mx += kKeyW + 1;
 
-    recordButton_.setBounds(btnX, barY + 1, btnW, barH - 2);
-    recordButton_.setBorderSides(false, true);
-    btnX += btnW;
+    swingSlotRect_ = {mx, barY, kSwingW, barH};
+    if (swingLabel_ != nullptr)
+        swingLabel_->setBounds(mx, barY + 12, kSwingW, barH - 13);
 
-    stopButton_.setBounds(btnX, barY + 1, btnW, barH - 2);
-    stopButton_.setBorderSides(false, true);
-    btnX += btnW;
+    // Zone 3 (Right): Click Capsule (Metronome | Pre-count) + Compact Status LCD
+    constexpr int kPerfW = 96;
+    constexpr int kClickBtnW = 36;
+    constexpr int kClickPillW = kClickBtnW * 2 + 2;
+    constexpr int kRightGap = 8;
 
-    loopButton_.setBounds(btnX, barY + 1, btnW, barH - 2);
-    loopButton_.setBorderSides(false, true);
-    btnX += btnW;
+    const int perfX = std::max(kMargin, w - kMargin - kPerfW);
+    if (performanceIndicator_ != nullptr)
+        performanceIndicator_->setBounds(perfX, barY, kPerfW, barH);
 
-    countInButton_.setBounds(btnX, barY + 1, btnW, barH - 2);
+    const int clickX = perfX - kRightGap - kClickPillW;
+    clickPillRect_ = {clickX, barY, kClickPillW, barH};
+    metroButton_.setBounds(clickX + 1, barY + 1, kClickBtnW, barH - 2);
+    metroButton_.setBorderSides(false, true);
+    countInButton_.setBounds(clickX + 1 + kClickBtnW, barY + 1, kClickBtnW, barH - 2);
     countInButton_.setBorderSides(false, false);
 
-    // Position LCD label
-    const int posBoxX = startX + 218 + 10;
-    positionLabel_.setBounds(posBoxX + 4, barY + 1, 114, barH - 2);
+    // Zone 2 (Center): 5-Button Transport Capsule + Unified Position/Loop LCD
+    constexpr int kTransBtnW = 36;
+    constexpr int kPlayBtnW = 40;
+    constexpr int kTransPillW = kTransBtnW * 4 + kPlayBtnW + 2;
+    constexpr int kLcdGap = 10;
+    constexpr int kLcdW = 240;
+    constexpr int kCenterTotalW = kTransPillW + kLcdGap + kLcdW;
 
-    // Loop box + Mode button
-    const int loopBoxX = posBoxX + 122 + 6;
-    const int modeBtnX = loopBoxX + 104 + 6;
-    modeButton_.setBounds(modeBtnX, barY, 68, barH);
+    const int minCenterX = musicPillRect_.getRight() + 12;
+    const int maxCenterX = std::max(minCenterX, clickPillRect_.getX() - 12 - kCenterTotalW);
+    const int centerX = std::clamp((w - kCenterTotalW) / 2, minCenterX, maxCenterX);
 
-    // Tempo controls
-    const int tempoBoxX = modeBtnX + 68 + 6;
-    tempoLabel_.setBounds(tempoBoxX + 2, barY + 13, 44, barH - 14);
-    tempoUp_.setBounds(tempoBoxX + 47, barY + 1, 18, 16);
-    tempoDown_.setBounds(tempoBoxX + 47, barY + 17, 18, 16);
+    transportPillRect_ = {centerX, barY, kTransPillW, barH};
+    int tx = centerX + 1;
 
-    // Metronome
-    const int metroBoxX = tempoBoxX + 66 + 6;
-    metroButton_.setBounds(metroBoxX + 1, barY + 1, 34, barH - 2);
+    rewindButton_.setBounds(tx, barY + 1, kTransBtnW, barH - 2);
+    rewindButton_.setBorderSides(false, true);
+    tx += kTransBtnW;
 
-    // Time Signature
-    const int timeSigX = metroBoxX + 36 + 6;
-    timeSigButton_.setBounds(timeSigX, barY, 32, barH);
+    stopButton_.setBounds(tx, barY + 1, kTransBtnW, barH - 2);
+    stopButton_.setBorderSides(false, true);
+    tx += kTransBtnW;
 
-    // Swing controls
-    const int swingBoxX = timeSigX + 32 + 6;
-    if (swingLabel_ != nullptr)
-        swingLabel_->setBounds(swingBoxX + 2, barY + 13, 44, barH - 14);
+    playButton_.setBounds(tx, barY + 1, kPlayBtnW, barH - 2);
+    playButton_.setBorderSides(false, true);
+    tx += kPlayBtnW;
+
+    recordButton_.setBounds(tx, barY + 1, kTransBtnW, barH - 2);
+    recordButton_.setBorderSides(false, true);
+    tx += kTransBtnW;
+
+    loopButton_.setBounds(tx, barY + 1, kTransBtnW, barH - 2);
+    loopButton_.setBorderSides(false, false);
+
+    const int lcdX = transportPillRect_.getRight() + kLcdGap;
+    lcdRect_ = {lcdX, barY, kLcdW, barH};
+    positionLabel_.setBounds(lcdX + 4, barY + 1, 128, barH - 2);
+    modeChipRect_ = {lcdX + 132, barY, 38, barH};
+    loopRangeRect_ = {lcdX + 174, barY, kLcdW - 174, barH};
+
+    // Retired standalone controls kept hidden
+    modeButton_.setVisible(false);
+    tempoUp_.setVisible(false);
+    tempoDown_.setVisible(false);
     if (swingSlider_ != nullptr)
-        swingSlider_->setBounds(swingBoxX + 51, barY + 7, 52, barH - 14);
-
-    // Master Key selector
-    const int keyBoxX = swingBoxX + 108 + 6;
-    keyCombo_.setBounds(keyBoxX, barY, 90, barH);
-
-    // Unified Status LCD (CPU Performance + MIDI Activity LED)
-    const int perfBoxX = keyBoxX + 90 + 6;
-    if (performanceIndicator_ != nullptr)
-        performanceIndicator_->setBounds(perfBoxX, barY, 96, barH);
-
-    // Separate MIDI box retired (merged into Status LCD)
+        swingSlider_->setVisible(false);
     if (midiIndicator_ != nullptr)
         midiIndicator_->setVisible(false);
 }

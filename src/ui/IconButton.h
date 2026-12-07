@@ -27,6 +27,7 @@ public:
         Redo,
         New,
         Save,
+        SaveAs,
         Open,
         Export,
         Settings,

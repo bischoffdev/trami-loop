@@ -1340,16 +1340,34 @@ public:
             juce::Graphics::ScopedSaveState ss(g);
             g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, cx, b.getCentreY() + 10.0f));
             g.setFont(Typography::bold(11.0f));
-            g.setColour(highlighted ? Palette::text : Palette::textDim);
+            g.setColour((highlighted || externalHighlight_) ? Palette::text : Palette::textDim);
             const int span = std::max(80, getHeight() - 40);
             g.drawText(joined, static_cast<int>(cx) - span / 2, static_cast<int>(b.getCentreY() + 10.0f) - 10,
                        span, 20, juce::Justification::centred, true);
+        }
+
+        if (externalHighlight_)
+        {
+            g.setColour(Palette::accent.withAlpha(0.28f));
+            g.fillRect(b);
+            g.setColour(Palette::accent);
+            g.drawRect(b.reduced(1.0f), 2.0f);
+        }
+    }
+
+    void setExternalHighlight(bool h)
+    {
+        if (externalHighlight_ != h)
+        {
+            externalHighlight_ = h;
+            repaint();
         }
     }
 
 private:
     Edge edge_;
     juce::StringArray labels_;
+    bool externalHighlight_ = false;
 };
 
 PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchCache)
@@ -1375,8 +1393,17 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     addAndMakeVisible(openProjectButton_);
 
+    saveButton_.setFlat(true);
+    saveButton_.setTooltip("Save Project (Cmd+S)");
+    saveButton_.onClick = [this]()
+    {
+        if (onSaveProject_)
+            onSaveProject_();
+    };
+    addAndMakeVisible(saveButton_);
+
     saveAsButton_.setFlat(true);
-    saveAsButton_.setTooltip("Save Project (Cmd+S)");
+    saveAsButton_.setTooltip("Save Project As... (Cmd+Shift+S)");
     saveAsButton_.onClick = [this]()
     {
         if (onSaveProjectAs_)
@@ -1464,8 +1491,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
 
     // Kept hidden (merged into + Track menu)
     addMidiTrackButton_.setVisible(false);
-    openProjectButton_.setVisible(false);
-    saveAsButton_.setVisible(false);
 
     // Compact Options menu button (Auto-Crossfade, Envelope Lock, Ripple Edit, Waveform Scale)
     optionsButton_.setButtonText("Options " + juce::String::fromUTF8("\xe2\x96\xbe"));
@@ -1967,7 +1992,18 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             if (dockPanel_ != nullptr)
                 dockPanel_->refreshFromModel();
         });
-    trackHeaders_->setOnDuplicateTrack([this](int track) { duplicateTrack(track); });
+    trackHeaders_->setOnDuplicateTrack([this](int track) { duplicateTrack(track, false); });
+    trackHeaders_->setOnDuplicateTrackShared([this](int track) { duplicateTrack(track, true); });
+    trackHeaders_->setOnTrackMidiRoutingChanged([this](int /*track*/)
+    {
+        if (auto* pat = song_.findPattern(currentPattern_))
+            engine_.pluginHost().syncFromPattern(*pat);
+        syncAllTrackMixes();
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
+        publishSnapshotQuick();
+        republish();
+    });
     trackHeaders_->setOnDeleteTrack([this](int track) { deleteTrack(track); });
     trackHeaders_->setOnMoveTrack([this](int from, int to) { moveTrack(from, to); });
     trackHeaders_->setOnTrackProperties(
@@ -2075,6 +2111,44 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     addAndMakeVisible(trackHeadersViewport_.get());
 
     grid_ = std::make_unique<PatternGrid>(song_, stretchCache_, currentPattern_, *this);
+    grid_->onOnboardingExplorerHover = [this](bool hovered)
+    {
+        if (dockPanel_ != nullptr)
+        {
+            dockPanel_->setTabHighlighted(BottomDockPanel::Tab::Explorer, hovered);
+            const auto zone = dockPanel_->tabZone(BottomDockPanel::Tab::Explorer);
+            if (leftDockOpenBtn_ != nullptr)
+                leftDockOpenBtn_->setExternalHighlight(hovered && zone == BottomDockPanel::DockZone::Left && !showLeftDock_);
+            if (rightDockOpenBtn_ != nullptr)
+                rightDockOpenBtn_->setExternalHighlight(hovered && zone == BottomDockPanel::DockZone::Right && !showRightDock_);
+        }
+    };
+    grid_->onOnboardingExplorerClicked = [this]()
+    {
+        if (dockPanel_ != nullptr)
+        {
+            dockPanel_->setTabHighlighted(BottomDockPanel::Tab::Explorer, false);
+            if (leftDockOpenBtn_ != nullptr) leftDockOpenBtn_->setExternalHighlight(false);
+            if (rightDockOpenBtn_ != nullptr) rightDockOpenBtn_->setExternalHighlight(false);
+            dockPanel_->revealTab(BottomDockPanel::Tab::Explorer);
+            resized();
+        }
+    };
+    grid_->onOnboardingAddTrackHover = [this](bool hovered)
+    {
+        if (highlightAddTrackBtn_ != hovered)
+        {
+            highlightAddTrackBtn_ = hovered;
+            repaint(addTrackButton_.getBounds().expanded(6));
+        }
+    };
+    grid_->onOnboardingAddTrackClicked = [this]()
+    {
+        highlightAddTrackBtn_ = false;
+        repaint(addTrackButton_.getBounds().expanded(6));
+        if (addTrackButton_.onClick)
+            addTrackButton_.onClick();
+    };
     trackHeaders_->setTrackHeight(grid_->trackHeight());
     setActiveTool(PatternGrid::EditTool::Select);
 
@@ -2753,7 +2827,7 @@ void PatternView::addMidiTrack()
     republish();
     resized();
     if (onShowToast_)
-        onShowToast_("Added MIDI track — click INST to load a VST3/AU instrument");
+        onShowToast_("Added MIDI track - click + Instrument to load a VST3/AU instrument");
 }
 
 void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
@@ -2765,11 +2839,19 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
     if (!trk.isMidi())
         return;
 
-    // If an instrument is already loaded and Shift wasn't held, open/toggle its native GUI
-    if (trk.instrument.has_value() && !forcePicker)
+    // If an instrument is already loaded (own or shared) and Shift wasn't held, open/toggle its native GUI
+    if (!forcePicker)
     {
-        if (engine_.pluginHost().openInstrumentEditor(track, true))
-            return;
+        const int hostIdx = (trk.instrumentTargetTrack >= 0 &&
+                             trk.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
+                             trk.instrumentTargetTrack != track)
+                                ? trk.instrumentTargetTrack
+                                : track;
+        if (pat->tracks[static_cast<std::size_t>(hostIdx)].instrument.has_value())
+        {
+            if (engine_.pluginHost().openInstrumentEditor(hostIdx, true))
+                return;
+        }
     }
 
     const auto instruments = engine_.pluginHost().availableInstrumentPlugins();
@@ -2777,7 +2859,7 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
     menu.addSectionHeader("VST3 / AudioUnit Instruments");
     if (instruments.isEmpty())
     {
-        menu.addItem(1, "No instruments cached yet — Scan Plugins...", true, false);
+        menu.addItem(1, "No instruments cached yet - Scan Plugins...", true, false);
     }
     else
     {
@@ -2855,6 +2937,7 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
             slot.format = desc.pluginFormatName.toStdString();
             slot.fileOrIdentifier = desc.fileOrIdentifier.toStdString();
             slot.identifierString = desc.createIdentifierString().toStdString();
+            song_.setTrackInstrumentTarget(currentPattern_, track, -1);
             song_.setTrackInstrument(currentPattern_, track, slot);
             engine_.sequencer().setSelectedTrack(track);
             engine_.pluginHost().syncFromPattern(*p);
@@ -2868,12 +2951,20 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
     });
 }
 
-void PatternView::duplicateTrack(int track)
+void PatternView::duplicateTrack(int track, bool shareInstrument)
 {
     if (onPushUndo_)
         onPushUndo_();
-    if (song_.duplicateTrackInPattern(currentPattern_, track) >= 0)
+    if (!shareInstrument)
     {
+        if (auto* pat = song_.findPattern(currentPattern_))
+            engine_.pluginHost().captureStatesIntoPattern(*pat);
+    }
+    if (song_.duplicateTrackInPattern(currentPattern_, track, shareInstrument) >= 0)
+    {
+        if (auto* pat = song_.findPattern(currentPattern_))
+            engine_.pluginHost().syncFromPattern(*pat);
+        syncAllTrackMixes();
         trackHeaders_->updateFromModel();
         if (dockPanel_ != nullptr)
             dockPanel_->refreshFromModel();
@@ -3830,6 +3921,8 @@ void PatternView::autoAdjustPatternLength()
 
 void PatternView::clipEnvelopeChanged(ClipId clipId, float gain, float fadeInSteps, float fadeOutSteps)
 {
+    if (const Clip* c = song_.findClip(currentPattern_, clipId); c == nullptr || c->isMidi())
+        return;
     if (onPushUndo_)
         onPushUndo_();
     song_.setClipEnvelope(currentPattern_, clipId, gain, fadeInSteps, fadeOutSteps);
@@ -3840,6 +3933,8 @@ void PatternView::clipEnvelopeChanged(ClipId clipId, float gain, float fadeInSte
 
 void PatternView::clipVolumeEnvelopeChanged(ClipId clipId, std::vector<EnvelopePoint> points)
 {
+    if (const Clip* c = song_.findClip(currentPattern_, clipId); c == nullptr || c->isMidi())
+        return;
     if (onPushUndo_)
         onPushUndo_();
     song_.setClipVolumeEnvelope(currentPattern_, clipId, std::move(points));
@@ -3850,6 +3945,8 @@ void PatternView::clipVolumeEnvelopeChanged(ClipId clipId, std::vector<EnvelopeP
 
 void PatternView::clipPanEnvelopeChanged(ClipId clipId, std::vector<EnvelopePoint> points)
 {
+    if (const Clip* c = song_.findClip(currentPattern_, clipId); c == nullptr || c->isMidi())
+        return;
     if (onPushUndo_)
         onPushUndo_();
     song_.setClipPanEnvelope(currentPattern_, clipId, std::move(points));
@@ -4301,14 +4398,21 @@ void PatternView::envelopeLockToggleRequested()
 
 void PatternView::clipsReverseRequested(const std::vector<ClipId>& clipIds)
 {
-    if (clipIds.empty())
+    std::vector<ClipId> audioClipIds;
+    audioClipIds.reserve(clipIds.size());
+    for (auto cid : clipIds)
+    {
+        if (const Clip* c = song_.findClip(currentPattern_, cid); c != nullptr && !c->isMidi())
+            audioClipIds.push_back(cid);
+    }
+    if (audioClipIds.empty())
         return;
 
     if (onPushUndo_)
         onPushUndo_();
 
     bool anyReversed = false;
-    for (auto cid : clipIds)
+    for (auto cid : audioClipIds)
     {
         const bool current = song_.isClipReversed(currentPattern_, cid);
         song_.setClipReversed(currentPattern_, cid, !current);
@@ -4318,7 +4422,7 @@ void PatternView::clipsReverseRequested(const std::vector<ClipId>& clipIds)
 
     if (onShowToast_)
     {
-        const int count = static_cast<int>(clipIds.size());
+        const int count = static_cast<int>(audioClipIds.size());
         if (count == 1)
             onShowToast_(anyReversed ? "Clip reversed" : "Clip restored to normal direction");
         else
@@ -4333,14 +4437,21 @@ void PatternView::clipsReverseRequested(const std::vector<ClipId>& clipIds)
 
 void PatternView::clipsTransposeDelta(const std::vector<ClipId>& clipIds, int deltaSemitones)
 {
-    if (clipIds.empty())
+    std::vector<ClipId> audioClipIds;
+    audioClipIds.reserve(clipIds.size());
+    for (auto cid : clipIds)
+    {
+        if (const Clip* c = song_.findClip(currentPattern_, cid); c != nullptr && !c->isMidi())
+            audioClipIds.push_back(cid);
+    }
+    if (audioClipIds.empty())
         return;
 
     if (onPushUndo_)
         onPushUndo_();
 
     int lastTranspose = 0;
-    for (auto cid : clipIds)
+    for (auto cid : audioClipIds)
     {
         const int cur = song_.clipTranspose(currentPattern_, cid);
         const int next = std::clamp(cur + deltaSemitones, -48, 48);
@@ -4350,7 +4461,7 @@ void PatternView::clipsTransposeDelta(const std::vector<ClipId>& clipIds, int de
 
     if (onShowToast_)
     {
-        const int count = static_cast<int>(clipIds.size());
+        const int count = static_cast<int>(audioClipIds.size());
         if (count == 1)
             onShowToast_(juce::String::formatted("Transpose: %+d st", lastTranspose));
         else
@@ -4365,19 +4476,26 @@ void PatternView::clipsTransposeDelta(const std::vector<ClipId>& clipIds, int de
 
 void PatternView::clipsTransposeSet(const std::vector<ClipId>& clipIds, int semitones)
 {
-    if (clipIds.empty())
+    std::vector<ClipId> audioClipIds;
+    audioClipIds.reserve(clipIds.size());
+    for (auto cid : clipIds)
+    {
+        if (const Clip* c = song_.findClip(currentPattern_, cid); c != nullptr && !c->isMidi())
+            audioClipIds.push_back(cid);
+    }
+    if (audioClipIds.empty())
         return;
 
     if (onPushUndo_)
         onPushUndo_();
 
     const int target = std::clamp(semitones, -48, 48);
-    for (auto cid : clipIds)
+    for (auto cid : audioClipIds)
         song_.setClipTranspose(currentPattern_, cid, target);
 
     if (onShowToast_)
     {
-        const int count = static_cast<int>(clipIds.size());
+        const int count = static_cast<int>(audioClipIds.size());
         if (count == 1)
             onShowToast_(juce::String::formatted("Transpose: %+d st", target));
         else
@@ -4582,6 +4700,7 @@ void PatternView::copySelectedClip()
                 const double span = grid_->clipSpan(c, t);
                 ClipboardClipItem item;
                 item.sampleId = c.sampleId;
+                item.isMidi = c.isMidi() || track.isMidi();
                 item.sourceTrackIndex = t;
                 item.sourceTrackName = track.name;
                 item.sourceTrackSampleId = track.sampleId;
@@ -4596,6 +4715,8 @@ void PatternView::copySelectedClip()
                 item.volumeEnvelope = c.volumeEnvelope;
                 item.panEnvelope = c.panEnvelope;
                 item.fxChain = c.fxChain;
+                item.midiNotes = c.midiNotes;
+                item.midiCC = c.midiCC;
                 item.originalStartStep = c.startStep;
                 item.span = span;
 
@@ -4870,11 +4991,30 @@ void PatternView::pasteClip(int targetTrack, int targetStep)
 
         const double destStep = std::max(0.0, computeDestStep(item));
 
-        auto newClipId =
-            song_.placeClip(currentPattern_, destTrack, item.sampleId, destStep, item.lengthSteps, item.offsetSteps);
+        std::optional<ClipId> newClipId;
+        if (item.isMidi)
+        {
+            const double effLen = item.lengthSteps > 0.0
+                                      ? item.lengthSteps
+                                      : (item.span > 0.0 ? item.span : static_cast<double>(song_.stepsPerBar()));
+            newClipId = song_.placeMidiClip(currentPattern_, destTrack, destStep, effLen);
+            if (newClipId.has_value())
+            {
+                if (item.offsetSteps > 0.0)
+                    song_.resizeClip(currentPattern_, *newClipId, destStep, effLen, item.offsetSteps);
+                if (!item.midiNotes.empty())
+                    song_.setClipMidiNotes(currentPattern_, *newClipId, item.midiNotes);
+                if (!item.midiCC.empty())
+                    song_.setClipMidiCC(currentPattern_, *newClipId, item.midiCC);
+            }
+        }
+        else
+        {
+            newClipId = song_.placeClip(currentPattern_, destTrack, item.sampleId, destStep, item.lengthSteps, item.offsetSteps);
+        }
         if (newClipId.has_value())
         {
-            if (item.reversed)
+            if (!item.isMidi && item.reversed)
                 song_.setClipReversed(currentPattern_, *newClipId, true);
             song_.setClipEnvelope(currentPattern_, *newClipId, item.gain, item.fadeInSteps, item.fadeOutSteps);
             if (item.transposeSemitones != 0)
@@ -4992,11 +5132,31 @@ void PatternView::duplicateSelectedClip()
         if (destStep >= pat->lengthSteps())
             continue;
 
-        auto newClipId = song_.placeClip(currentPattern_, item.sourceTrackIndex, item.sampleId, destStep,
-                                         item.lengthSteps, item.offsetSteps);
+        std::optional<ClipId> newClipId;
+        if (item.isMidi)
+        {
+            const double effLen = item.lengthSteps > 0.0
+                                      ? item.lengthSteps
+                                      : (item.span > 0.0 ? item.span : static_cast<double>(song_.stepsPerBar()));
+            newClipId = song_.placeMidiClip(currentPattern_, item.sourceTrackIndex, destStep, effLen);
+            if (newClipId.has_value())
+            {
+                if (item.offsetSteps > 0.0)
+                    song_.resizeClip(currentPattern_, *newClipId, destStep, effLen, item.offsetSteps);
+                if (!item.midiNotes.empty())
+                    song_.setClipMidiNotes(currentPattern_, *newClipId, item.midiNotes);
+                if (!item.midiCC.empty())
+                    song_.setClipMidiCC(currentPattern_, *newClipId, item.midiCC);
+            }
+        }
+        else
+        {
+            newClipId = song_.placeClip(currentPattern_, item.sourceTrackIndex, item.sampleId, destStep,
+                                        item.lengthSteps, item.offsetSteps);
+        }
         if (newClipId.has_value())
         {
-            if (item.reversed)
+            if (!item.isMidi && item.reversed)
                 song_.setClipReversed(currentPattern_, *newClipId, true);
             song_.setClipEnvelope(currentPattern_, *newClipId, item.gain, item.fadeInSteps, item.fadeOutSteps);
             if (item.transposeSemitones != 0)
@@ -5050,8 +5210,13 @@ void PatternView::clipDuplicatedTo(ClipId clipId, int track, double startStep)
     if (clip == nullptr)
         return;
 
+    // Copy clip data by value before mutating pattern/clips vectors
+    const Clip srcClip = *clip;
+    const bool isMidiClip = srcClip.isMidi();
+    const double effLen = srcClip.lengthSteps > 0.0 ? srcClip.lengthSteps : static_cast<double>(song_.stepsPerBar());
+
     const int neededBars = std::max(
-        1, static_cast<int>(std::ceil(((startStep + clip->lengthSteps) - 1e-4) / static_cast<double>(kStepsPerBar))));
+        1, static_cast<int>(std::ceil(((startStep + effLen) - 1e-4) / static_cast<double>(kStepsPerBar))));
     if (neededBars > pat->lengthBars)
     {
         song_.setPatternLength(currentPattern_, neededBars);
@@ -5061,11 +5226,38 @@ void PatternView::clipDuplicatedTo(ClipId clipId, int track, double startStep)
     if (onPushUndo_)
         onPushUndo_();
 
-    auto newClipId =
-        song_.placeClip(currentPattern_, track, clip->sampleId, startStep, clip->lengthSteps, clip->offsetSteps);
+    std::optional<ClipId> newClipId;
+    if (isMidiClip)
+    {
+        newClipId = song_.placeMidiClip(currentPattern_, track, startStep, effLen);
+        if (newClipId.has_value())
+        {
+            if (srcClip.offsetSteps > 0.0)
+                song_.resizeClip(currentPattern_, *newClipId, startStep, effLen, srcClip.offsetSteps);
+            if (!srcClip.midiNotes.empty())
+                song_.setClipMidiNotes(currentPattern_, *newClipId, srcClip.midiNotes);
+            if (!srcClip.midiCC.empty())
+                song_.setClipMidiCC(currentPattern_, *newClipId, srcClip.midiCC);
+        }
+    }
+    else
+    {
+        newClipId = song_.placeClip(currentPattern_, track, srcClip.sampleId, startStep, srcClip.lengthSteps, srcClip.offsetSteps);
+    }
+
     if (newClipId.has_value())
     {
-        song_.setClipEnvelope(currentPattern_, *newClipId, clip->gain, clip->fadeInSteps, clip->fadeOutSteps);
+        if (!isMidiClip && srcClip.reversed)
+            song_.setClipReversed(currentPattern_, *newClipId, true);
+        song_.setClipEnvelope(currentPattern_, *newClipId, srcClip.gain, srcClip.fadeInSteps, srcClip.fadeOutSteps);
+        if (srcClip.transposeSemitones != 0)
+            song_.setClipTranspose(currentPattern_, *newClipId, srcClip.transposeSemitones);
+        if (!srcClip.volumeEnvelope.empty())
+            song_.setClipVolumeEnvelope(currentPattern_, *newClipId, srcClip.volumeEnvelope);
+        if (!srcClip.panEnvelope.empty())
+            song_.setClipPanEnvelope(currentPattern_, *newClipId, srcClip.panEnvelope);
+        if (!srcClip.fxChain.empty())
+            song_.setClipFxChain(currentPattern_, *newClipId, srcClip.fxChain);
         pasteTargetTrack_ = track;
         pasteTargetStep_ = juce::roundToInt(startStep);
         autoAdjustPatternLength();
@@ -5866,6 +6058,18 @@ void PatternView::paint(juce::Graphics& g)
         g.drawVerticalLine(sx, 10.0f, static_cast<float>(kToolbarHeight - 10));
 }
 
+void PatternView::paintOverChildren(juce::Graphics& g)
+{
+    if (highlightAddTrackBtn_ && addTrackButton_.isVisible())
+    {
+        const auto r = addTrackButton_.getBounds().toFloat().expanded(2.0f);
+        g.setColour(Palette::accent.withAlpha(0.26f));
+        g.fillRoundedRectangle(r, 5.0f);
+        g.setColour(Palette::accent);
+        g.drawRoundedRectangle(r, 5.0f, 2.2f);
+    }
+}
+
 void PatternView::resized()
 {
     constexpr int kToolbarHeight = 42;
@@ -5881,37 +6085,54 @@ void PatternView::resized()
         return pill.reduced(3, 2);
     };
 
-    // Group 1: Icon-only Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
+    // Group 0: Project File Actions (Open / Save / Save As)
     {
-        constexpr int kToolW = 32;
-        auto g = makeTrough(kToolW * 4 + 3);
-        selectToolButton_.setBounds(g.removeFromLeft(kToolW));
+        constexpr int kOpenW = 60;
+        constexpr int kSaveW = 58;
+        constexpr int kSaveAsW = 74;
+        auto g = makeTrough(kOpenW + 1 + kSaveW + 1 + kSaveAsW);
+        openProjectButton_.setVisible(true);
+        openProjectButton_.setBounds(g.removeFromLeft(kOpenW));
         toolbarGroupRects_.back().dividerXs.push_back(g.getX());
         g.removeFromLeft(1);
-        paintToolButton_.setBounds(g.removeFromLeft(kToolW));
+        saveButton_.setVisible(true);
+        saveButton_.setBounds(g.removeFromLeft(kSaveW));
         toolbarGroupRects_.back().dividerXs.push_back(g.getX());
         g.removeFromLeft(1);
-        eraseToolButton_.setBounds(g.removeFromLeft(kToolW));
-        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
-        g.removeFromLeft(1);
-        splitButton_.setBounds(g.removeFromLeft(kToolW));
+        saveAsButton_.setVisible(true);
+        saveAsButton_.setBounds(g.removeFromLeft(kSaveAsW));
     }
 
-    // Group 2: Actions (Join / Marker)
+    // Group 1: Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
     {
-        auto g = makeTrough(58 + 1 + 68);
-        joinButton_.setBounds(g.removeFromLeft(58));
+        constexpr int kSelectW = 64;
+        constexpr int kPaintW = 58;
+        constexpr int kEraseW = 62;
+        constexpr int kSplitW = 56;
+        auto g = makeTrough(kSelectW + 1 + kPaintW + 1 + kEraseW + 1 + kSplitW);
+        selectToolButton_.setBounds(g.removeFromLeft(kSelectW));
         toolbarGroupRects_.back().dividerXs.push_back(g.getX());
         g.removeFromLeft(1);
+        paintToolButton_.setBounds(g.removeFromLeft(kPaintW));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        eraseToolButton_.setBounds(g.removeFromLeft(kEraseW));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        splitButton_.setBounds(g.removeFromLeft(kSplitW));
+    }
+
+    // Group 2: Marker action (Join remains available via J shortcut and clip right-click menu)
+    {
+        auto g = makeTrough(68);
         markerButton_.setBounds(g.removeFromLeft(68));
     }
+    joinButton_.setVisible(false);
 
     // Group 3: Compact Options dropdown (Edit Modes + Waveform Scale)
     optionsButton_.setBounds(toolbar.removeFromLeft(82).reduced(0, 2));
 
-    // Keep legacy inline controls hidden (accessible via File menu & Options menu)
-    openProjectButton_.setVisible(false);
-    saveAsButton_.setVisible(false);
+    // Keep legacy inline controls hidden (accessible via Options menu)
     autoCrossfadeToggle_.setVisible(false);
     envLockToggle_.setVisible(false);
     rippleEditToggle_.setVisible(false);

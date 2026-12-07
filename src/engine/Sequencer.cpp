@@ -254,6 +254,8 @@ void Sequencer::resetTrackMix() noexcept
         trackMix_[static_cast<std::size_t>(t)].manualLatencySamples.store(0, std::memory_order_relaxed);
         trackMix_[static_cast<std::size_t>(t)].fxLatencySamples.store(0, std::memory_order_relaxed);
         trackMix_[static_cast<std::size_t>(t)].maxClipLatencySamples.store(0, std::memory_order_relaxed);
+        trackMix_[static_cast<std::size_t>(t)].midiOutputChannel.store(0, std::memory_order_relaxed);
+        trackMix_[static_cast<std::size_t>(t)].instrumentTargetTrack.store(-1, std::memory_order_relaxed);
         trackMix_[static_cast<std::size_t>(t)].outputBus.store(-1, std::memory_order_relaxed);
     }
     for (int b = 0; b < kMaxBuses; ++b)
@@ -381,6 +383,8 @@ void Sequencer::syncTrackMixFromSnapshot() noexcept
         trackMix_[t].midiArmed.store(m.midiArmed, std::memory_order_relaxed);
         trackMix_[t].midiMonitor.store(m.midiMonitor, std::memory_order_relaxed);
         trackMix_[t].midiInputChannel.store(m.midiInputChannel, std::memory_order_relaxed);
+        trackMix_[t].midiOutputChannel.store(m.midiOutputChannel, std::memory_order_relaxed);
+        trackMix_[t].instrumentTargetTrack.store(m.instrumentTargetTrack, std::memory_order_relaxed);
         trackMix_[t].outputBus.store(m.outputBus, std::memory_order_relaxed);
     }
 
@@ -1396,7 +1400,22 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
 
             const bool muted = trackMix_[idx].muted.load(std::memory_order_relaxed);
             const bool solo = trackMix_[idx].solo.load(std::memory_order_relaxed);
-            if (muted || (anySolo && !solo))
+            bool soloedChildTargetsMe = false;
+            if (anySolo && !solo)
+            {
+                for (int ot = 0; ot < kMaxTracks; ++ot)
+                {
+                    const auto& otm = trackMix_[static_cast<std::size_t>(ot)];
+                    if (otm.solo.load(std::memory_order_relaxed) &&
+                        !otm.muted.load(std::memory_order_relaxed) &&
+                        otm.instrumentTargetTrack.load(std::memory_order_relaxed) == t)
+                    {
+                        soloedChildTargetsMe = true;
+                        break;
+                    }
+                }
+            }
+            if (muted || (anySolo && !solo && !soloedChildTargetsMe))
             {
                 std::fill_n(tL, n, 0.0f);
                 std::fill_n(tR, n, 0.0f);
@@ -1657,13 +1676,27 @@ void Sequencer::drainLiveMidiInput() noexcept
     const bool recActive = midiRecordingActive_.load(std::memory_order_acquire) && playing_.load(std::memory_order_relaxed);
     const int recTrack = recActive ? midiRecordTargetTrack_.load(std::memory_order_relaxed) : -1;
 
+    auto pushRoutedLiveMidi = [&](int sourceTrack, std::uint8_t status, std::uint8_t d1, std::uint8_t d2) noexcept
+    {
+        if (sourceTrack < 0 || sourceTrack >= kMaxTracks)
+            return;
+        const auto& tm = trackMix_[static_cast<std::size_t>(sourceTrack)];
+        const int target = tm.instrumentTargetTrack.load(std::memory_order_relaxed);
+        const int destTrack = (target >= 0 && target < kMaxTracks) ? target : sourceTrack;
+        const int outCh = tm.midiOutputChannel.load(std::memory_order_relaxed);
+        std::uint8_t outStatus = status;
+        if (outCh >= 1 && outCh <= 16 && (status & 0x80) != 0 && (status & 0xF0) != 0xF0)
+            outStatus = static_cast<std::uint8_t>((status & 0xF0) | ((outCh - 1) & 0x0F));
+        scratch_->pushMidiEvent(destTrack, {0, outStatus, d1, d2});
+    };
+
     LiveMidiMessage msg;
     while (queue->pop(msg))
     {
         const int msgCh = (msg.status & 0x0F) + 1;
         if (msg.targetTrack >= 0 && msg.targetTrack < kMaxTracks)
         {
-            scratch_->pushMidiEvent(msg.targetTrack, {0, msg.status, msg.data1, msg.data2});
+            pushRoutedLiveMidi(msg.targetTrack, msg.status, msg.data1, msg.data2);
             if (recActive && msg.targetTrack == recTrack)
                 pushRecordedMidiEvent({position_, msg.targetTrack, msg.status, msg.data1, msg.data2});
             continue;
@@ -1682,7 +1715,7 @@ void Sequencer::drainLiveMidiInput() noexcept
             const int filterCh = tm.midiInputChannel.load(std::memory_order_relaxed);
             if (filterCh == 0 || filterCh == msgCh)
             {
-                scratch_->pushMidiEvent(t, {0, msg.status, msg.data1, msg.data2});
+                pushRoutedLiveMidi(t, msg.status, msg.data1, msg.data2);
                 if (recActive && t == recTrack)
                 {
                     pushRecordedMidiEvent({position_, t, msg.status, msg.data1, msg.data2});
@@ -1701,7 +1734,7 @@ void Sequencer::drainLiveMidiInput() noexcept
                 {
                     const int filterCh = tm.midiInputChannel.load(std::memory_order_relaxed);
                     if (filterCh == 0 || filterCh == msgCh)
-                        scratch_->pushMidiEvent(sel, {0, msg.status, msg.data1, msg.data2});
+                        pushRoutedLiveMidi(sel, msg.status, msg.data1, msg.data2);
                 }
             }
         }

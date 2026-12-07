@@ -180,6 +180,8 @@ struct PatternTrack
     bool inputStereo = true; ///< True = Stereo input pair (ch, ch+1); False = Mono single channel (ch).
     std::string midiInputDeviceId; ///< Empty = "All MIDI Inputs"; otherwise JUCE MidiDeviceInfo::identifier.
     int midiInputChannel = 0;      ///< 0 = Omni (all channels); 1..16 = filter to specific MIDI channel.
+    int midiOutputChannel = 0;     ///< 0 = Keep note channel (default Ch 1); 1..16 = remap outgoing MIDI to channel 1..16.
+    int instrumentTargetTrack = -1; ///< -1 = own instrument; >= 0 = route MIDI to that track's hosted VST3/AU instrument.
     bool midiMonitor = true;       ///< When true and armed, live MIDI input plays the track's instrument.
     bool drumMode = false;         ///< Remembers whether this MIDI track opens in Drum Editor mode.
     float fxSend = 0.0f; ///< Aux FX send level [0.0 .. 1.0].

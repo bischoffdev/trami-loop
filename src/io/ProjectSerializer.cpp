@@ -443,6 +443,10 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
                 trackObj->setProperty("midiInputDeviceId", juce::String(t.midiInputDeviceId));
             if (t.midiInputChannel != 0)
                 trackObj->setProperty("midiInputChannel", t.midiInputChannel);
+            if (t.midiOutputChannel != 0)
+                trackObj->setProperty("midiOutputChannel", t.midiOutputChannel);
+            if (t.instrumentTargetTrack >= 0)
+                trackObj->setProperty("instrumentTargetTrack", t.instrumentTargetTrack);
             if (!t.midiMonitor)
                 trackObj->setProperty("midiMonitor", false);
             if (t.drumMode)
@@ -858,6 +862,10 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                             trk.midiInputDeviceId = tVar["midiInputDeviceId"].toString().toStdString();
                         if (tVar.hasProperty("midiInputChannel"))
                             trk.midiInputChannel = std::clamp(static_cast<int>(tVar.getProperty("midiInputChannel", 0)), 0, 16);
+                        if (tVar.hasProperty("midiOutputChannel"))
+                            trk.midiOutputChannel = std::clamp(static_cast<int>(tVar.getProperty("midiOutputChannel", 0)), 0, 16);
+                        if (tVar.hasProperty("instrumentTargetTrack"))
+                            trk.instrumentTargetTrack = static_cast<int>(tVar.getProperty("instrumentTargetTrack", -1));
                         if (tVar.hasProperty("midiMonitor"))
                             trk.midiMonitor = static_cast<bool>(tVar.getProperty("midiMonitor", true));
                         if (tVar.hasProperty("drumMode"))

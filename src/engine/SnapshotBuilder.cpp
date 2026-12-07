@@ -183,6 +183,12 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
             ? std::max(0, trk.instrument->latencySamples)
             : 0;
         const int outBus = (trk.outputBus >= 0 && trk.outputBus < snapshot->busCount) ? trk.outputBus : -1;
+        const int instTarget = (trk.isMidi() && trk.instrumentTargetTrack >= 0 &&
+                                trk.instrumentTargetTrack < static_cast<int>(p->tracks.size()) &&
+                                trk.instrumentTargetTrack != static_cast<int>(t) &&
+                                p->tracks[static_cast<std::size_t>(trk.instrumentTargetTrack)].isMidi())
+                                   ? trk.instrumentTargetTrack
+                                   : -1;
         snapshot->trackMixes[t] = {trk.mix.volume, trk.mix.pan, trk.muted, trk.solo,
                                    std::max(0, trk.latencySamples),
                                    instLat + activeChainLatencySamples(trk.fxChain),
@@ -191,6 +197,8 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
                                    trk.isMidi() && trk.armed,
                                    trk.isMidi() && trk.midiMonitor,
                                    trk.midiInputChannel,
+                                   trk.midiOutputChannel,
+                                   instTarget,
                                    outBus};
 
         const bool busSilenced = (!anySolo && anyBusSolo) && (outBus < 0 || !snapshot->busMixes[static_cast<std::size_t>(outBus)].solo);
@@ -246,13 +254,16 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
                     if (onSample >= patternEndSample || offSample <= onSample)
                         continue;
 
-                    const std::uint8_t ch = static_cast<std::uint8_t>(std::clamp<int>(note.channel, 1, 16) - 1);
+                    const int destMidiTrack = (instTarget >= 0) ? instTarget : static_cast<int>(t);
+                    const std::uint8_t ch = (trk.midiOutputChannel >= 1 && trk.midiOutputChannel <= 16)
+                                                ? static_cast<std::uint8_t>(trk.midiOutputChannel - 1)
+                                                : static_cast<std::uint8_t>(std::clamp<int>(note.channel, 1, 16) - 1);
                     const std::uint8_t n = std::min<std::uint8_t>(note.note, 127);
                     const std::uint8_t vel = std::clamp<std::uint8_t>(note.velocity, 1, 127);
 
-                    snapshot->midiEvents.push_back({onSample, static_cast<int>(t),
+                    snapshot->midiEvents.push_back({onSample, destMidiTrack,
                                                     static_cast<std::uint8_t>(0x90 | ch), n, vel});
-                    snapshot->midiEvents.push_back({offSample, static_cast<int>(t),
+                    snapshot->midiEvents.push_back({offSample, destMidiTrack,
                                                     static_cast<std::uint8_t>(0x80 | ch), n, 0});
                 }
 
@@ -264,8 +275,11 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
                     const std::int64_t samplePos = timing.stepToSample(startStep + relStep);
                     if (samplePos >= clipEndSample)
                         continue;
-                    const std::uint8_t ch = static_cast<std::uint8_t>(std::clamp<int>(cc.channel, 1, 16) - 1);
-                    snapshot->midiEvents.push_back({samplePos, static_cast<int>(t),
+                    const int destMidiTrack = (instTarget >= 0) ? instTarget : static_cast<int>(t);
+                    const std::uint8_t ch = (trk.midiOutputChannel >= 1 && trk.midiOutputChannel <= 16)
+                                                ? static_cast<std::uint8_t>(trk.midiOutputChannel - 1)
+                                                : static_cast<std::uint8_t>(std::clamp<int>(cc.channel, 1, 16) - 1);
+                    snapshot->midiEvents.push_back({samplePos, destMidiTrack,
                                                     static_cast<std::uint8_t>(0xB0 | ch),
                                                     std::min<std::uint8_t>(cc.controller, 127),
                                                     std::min<std::uint8_t>(cc.value, 127)});
