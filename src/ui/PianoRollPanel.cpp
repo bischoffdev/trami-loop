@@ -117,7 +117,34 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     };
     addAndMakeVisible(auditionBtn_);
 
+    zoomCorner_.onZoomXChanged = [this](float newZoomX)
+    {
+        const float logMinZ = std::log2(StudioOneZoomCorner::kMinZoomX);
+        const float logMaxZ = std::log2(StudioOneZoomCorner::kMaxZoomX);
+        const float t = std::clamp((std::log2(std::clamp(newZoomX, StudioOneZoomCorner::kMinZoomX, StudioOneZoomCorner::kMaxZoomX)) - logMinZ) / (logMaxZ - logMinZ), 0.0f, 1.0f);
+        const float newPps = std::pow(2.0f, std::log2(4.0f) + t * (std::log2(128.0f) - std::log2(4.0f)));
+        const auto gArea = gridArea();
+        zoomAroundX(newPps, static_cast<float>(gArea.getCentreX()));
+    };
+    zoomCorner_.onZoomYChanged = [this](float newZoomY)
+    {
+        const float t = std::clamp((newZoomY - 1.0f) / 1.5f, 0.0f, 1.0f);
+        const float newRowH = 8.0f + t * (36.0f - 8.0f);
+        const auto gArea = gridArea();
+        zoomAroundY(newRowH, static_cast<float>(gArea.getCentreY()));
+    };
+    zoomCorner_.onResetZoom = [this]()
+    {
+        pixelsPerStep_ = 24.0f;
+        rowHeight_ = 14.0f;
+        centerScrollOnClipNotes();
+        syncZoomCorner();
+        repaint();
+    };
+    addAndMakeVisible(zoomCorner_);
+
     rebuildVisibleRows();
+    syncZoomCorner();
     startTimerHz(30);
 }
 
@@ -960,7 +987,7 @@ int PianoRollPanel::hitTestNote(juce::Point<int> pt, bool& outRightEdge) const
         const auto& n = c->midiNotes[static_cast<std::size_t>(i)];
         if (noteToRow_[n.note] < 0)
             continue;
-        const double absStart = c->startStep + n.startStep;
+        const double absStart = c->startStep + (n.startStep - c->offsetSteps);
         const float x0 = stepToX(absStart);
         const float y0 = noteToY(n.note);
         if (drum)
@@ -1004,7 +1031,7 @@ bool PianoRollPanel::hitTestAnyNote(juce::Point<int> pt, ClipId& outClipId, int&
             const auto& n = cl.midiNotes[static_cast<std::size_t>(i)];
             if (noteToRow_[n.note] < 0)
                 continue;
-            const double absStart = cl.startStep + n.startStep;
+            const double absStart = cl.startStep + (n.startStep - cl.offsetSteps);
             const float x0 = stepToX(absStart);
             const float y0 = noteToY(n.note);
             if (drum)
@@ -1135,6 +1162,10 @@ void PianoRollPanel::resized()
     modeCombo_.setBounds(top.removeFromRight(78));
     top.removeFromRight(8);
     titleLabel_.setBounds(top);
+
+    constexpr int kZoomSize = StudioOneZoomCorner::kSliderLength + StudioOneZoomCorner::kThickness;
+    zoomCorner_.setBounds(getWidth() - kZoomSize, getHeight() - kZoomSize, kZoomSize, kZoomSize);
+    zoomCorner_.toFront(false);
 }
 
 void PianoRollPanel::paint(juce::Graphics& g)
@@ -1340,7 +1371,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
                     const auto& n = cl.midiNotes[static_cast<std::size_t>(i)];
                     if (noteToRow_[n.note] < 0)
                         continue;
-                    const double absStart = cl.startStep + n.startStep;
+                    const double absStart = cl.startStep + (n.startStep - cl.offsetSteps);
                     const float x0 = stepToX(absStart);
                     const float x1 = stepToX(absStart + n.lengthSteps);
                     const float y0 = noteToY(n.note);
@@ -1541,7 +1572,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
             for (int i = 0; i < static_cast<int>(cl.midiNotes.size()); ++i)
             {
                 const auto& n = cl.midiNotes[static_cast<std::size_t>(i)];
-                const float x = stepToX(cl.startStep + n.startStep);
+                const float x = stepToX(cl.startStep + (n.startStep - cl.offsetSteps));
                 if (x < vArea.getX() - 8 || x > vArea.getRight() + 8)
                     continue;
                 const float h = (static_cast<float>(n.velocity) / 127.0f) * maxH;
@@ -1561,6 +1592,7 @@ void PianoRollPanel::zoomAroundX(float newPixelsPerStep, float mouseX)
     const double anchorStep = xToStep(mouseX);
     pixelsPerStep_ = clamped;
     scrollXSteps_ = std::max(0.0, anchorStep - static_cast<double>(mouseX - static_cast<float>(keyStripWidth())) / static_cast<double>(pixelsPerStep_));
+    syncZoomCorner();
     repaint();
 }
 
@@ -1573,7 +1605,22 @@ void PianoRollPanel::zoomAroundY(float newRowHeight, float mouseY)
     const float visibleRows = std::max(1.0f, static_cast<float>(gridArea().getHeight()) / rowHeight_);
     const float maxScroll = std::max(0.0f, static_cast<float>(visibleNotes_.size()) - visibleRows);
     scrollTopRow_ = std::clamp(anchorRow - (mouseY - gridTop) / rowHeight_, 0.0f, maxScroll);
+    syncZoomCorner();
     repaint();
+}
+
+void PianoRollPanel::syncZoomCorner()
+{
+    const float tx = std::clamp((std::log2(std::clamp(pixelsPerStep_, 4.0f, 128.0f)) - std::log2(4.0f)) /
+                                    (std::log2(128.0f) - std::log2(4.0f)),
+                                0.0f, 1.0f);
+    const float logMinZ = std::log2(StudioOneZoomCorner::kMinZoomX);
+    const float logMaxZ = std::log2(StudioOneZoomCorner::kMaxZoomX);
+    const float zx = std::pow(2.0f, logMinZ + tx * (logMaxZ - logMinZ));
+
+    const float ty = std::clamp((rowHeight_ - 8.0f) / (36.0f - 8.0f), 0.0f, 1.0f);
+    const float zy = 1.0f + ty * 1.5f;
+    zoomCorner_.setZoomLevels(zx, zy);
 }
 
 void PianoRollPanel::mouseMove(const juce::MouseEvent& e)
@@ -1719,7 +1766,7 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
             Clip* targetClip = ensureClipForStep(absStep, true);
             if (targetClip == nullptr)
                 return;
-            const double relStep = std::max(0.0, absStep - targetClip->startStep);
+            const double relStep = std::max(0.0, absStep - targetClip->startStep + targetClip->offsetSteps);
             const int note = yToNote(static_cast<float>(pt.y));
             auto notes = targetClip->midiNotes;
             MidiNote n;
@@ -1790,7 +1837,7 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
                 const auto& n = c->midiNotes[static_cast<std::size_t>(i)];
                 if (noteToRow_[n.note] < 0)
                     continue;
-                const double absStart = c->startStep + n.startStep;
+                const double absStart = c->startStep + (n.startStep - c->offsetSteps);
                 const float x0 = stepToX(absStart);
                 const float y0 = noteToY(n.note);
                 juce::Rectangle<float> nr;
@@ -1846,7 +1893,7 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
         Clip* targetClip = ensureClipForStep(absStep, false);
         if (targetClip == nullptr)
             return;
-        const double relStep = std::max(0.0, absStep - targetClip->startStep);
+        const double relStep = std::max(0.0, absStep - targetClip->startStep + targetClip->offsetSteps);
 
         // Avoid duplicate hit at the exact same (step, note)
         for (const auto& existing : targetClip->midiNotes)
@@ -1891,7 +1938,7 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
         {
             if (filterSelection && selectedIndices_.count(i) == 0)
                 continue;
-            const float nx = stepToX(c->startStep + updated[static_cast<std::size_t>(i)].startStep);
+            const float nx = stepToX(c->startStep + (updated[static_cast<std::size_t>(i)].startStep - c->offsetSteps));
             if (nx < minX || nx > maxX)
                 continue;
 
@@ -1968,9 +2015,9 @@ void PianoRollPanel::applyMoveNotesDrag(juce::Point<int> pt, bool shiftDown)
     double effectiveDelta = deltaStepsRaw;
     if (shouldSnap)
     {
-        const double rawAbsTarget = std::max(c->startStep, c->startStep + origPrimaryStart + deltaStepsRaw);
+        const double rawAbsTarget = std::max(c->startStep, c->startStep + (origPrimaryStart - c->offsetSteps) + deltaStepsRaw);
         const double snappedAbsStart = std::round(rawAbsTarget / gridDivisionSteps_) * gridDivisionSteps_;
-        effectiveDelta = (snappedAbsStart - c->startStep) - origPrimaryStart;
+        effectiveDelta = (snappedAbsStart - c->startStep + c->offsetSteps) - origPrimaryStart;
     }
     const int deltaRow = static_cast<int>(std::round(
         static_cast<float>(pt.y - dragStartPt_.y) / rowHeight_ + (scrollTopRow_ - dragStartScrollTopRow_)));
@@ -2043,7 +2090,7 @@ void PianoRollPanel::mouseDoubleClick(const juce::MouseEvent& e)
     if (targetClip == nullptr)
         return;
 
-    const double relStep = std::max(0.0, absStep - targetClip->startStep);
+    const double relStep = std::max(0.0, absStep - targetClip->startStep + targetClip->offsetSteps);
     auto notes = targetClip->midiNotes;
     MidiNote n;
     n.note = static_cast<std::uint8_t>(note);
@@ -2297,7 +2344,7 @@ void PianoRollPanel::showContextMenu(juce::Point<int> pt, int hitNoteIdx)
     const bool hasClipboard = !noteClipboard_.empty();
     const bool hasNotes = c != nullptr && !c->midiNotes.empty();
     const double absPasteStep = snapStep(xToStep(static_cast<float>(pt.x)));
-    const double pasteStep = (c != nullptr) ? std::max(0.0, absPasteStep - c->startStep) : 0.0;
+    const double pasteStep = (c != nullptr) ? std::max(0.0, absPasteStep - c->startStep + c->offsetSteps) : 0.0;
 
     int samePitch = -1;
     if (c != nullptr && hitNoteIdx >= 0 && hitNoteIdx < static_cast<int>(c->midiNotes.size()))

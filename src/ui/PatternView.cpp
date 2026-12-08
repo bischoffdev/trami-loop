@@ -2653,11 +2653,13 @@ void PatternView::loopRegionChanged(int startStep, int endStep)
 void PatternView::setLoopRegion(int startStep, int endStep)
 {
     const auto* pat = song_.findPattern(currentPattern_);
-    const int totalSteps = pat != nullptr ? pat->lengthSteps() : kStepsPerBar;
+    const int totalSteps = pat != nullptr ? pat->lengthSteps() : song_.stepsPerBar();
     loopStartStep_ = std::clamp(startStep, 0, totalSteps);
     loopEndStep_ = (endStep <= 0) ? totalSteps : std::clamp(endStep, loopStartStep_ + 1, totalSteps);
     if (grid_ != nullptr)
         grid_->setLoopRegion(loopStartStep_, loopEndStep_);
+    if (ruler_ != nullptr)
+        ruler_->repaint();
     publishSnapshotQuick();
     if (onLoopRegionChanged_)
         onLoopRegionChanged_(loopStartStep_, loopEndStep_);
@@ -2791,8 +2793,11 @@ void PatternView::updateTrackHeaders()
     if (grid_ != nullptr)
     {
         grid_->setPattern(currentPattern_);
+        grid_->setLoopRegion(loopStartStep_, loopEndStep_);
         grid_->repaint();
     }
+    if (ruler_ != nullptr)
+        ruler_->repaint();
     if (dockPanel_ != nullptr)
         dockPanel_->refreshFromModel();
 }
@@ -3896,18 +3901,26 @@ void PatternView::autoAdjustPatternLength()
 
     // A song always starts with and has at least 1 bar.
     // If clips exist, length in bars is exactly enough to contain all clips.
+    const int spb = std::max(1, song_.stepsPerBar());
     const int neededBars =
-        std::max(1, static_cast<int>(std::ceil((maxClipEndStep - 1e-4) / static_cast<double>(kStepsPerBar))));
+        std::max(1, static_cast<int>(std::ceil((maxClipEndStep - 1e-4) / static_cast<double>(spb))));
 
     if (neededBars != p->lengthBars)
     {
+        const int oldTotalSteps = p->lengthSteps();
         if (song_.setPatternLength(currentPattern_, neededBars))
         {
-            if (loopEndStep_ > neededBars * kStepsPerBar || loopEndStep_ == p->lengthBars * kStepsPerBar)
+            const auto* updated = song_.findPattern(currentPattern_);
+            const int newTotalSteps = updated != nullptr ? updated->lengthSteps() : (neededBars * spb);
+            const bool loopOff = !engine_.sequencer().isLoopingEnabled();
+            if (loopEndStep_ > newTotalSteps || (loopOff && loopEndStep_ == oldTotalSteps))
             {
-                loopEndStep_ = neededBars * kStepsPerBar;
+                loopStartStep_ = std::clamp(loopStartStep_, 0, std::max(0, newTotalSteps - 1));
+                loopEndStep_ = newTotalSteps;
                 if (grid_ != nullptr)
                     grid_->setLoopRegion(loopStartStep_, loopEndStep_);
+                if (ruler_ != nullptr)
+                    ruler_->repaint();
                 if (onLoopRegionChanged_)
                     onLoopRegionChanged_(loopStartStep_, loopEndStep_);
             }
@@ -4042,6 +4055,8 @@ void PatternView::clipSplitRequested(const std::vector<ClipId>& clipIds, double 
             grid_->setSelectedClips(newSelection);
         publishSnapshotQuick();
         republish();
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
         if (grid_ != nullptr)
             grid_->repaint();
         if (onShowToast_)
@@ -4063,6 +4078,8 @@ void PatternView::clipsJoinRequested(const std::vector<ClipId>& clipIds)
             grid_->setSelectedClip(*joinedId);
         publishSnapshotQuick();
         republish();
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
         if (grid_ != nullptr)
             grid_->repaint();
         if (onShowToast_)
@@ -4076,14 +4093,19 @@ void PatternView::clipPainted(int track, double startStep, double lengthSteps)
     if (pat == nullptr || track < 0 || track >= static_cast<int>(pat->tracks.size()) || lengthSteps <= 0.0)
         return;
 
-    SampleId sid = song_.patternTrackSample(currentPattern_, track);
-    if (!sid.isValid())
-        sid = activeSample_;
-    if (!sid.isValid())
+    const bool isMidiTrack = pat->tracks[static_cast<std::size_t>(track)].isMidi();
+    SampleId sid;
+    if (!isMidiTrack)
     {
-        if (onShowToast_)
-            onShowToast_("Select or drop a sample on this track first to paint clips");
-        return;
+        sid = song_.patternTrackSample(currentPattern_, track);
+        if (!sid.isValid())
+            sid = activeSample_;
+        if (!sid.isValid())
+        {
+            if (onShowToast_)
+                onShowToast_("Select or drop a sample on this track first to paint clips");
+            return;
+        }
     }
 
     const double endStep = startStep + lengthSteps;
@@ -4097,7 +4119,10 @@ void PatternView::clipPainted(int track, double startStep, double lengthSteps)
     if (onPushUndo_)
         onPushUndo_();
 
-    if (auto cid = song_.placeClip(currentPattern_, track, sid, startStep, lengthSteps, 0.0))
+    auto cid = isMidiTrack
+                   ? song_.placeMidiClip(currentPattern_, track, startStep, lengthSteps)
+                   : song_.placeClip(currentPattern_, track, sid, startStep, lengthSteps, 0.0);
+    if (cid)
     {
         if (grid_ != nullptr)
             grid_->setSelectedClip(*cid);
@@ -4105,6 +4130,8 @@ void PatternView::clipPainted(int track, double startStep, double lengthSteps)
             trackHeaders_->updateFromModel();
         publishSnapshotQuick();
         republish();
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
         if (grid_ != nullptr)
             grid_->repaint();
     }
@@ -4398,39 +4425,42 @@ void PatternView::envelopeLockToggleRequested()
 
 void PatternView::clipsReverseRequested(const std::vector<ClipId>& clipIds)
 {
-    std::vector<ClipId> audioClipIds;
-    audioClipIds.reserve(clipIds.size());
-    for (auto cid : clipIds)
-    {
-        if (const Clip* c = song_.findClip(currentPattern_, cid); c != nullptr && !c->isMidi())
-            audioClipIds.push_back(cid);
-    }
-    if (audioClipIds.empty())
+    if (clipIds.empty())
         return;
 
     if (onPushUndo_)
         onPushUndo_();
 
     bool anyReversed = false;
-    for (auto cid : audioClipIds)
+    int reversedCount = 0;
+    for (auto cid : clipIds)
     {
+        if (song_.findClip(currentPattern_, cid) == nullptr)
+            continue;
         const bool current = song_.isClipReversed(currentPattern_, cid);
-        song_.setClipReversed(currentPattern_, cid, !current);
-        if (!current)
-            anyReversed = true;
+        if (song_.setClipReversed(currentPattern_, cid, !current))
+        {
+            ++reversedCount;
+            if (!current)
+                anyReversed = true;
+        }
     }
+
+    if (reversedCount == 0)
+        return;
 
     if (onShowToast_)
     {
-        const int count = static_cast<int>(audioClipIds.size());
-        if (count == 1)
+        if (reversedCount == 1)
             onShowToast_(anyReversed ? "Clip reversed" : "Clip restored to normal direction");
         else
-            onShowToast_(juce::String::formatted("%d clips direction toggled", count));
+            onShowToast_(juce::String::formatted("%d clips direction toggled", reversedCount));
     }
 
     publishSnapshotQuick();
     republish();
+    if (dockPanel_ != nullptr)
+        dockPanel_->refreshFromModel();
     if (grid_ != nullptr)
         grid_->repaint();
 }
@@ -4983,11 +5013,29 @@ void PatternView::pasteClip(int targetTrack, int targetStep)
                                      ? song_.findPattern(currentPattern_)->lengthSteps()
                                      : patLength;
 
+    bool skippedIncompatible = false;
     for (const auto& item : cb.items)
     {
-        const int destTrack = getDestTrack(item);
+        int destTrack = getDestTrack(item);
         if (destTrack < 0)
             continue;
+
+        if (const auto* curPat = song_.findPattern(currentPattern_);
+            curPat != nullptr && destTrack < static_cast<int>(curPat->tracks.size()) &&
+            curPat->tracks[static_cast<std::size_t>(destTrack)].isMidi() != item.isMidi)
+        {
+            if (!isCrossPattern && item.sourceTrackIndex >= 0 &&
+                item.sourceTrackIndex < static_cast<int>(curPat->tracks.size()) &&
+                curPat->tracks[static_cast<std::size_t>(item.sourceTrackIndex)].isMidi() == item.isMidi)
+            {
+                destTrack = item.sourceTrackIndex;
+            }
+            else
+            {
+                skippedIncompatible = true;
+                continue;
+            }
+        }
 
         const double destStep = std::max(0.0, computeDestStep(item));
 
@@ -5049,6 +5097,8 @@ void PatternView::pasteClip(int targetTrack, int targetStep)
         autoAdjustPatternLength();
         publishSnapshotQuick();
         republish();
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
         resized();
         if (grid_ != nullptr)
             grid_->repaint();
@@ -5082,6 +5132,10 @@ void PatternView::pasteClip(int targetTrack, int targetStep)
                     onShowToast_(juce::String::formatted("%d clips pasted", static_cast<int>(newClipIds.size())));
             }
         }
+    }
+    else if (skippedIncompatible && onShowToast_)
+    {
+        onShowToast_("Cannot paste clip onto an incompatible track type (MIDI vs Audio)");
     }
 }
 
@@ -5213,6 +5267,8 @@ void PatternView::clipDuplicatedTo(ClipId clipId, int track, double startStep)
     // Copy clip data by value before mutating pattern/clips vectors
     const Clip srcClip = *clip;
     const bool isMidiClip = srcClip.isMidi();
+    if (pat->tracks[static_cast<std::size_t>(track)].isMidi() != isMidiClip)
+        return;
     const double effLen = srcClip.lengthSteps > 0.0 ? srcClip.lengthSteps : static_cast<double>(song_.stepsPerBar());
 
     const int neededBars = std::max(

@@ -250,3 +250,49 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  release-notes:
+    name: Update Release Notes from CHANGELOG.md
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract Changelog Section
+        id: notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          ver = tag.lstrip("vV")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          sections = re.split(r"(?m)^## \[([^\]]+)\].*\n", text)
+          body = ""
+          for i in range(1, len(sections), 2):
+              if sections[i].strip().lstrip("vV") == ver:
+                  body = sections[i + 1].strip()
+                  break
+
+          if body:
+              pathlib.Path("release_notes.md").write_text(body + "\n", encoding="utf-8")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write("found=true\n")
+              print(f"Extracted {len(body)} chars for version {ver}")
+          else:
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write("found=false\n")
+              print(f"No CHANGELOG.md section found for version {ver}")
+          PY
+
+      - name: Apply Release Notes
+        if: steps.notes.outputs.found == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release_notes.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+

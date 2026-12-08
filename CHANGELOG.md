@@ -3,7 +3,7 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.8.0] - 2026-12-07
+## [0.8.0] - 2026-12-08
 
 ### Added
 - **GitHub Update Notifications**: Background startup check, **Help → Check for Updates...**, and top update banner with **Download** and **Skip Version**.
@@ -11,17 +11,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Group / Submix Buses**: Up to 16 buses with mixer strips, **Bus FX**, PDC, WAV export, and `.trami` persistence.
 - **FX Rack Plugin Thumbnails**: Automatic cached editor previews on VST3/AU FX cards.
 - **Light Theme**: **Settings → Light Theme** with high-contrast Piano Roll note labels.
+- **Unified Zoom Controls**: Added bottom-right horizontal/vertical zoom sliders and reset corner to both the **Piano Roll** and **Wave Editor**.
 - **Piano Roll Key Strip & Auto-Scroll**: Wider, resizable key strip with note names and edge auto-scrolling when dragging notes.
+- **Folder Track Recoloring**: Right-click any folder to apply its color or pick a color for all tracks inside.
 - **Interactive Onboarding Links**: Hover/click **Explorer** or **+ Track** in the empty-timeline hint to highlight or open them.
 
 ### Changed
 - **3-Zone Transport Bar**: Left (`BPM | 4/4 | Key | Swing`), Center (5-button transport + unified position/loop LCD), and Right (`Metronome / Pre-count` + status).
 - **Top Toolbar**: Restored **Open**, **Save**, and **Save As** with captions on all toolbar buttons; removed **Join** button (`J` shortcut and right-click remain).
-- **MIDI Clip Cleanup**: Removed audio-only controls (transpose, clip FX, volume/pan envelopes, fades, reverse) from MIDI clips so single-clicking selects cleanly.
+- **MIDI Clip Cleanup**: Removed audio-only controls (transpose, clip FX, volume/pan envelopes, fades) from MIDI clips so single-clicking selects cleanly; enabled **Reverse (`R`)** and **Paint (`P`)** for MIDI clips.
 - **Piano Roll Left-Strip Scroll**: Scrolling on the key/drum strip scrolls vertically (`Alt + Scroll` zooms).
 
 ### Fixed
-- **MIDI Clip Copy/Paste/Duplicate**: Preserves all notes, CC events, and clip settings.
+- **MIDI Clip Editing**: Fixed MIDI clip split, join, reverse, copy/paste/duplicate, left-edge trim alignment in Piano Roll, and blocked cross-type MIDI/Audio move & paste.
+- **Loop Region Indicator**: Preserved the visual loop bar across refreshes/edits so it stays synced with playback.
+- **Folder Header & Color Picker**: Matched folder color bar width to tracks and fixed the folder color picker clipping behind the header.
 - **Duplicate Track**: Captures live VST3/AU instrument and FX states before cloning.
 - **Piano Roll Toolbar**: Fixed truncated dropdown captions.
 

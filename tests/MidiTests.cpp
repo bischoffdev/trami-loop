@@ -7,6 +7,7 @@
 #include "io/SampleImporter.h"
 #include "model/Song.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
@@ -361,4 +362,119 @@ TEST_CASE("Shared MIDI instrument tracks route notes and live MIDI on custom out
     REQUIRE(lp.tracks[static_cast<std::size_t>(t1)].instrumentTargetTrack == t0);
     REQUIRE(lp.tracks[static_cast<std::size_t>(t1)].midiOutputChannel == 2);
     std::filesystem::remove_all(tempDir);
+}
+
+
+TEST_CASE("MIDI clip split, join, reverse, and track-type move compatibility", "[midi][clip]")
+{
+    Song song;
+    const PatternId pat = song.addPattern("Test", 4); // 64 steps (at 16 steps/bar) or 128 steps
+    const int midiT0 = song.addMidiTrackToPattern(pat, "MIDI 1");
+    const int midiT1 = song.addMidiTrackToPattern(pat, "MIDI 2");
+    const int audioT = song.addTrackToPattern(pat);
+    REQUIRE(midiT0 >= 0);
+    REQUIRE(midiT1 >= 0);
+    REQUIRE(audioT >= 0);
+
+    // 1. Track-type move compatibility
+    const auto clipIdOpt = song.placeMidiClip(pat, midiT0, 0.0, 16.0);
+    REQUIRE(clipIdOpt.has_value());
+    const ClipId cid = *clipIdOpt;
+
+    // Cannot move MIDI clip to an Audio track
+    REQUIRE_FALSE(song.moveClip(pat, cid, audioT, 0.0));
+    // Can move MIDI clip to another MIDI track and back
+    REQUIRE(song.moveClip(pat, cid, midiT1, 4.0));
+    REQUIRE(song.moveClip(pat, cid, midiT0, 0.0));
+
+    // Populate 3 notes: left-only [0, 4), spanning cut [6, 10), right-only [12, 14)
+    std::vector<MidiNote> notes;
+    notes.push_back({60, 100, 1, 0.0, 4.0});
+    notes.push_back({64, 90, 1, 6.0, 4.0});
+    notes.push_back({67, 80, 1, 12.0, 2.0});
+    REQUIRE(song.setClipMidiNotes(pat, cid, notes));
+    REQUIRE(song.setClipMidiCC(pat, cid, {{64, 127, 1, 2.0}, {64, 0, 1, 10.0}}));
+
+    // 2. MIDI clip reverse (and involution back to original)
+    REQUIRE(song.setClipReversed(pat, cid, true));
+    {
+        const Clip* c = song.findClip(pat, cid);
+        REQUIRE(c != nullptr);
+        REQUIRE(c->reversed);
+        REQUIRE(c->midiNotes.size() == 3);
+        // [12, 14) -> [2, 4), [6, 10) -> [6, 10), [0, 4) -> [12, 16)
+        REQUIRE(c->midiNotes[0].note == 67);
+        REQUIRE(c->midiNotes[0].startStep == Catch::Approx(2.0));
+        REQUIRE(c->midiNotes[0].lengthSteps == Catch::Approx(2.0));
+        REQUIRE(c->midiNotes[1].note == 64);
+        REQUIRE(c->midiNotes[1].startStep == Catch::Approx(6.0));
+        REQUIRE(c->midiNotes[2].note == 60);
+        REQUIRE(c->midiNotes[2].startStep == Catch::Approx(12.0));
+        REQUIRE(c->midiCC.size() == 2);
+        REQUIRE(c->midiCC[0].step == Catch::Approx(6.0));
+        REQUIRE(c->midiCC[1].step == Catch::Approx(14.0));
+    }
+    REQUIRE(song.setClipReversed(pat, cid, false));
+    {
+        const Clip* c = song.findClip(pat, cid);
+        REQUIRE(c != nullptr);
+        REQUIRE_FALSE(c->reversed);
+        REQUIRE(c->midiNotes[0].note == 60);
+        REQUIRE(c->midiNotes[0].startStep == Catch::Approx(0.0));
+        REQUIRE(c->midiNotes[2].note == 67);
+        REQUIRE(c->midiNotes[2].startStep == Catch::Approx(12.0));
+    }
+
+    // 3. MIDI clip split at step 8.0
+    const auto splitRes = song.splitClip(pat, cid, 8.0);
+    REQUIRE(splitRes.has_value());
+    const ClipId leftId = splitRes->first;
+    const ClipId rightId = splitRes->second;
+    {
+        const Clip* left = song.findClip(pat, leftId);
+        const Clip* right = song.findClip(pat, rightId);
+        REQUIRE(left != nullptr);
+        REQUIRE(right != nullptr);
+        REQUIRE(left->lengthSteps == Catch::Approx(8.0));
+        REQUIRE(right->startStep == Catch::Approx(8.0));
+        REQUIRE(right->lengthSteps == Catch::Approx(8.0));
+        REQUIRE(left->offsetSteps == Catch::Approx(0.0));
+        REQUIRE(right->offsetSteps == Catch::Approx(0.0));
+
+        // Left has note 60 [0, 4) and trimmed note 64 [6, 8)
+        REQUIRE(left->midiNotes.size() == 2);
+        REQUIRE(left->midiNotes[0].note == 60);
+        REQUIRE(left->midiNotes[1].note == 64);
+        REQUIRE(left->midiNotes[1].startStep == Catch::Approx(6.0));
+        REQUIRE(left->midiNotes[1].lengthSteps == Catch::Approx(2.0));
+        REQUIRE(left->midiCC.size() == 1);
+        REQUIRE(left->midiCC[0].step == Catch::Approx(2.0));
+
+        // Right has continued note 64 [0, 2) and note 67 [4, 6)
+        REQUIRE(right->midiNotes.size() == 2);
+        REQUIRE(right->midiNotes[0].note == 64);
+        REQUIRE(right->midiNotes[0].startStep == Catch::Approx(0.0));
+        REQUIRE(right->midiNotes[0].lengthSteps == Catch::Approx(2.0));
+        REQUIRE(right->midiNotes[1].note == 67);
+        REQUIRE(right->midiNotes[1].startStep == Catch::Approx(4.0));
+        REQUIRE(right->midiNotes[1].lengthSteps == Catch::Approx(2.0));
+        REQUIRE(right->midiCC.size() == 1);
+        REQUIRE(right->midiCC[0].step == Catch::Approx(2.0));
+    }
+
+    // 4. MIDI clip join merges both halves' notes & CCs back together
+    const auto joinedOpt = song.joinClips(pat, {leftId, rightId});
+    REQUIRE(joinedOpt.has_value());
+    {
+        const Clip* joined = song.findClip(pat, *joinedOpt);
+        REQUIRE(joined != nullptr);
+        REQUIRE(joined->startStep == Catch::Approx(0.0));
+        REQUIRE(joined->lengthSteps == Catch::Approx(16.0));
+        REQUIRE(joined->midiNotes.size() == 4); // 60, 64(left), 64(right), 67
+        REQUIRE(joined->midiNotes.back().note == 67);
+        REQUIRE(joined->midiNotes.back().startStep == Catch::Approx(12.0));
+        REQUIRE(joined->midiCC.size() == 2);
+        REQUIRE(joined->midiCC[0].step == Catch::Approx(2.0));
+        REQUIRE(joined->midiCC[1].step == Catch::Approx(10.0));
+    }
 }

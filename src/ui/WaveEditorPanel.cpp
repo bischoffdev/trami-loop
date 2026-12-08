@@ -329,23 +329,37 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     toNewTrackBtn_.onClick = [this]() { extractSelectionToNewTrack(); };
     addAndMakeVisible(toNewTrackBtn_);
 
-    zoomOutBtn_.setTooltip("Zoom Out Waveform");
-    zoomOutBtn_.onClick = [this]() { setZoom(zoom_ / 1.5); };
-    addAndMakeVisible(zoomOutBtn_);
+    zoomOutBtn_.setVisible(false);
+    zoomInBtn_.setVisible(false);
+    zoomResetBtn_.setVisible(false);
 
     zoomLabel_.setFont(Typography::bold(11.0f));
     zoomLabel_.setColour(juce::Label::textColourId, Palette::textDim);
-    zoomLabel_.setJustificationType(juce::Justification::centred);
+    zoomLabel_.setJustificationType(juce::Justification::centredRight);
     zoomLabel_.setText("1.0x", juce::dontSendNotification);
     addAndMakeVisible(zoomLabel_);
 
-    zoomInBtn_.setTooltip("Zoom In Waveform (or scroll/pinch on waveform)");
-    zoomInBtn_.onClick = [this]() { setZoom(zoom_ * 1.5); };
-    addAndMakeVisible(zoomInBtn_);
-
-    zoomResetBtn_.setTooltip("Reset Waveform Zoom to 1:1");
-    zoomResetBtn_.onClick = [this]() { setZoom(1.0); };
-    addAndMakeVisible(zoomResetBtn_);
+    zoomCorner_.onZoomXChanged = [this](float newZoomX)
+    {
+        const float logMinZ = std::log2(StudioOneZoomCorner::kMinZoomX);
+        const float logMaxZ = std::log2(StudioOneZoomCorner::kMaxZoomX);
+        const float t = std::clamp((std::log2(std::clamp(newZoomX, StudioOneZoomCorner::kMinZoomX, StudioOneZoomCorner::kMaxZoomX)) - logMinZ) / (logMaxZ - logMinZ), 0.0f, 1.0f);
+        const double nextZoom = std::pow(2.0, static_cast<double>(t) * 4.0); // 1.0x .. 16.0x
+        setZoom(nextZoom);
+    };
+    zoomCorner_.onZoomYChanged = [this](float newZoomY)
+    {
+        const float t = std::clamp((newZoomY - 1.0f) / 1.5f, 0.0f, 1.0f);
+        verticalZoom_ = 1.0f + t * 3.0f; // 1.0x .. 4.0x waveform display scale
+        repaint();
+    };
+    zoomCorner_.onResetZoom = [this]()
+    {
+        verticalZoom_ = 1.0f;
+        setZoom(1.0);
+    };
+    addAndMakeVisible(zoomCorner_);
+    syncZoomCorner();
 
     setScope(Scope::TrackSample);
     for (int i = 0; i < getNumChildComponents(); ++i)
@@ -725,12 +739,12 @@ void WaveEditorPanel::syncControlsFromModel()
     toNewTrackBtn_.setEnabled(hasAudio && hasSel);
 
     const Clip* c = findSelectedClip();
-    const bool hasClip = (c != nullptr);
-    clipTrimBtn_.setEnabled(hasClip && hasAudio && hasSel);
-    clipReverseBtn_.setEnabled(hasClip);
-    makeUniqueBtn_.setEnabled(hasClip && hasAudio);
-    clipGainSlider_.setEnabled(hasClip);
-    if (hasClip)
+    const bool hasAudioClip = (c != nullptr && !c->isMidi());
+    clipTrimBtn_.setEnabled(hasAudioClip && hasAudio && hasSel);
+    clipReverseBtn_.setEnabled(hasAudioClip);
+    makeUniqueBtn_.setEnabled(hasAudioClip && hasAudio);
+    clipGainSlider_.setEnabled(hasAudioClip);
+    if (hasAudioClip)
     {
         clipReverseBtn_.setToggleState(c->reversed, juce::dontSendNotification);
         const double db = (c->gain <= 0.001f) ? -24.0 : std::clamp(20.0 * std::log10(static_cast<double>(c->gain)), -24.0, 6.0);
@@ -1213,7 +1227,20 @@ void WaveEditorPanel::setZoom(double newZoom, double anchorNorm)
     zoom_ = clampedZoom;
     scrollNorm_ = std::clamp(anchorNorm - fracInView * newVis, 0.0, std::max(0.0, 1.0 - newVis));
     zoomLabel_.setText(juce::String(zoom_, 1) + "x", juce::dontSendNotification);
+    syncZoomCorner();
     repaint();
+}
+
+void WaveEditorPanel::syncZoomCorner()
+{
+    const float tx = std::clamp(static_cast<float>(std::log2(std::clamp(zoom_, 1.0, 16.0)) / 4.0), 0.0f, 1.0f);
+    const float logMinZ = std::log2(StudioOneZoomCorner::kMinZoomX);
+    const float logMaxZ = std::log2(StudioOneZoomCorner::kMaxZoomX);
+    const float zx = std::pow(2.0f, logMinZ + tx * (logMaxZ - logMinZ));
+
+    const float ty = std::clamp((verticalZoom_ - 1.0f) / 3.0f, 0.0f, 1.0f);
+    const float zy = 1.0f + ty * 1.5f;
+    zoomCorner_.setZoomLevels(zx, zy);
 }
 
 double WaveEditorPanel::normToX(double norm) const
@@ -1775,7 +1802,7 @@ void WaveEditorPanel::paint(juce::Graphics& g)
             const std::int64_t f1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(n1 * static_cast<double>(totalFrames)), f0, totalFrames);
 
             const bool inSel = draggingSelGain_ && hasSelection() && n1 > selStartNorm_ && n0 < selEndNorm_;
-            const float totalGainVis = clipGainVis * (inSel ? liveSelGainVis : 1.0f);
+            const float totalGainVis = clipGainVis * (inSel ? liveSelGainVis : 1.0f) * verticalZoom_;
 
             float minV = 0.0f;
             float maxV = 0.0f;
@@ -1965,18 +1992,17 @@ void WaveEditorPanel::resized()
     btnRow.removeFromLeft(14);
     toNewTrackBtn_.setBounds(btnRow.removeFromLeft(176).reduced(0, 1));
 
-    zoomResetBtn_.setBounds(btnRow.removeFromRight(36));
-    btnRow.removeFromRight(4);
-    zoomInBtn_.setBounds(btnRow.removeFromRight(26));
-    btnRow.removeFromRight(2);
-    zoomLabel_.setBounds(btnRow.removeFromRight(42));
-    btnRow.removeFromRight(2);
-    zoomOutBtn_.setBounds(btnRow.removeFromRight(26));
+    zoomLabel_.setBounds(btnRow.removeFromRight(46));
 
     area.removeFromBottom(4);
-    scrollRect_ = area.removeFromBottom(10);
+    constexpr int kZoomSize = StudioOneZoomCorner::kSliderLength + StudioOneZoomCorner::kThickness;
+    const int zoomRight = area.getRight();
+    const int zoomBottom = area.getBottom();
+    scrollRect_ = area.removeFromBottom(StudioOneZoomCorner::kThickness).withTrimmedRight(kZoomSize + 4);
     area.removeFromBottom(4);
     waveformRect_ = area;
+    zoomCorner_.setBounds(zoomRight - kZoomSize, zoomBottom - kZoomSize, kZoomSize, kZoomSize);
+    zoomCorner_.toFront(false);
 }
 
 } // namespace trami

@@ -4,6 +4,7 @@
 #include "engine/StretchCache.h"
 #include "model/Ids.h"
 #include "model/Song.h"
+#include "ui/StudioOneZoomCorner.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -66,6 +67,7 @@ private:
     void syncControlsFromModel();
 
     void setZoom(double newZoom, double anchorNorm = -1.0);
+    void syncZoomCorner();
     double normToX(double norm) const;
     double xToNorm(int x) const;
     juce::Rectangle<int> scrollThumbRect() const;
@@ -135,11 +137,13 @@ private:
     juce::Label zoomLabel_;
     juce::TextButton zoomInBtn_{"+"};
     juce::TextButton zoomResetBtn_{"1:1"};
+    StudioOneZoomCorner zoomCorner_;
 
     // Interactive waveform geometry & state
     juce::Rectangle<int> waveformRect_;
     juce::Rectangle<int> scrollRect_;
     double zoom_ = 1.0;
+    float verticalZoom_ = 1.0f;
     double scrollNorm_ = 0.0;
 
     // Selection range [0..1]

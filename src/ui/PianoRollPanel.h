@@ -3,6 +3,7 @@
 #include "engine/AudioEngine.h"
 #include "model/Ids.h"
 #include "model/Song.h"
+#include "ui/StudioOneZoomCorner.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -116,6 +117,7 @@ private:
     void showContextMenu(juce::Point<int> pt, int hitNoteIdx);
     void zoomAroundX(float newPixelsPerStep, float mouseX);
     void zoomAroundY(float newRowHeight, float mouseY);
+    void syncZoomCorner();
     void applyMoveNotesDrag(juce::Point<int> pt, bool shiftDown);
 
     static bool isBlackKey(int midiNote) noexcept;
@@ -159,6 +161,7 @@ private:
     juce::ToggleButton auditionToggle_{"Audition"};
     juce::TextButton zoomOutBtn_{"-"};
     juce::TextButton zoomInBtn_{"+"};
+    StudioOneZoomCorner zoomCorner_;
 
     double gridDivisionSteps_ = 2.0; ///< 8.0 = 1/4, 4.0 = 1/8, 2.0 = 1/16, 1.0 = 1/32 (32 steps/bar)
     int pianoKeyWidth_ = kKeyWidth;

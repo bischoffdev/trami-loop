@@ -421,6 +421,37 @@ bool Song::setClipReversed(PatternId patternId, ClipId clipId, bool reversed)
             const bool directionChanged = (clip.reversed != reversed);
             clip.reversed = reversed;
 
+            if (directionChanged && clip.isMidi())
+            {
+                const double span = defaultClipSpanSteps(clip, static_cast<int>(t), patternId);
+                if (span > 1e-6)
+                {
+                    const double visStart = clip.offsetSteps;
+                    const double visEnd = visStart + span;
+                    for (auto& note : clip.midiNotes)
+                    {
+                        const double nEnd = note.startStep + note.lengthSteps;
+                        note.startStep = visStart + (visEnd - nEnd);
+                    }
+                    std::stable_sort(clip.midiNotes.begin(), clip.midiNotes.end(),
+                                     [](const MidiNote& a, const MidiNote& b)
+                                     {
+                                         if (std::abs(a.startStep - b.startStep) > 1e-6)
+                                             return a.startStep < b.startStep;
+                                         return a.note < b.note;
+                                     });
+                    for (auto& cc : clip.midiCC)
+                        cc.step = visStart + (visEnd - cc.step);
+                    std::stable_sort(clip.midiCC.begin(), clip.midiCC.end(),
+                                     [](const MidiCCEvent& a, const MidiCCEvent& b)
+                                     {
+                                         if (std::abs(a.step - b.step) > 1e-6)
+                                             return a.step < b.step;
+                                         return a.controller < b.controller;
+                                     });
+                }
+            }
+
             if (directionChanged && envelopeLockEnabled_)
             {
                 if (!clip.volumeEnvelope.empty())
@@ -532,11 +563,17 @@ bool Song::moveClip(PatternId patternId, ClipId clipId, int newTrack, double new
     if (newTrack >= static_cast<int>(pattern->tracks.size()))
         pattern->tracks.resize(static_cast<std::size_t>(newTrack + 1));
 
+    const bool destIsMidi = pattern->tracks[static_cast<std::size_t>(newTrack)].isMidi();
+
     for (auto& track : pattern->tracks)
     {
         auto it = std::find_if(track.clips.begin(), track.clips.end(), [clipId](const Clip& c) { return c.id == clipId; });
         if (it == track.clips.end())
             continue;
+
+        // Prevent moving a MIDI clip onto an Audio track or an Audio clip onto a MIDI track
+        if (it->isMidi() != destIsMidi)
+            return false;
 
         Clip clip = *it;
         clip.startStep = newStartStep;
@@ -613,38 +650,95 @@ std::optional<std::pair<ClipId, ClipId>> Song::splitClip(PatternId patternId, Cl
 
             Clip leftClip = orig;
             leftClip.lengthSteps = leftLen;
-            leftClip.fadeInSteps = std::min(orig.fadeInSteps, static_cast<float>(leftLen));
-            leftClip.fadeOutSteps = 0.0f;
-            if (!orig.volumeEnvelope.empty())
-                leftClip.volumeEnvelope = sliceNormalizedEnvelope(orig.volumeEnvelope, 0.0, ratio, orig.gain);
-            if (!orig.panEnvelope.empty())
-                leftClip.panEnvelope = sliceNormalizedEnvelope(orig.panEnvelope, 0.0, ratio, 0.0f);
 
             Clip rightClip = orig;
             rightClip.id = clipIds_.next();
             rightClip.startStep = splitStep;
             rightClip.lengthSteps = rightLen;
-            if (orig.reversed)
+
+            if (orig.isMidi())
             {
-                if (kind == SampleKind::Loop && sample != nullptr && sample->loopCycleSteps() > 0.0)
-                    leftClip.offsetSteps = std::fmod(orig.offsetSteps + rightLen, sample->loopCycleSteps());
-                else
-                    leftClip.offsetSteps = orig.offsetSteps + rightLen;
-                rightClip.offsetSteps = orig.offsetSteps;
+                leftClip.offsetSteps = 0.0;
+                rightClip.offsetSteps = 0.0;
+                leftClip.midiNotes.clear();
+                rightClip.midiNotes.clear();
+                leftClip.midiCC.clear();
+                rightClip.midiCC.clear();
+
+                for (const auto& n : orig.midiNotes)
+                {
+                    const double n0 = n.startStep - orig.offsetSteps;
+                    const double n1 = n0 + std::max(0.0625, n.lengthSteps);
+
+                    const double l0 = std::max(0.0, n0);
+                    const double l1 = std::min(leftLen, n1);
+                    if (l1 > l0 + 1e-4)
+                    {
+                        MidiNote ln = n;
+                        ln.startStep = l0;
+                        ln.lengthSteps = l1 - l0;
+                        leftClip.midiNotes.push_back(ln);
+                    }
+
+                    const double r0 = std::max(leftLen, n0);
+                    const double r1 = std::min(span, n1);
+                    if (r1 > r0 + 1e-4)
+                    {
+                        MidiNote rn = n;
+                        rn.startStep = r0 - leftLen;
+                        rn.lengthSteps = r1 - r0;
+                        rightClip.midiNotes.push_back(rn);
+                    }
+                }
+
+                for (const auto& cc : orig.midiCC)
+                {
+                    const double s = cc.step - orig.offsetSteps;
+                    if (s >= -1e-4 && s < leftLen - 1e-4)
+                    {
+                        MidiCCEvent lcc = cc;
+                        lcc.step = std::max(0.0, s);
+                        leftClip.midiCC.push_back(lcc);
+                    }
+                    else if (s >= leftLen - 1e-4 && s <= span + 1e-4)
+                    {
+                        MidiCCEvent rcc = cc;
+                        rcc.step = std::max(0.0, s - leftLen);
+                        rightClip.midiCC.push_back(rcc);
+                    }
+                }
             }
             else
             {
-                if (kind == SampleKind::Loop && sample != nullptr && sample->loopCycleSteps() > 0.0)
-                    rightClip.offsetSteps = std::fmod(orig.offsetSteps + leftLen, sample->loopCycleSteps());
+                leftClip.fadeInSteps = std::min(orig.fadeInSteps, static_cast<float>(leftLen));
+                leftClip.fadeOutSteps = 0.0f;
+                if (!orig.volumeEnvelope.empty())
+                    leftClip.volumeEnvelope = sliceNormalizedEnvelope(orig.volumeEnvelope, 0.0, ratio, orig.gain);
+                if (!orig.panEnvelope.empty())
+                    leftClip.panEnvelope = sliceNormalizedEnvelope(orig.panEnvelope, 0.0, ratio, 0.0f);
+
+                if (orig.reversed)
+                {
+                    if (kind == SampleKind::Loop && sample != nullptr && sample->loopCycleSteps() > 0.0)
+                        leftClip.offsetSteps = std::fmod(orig.offsetSteps + rightLen, sample->loopCycleSteps());
+                    else
+                        leftClip.offsetSteps = orig.offsetSteps + rightLen;
+                    rightClip.offsetSteps = orig.offsetSteps;
+                }
                 else
-                    rightClip.offsetSteps = orig.offsetSteps + leftLen;
+                {
+                    if (kind == SampleKind::Loop && sample != nullptr && sample->loopCycleSteps() > 0.0)
+                        rightClip.offsetSteps = std::fmod(orig.offsetSteps + leftLen, sample->loopCycleSteps());
+                    else
+                        rightClip.offsetSteps = orig.offsetSteps + leftLen;
+                }
+                rightClip.fadeInSteps = 0.0f;
+                rightClip.fadeOutSteps = std::min(orig.fadeOutSteps, static_cast<float>(rightLen));
+                if (!orig.volumeEnvelope.empty())
+                    rightClip.volumeEnvelope = sliceNormalizedEnvelope(orig.volumeEnvelope, ratio, 1.0, orig.gain);
+                if (!orig.panEnvelope.empty())
+                    rightClip.panEnvelope = sliceNormalizedEnvelope(orig.panEnvelope, ratio, 1.0, 0.0f);
             }
-            rightClip.fadeInSteps = 0.0f;
-            rightClip.fadeOutSteps = std::min(orig.fadeOutSteps, static_cast<float>(rightLen));
-            if (!orig.volumeEnvelope.empty())
-                rightClip.volumeEnvelope = sliceNormalizedEnvelope(orig.volumeEnvelope, ratio, 1.0, orig.gain);
-            if (!orig.panEnvelope.empty())
-                rightClip.panEnvelope = sliceNormalizedEnvelope(orig.panEnvelope, ratio, 1.0, 0.0f);
 
             track.clips[i] = std::move(leftClip);
             const ClipId rightId = rightClip.id;
@@ -691,13 +785,73 @@ std::optional<ClipId> Song::joinClips(PatternId patternId, const std::vector<Cli
         const ClipId keepId = matched.front().id;
         const float endFadeOut = matched.back().fadeOutSteps;
 
+        // If joining MIDI clips, merge all visible notes and CC events relative to minStart
+        std::vector<MidiNote> mergedNotes;
+        std::vector<MidiCCEvent> mergedCC;
+        const bool isMidiJoin = matched.front().isMidi();
+        if (isMidiJoin)
+        {
+            for (const auto& c : matched)
+            {
+                const double span = defaultClipSpanSteps(c, static_cast<int>(t), patternId);
+                const double shift = c.startStep - minStart;
+                for (const auto& n : c.midiNotes)
+                {
+                    const double n0 = n.startStep - c.offsetSteps;
+                    const double n1 = n0 + std::max(0.0625, n.lengthSteps);
+                    const double c0 = std::max(0.0, n0);
+                    const double c1 = std::min(span, n1);
+                    if (c1 > c0 + 1e-4)
+                    {
+                        MidiNote mn = n;
+                        mn.startStep = shift + c0;
+                        mn.lengthSteps = c1 - c0;
+                        mergedNotes.push_back(mn);
+                    }
+                }
+                for (const auto& cc : c.midiCC)
+                {
+                    const double s = cc.step - c.offsetSteps;
+                    if (s >= -1e-4 && s <= span + 1e-4)
+                    {
+                        MidiCCEvent mcc = cc;
+                        mcc.step = shift + std::max(0.0, s);
+                        mergedCC.push_back(mcc);
+                    }
+                }
+            }
+            std::stable_sort(mergedNotes.begin(), mergedNotes.end(),
+                             [](const MidiNote& a, const MidiNote& b)
+                             {
+                                 if (std::abs(a.startStep - b.startStep) > 1e-6)
+                                     return a.startStep < b.startStep;
+                                 return a.note < b.note;
+                             });
+            std::stable_sort(mergedCC.begin(), mergedCC.end(),
+                             [](const MidiCCEvent& a, const MidiCCEvent& b)
+                             {
+                                 if (std::abs(a.step - b.step) > 1e-6)
+                                     return a.step < b.step;
+                                 return a.controller < b.controller;
+                             });
+        }
+
         for (auto it = track.clips.begin(); it != track.clips.end();)
         {
             if (it->id == keepId)
             {
                 it->startStep = minStart;
                 it->lengthSteps = maxEnd - minStart;
-                it->fadeOutSteps = endFadeOut;
+                if (isMidiJoin)
+                {
+                    it->offsetSteps = 0.0;
+                    it->midiNotes = std::move(mergedNotes);
+                    it->midiCC = std::move(mergedCC);
+                }
+                else
+                {
+                    it->fadeOutSteps = endFadeOut;
+                }
                 ++it;
             }
             else if (std::find_if(matched.begin(), matched.end(), [&](const Clip& m) { return m.id == it->id; }) != matched.end())

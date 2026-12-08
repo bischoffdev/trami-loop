@@ -22,14 +22,23 @@ PatternGrid::PatternGrid(const Song& song, StretchCache& stretchCache, PatternId
 
 void PatternGrid::setPattern(PatternId patternId)
 {
+    const bool isSamePattern = (patternId_ == patternId);
     patternId_ = patternId;
     selectedClips_.clear();
     cursorTrack_ = -1;
     cursorStep_ = -1;
     const auto* pat = song_.findPattern(patternId_);
     const int total = pat != nullptr ? pat->lengthSteps() : 16;
-    loopStartStep_ = 0;
-    loopEndStep_ = total;
+    if (!isSamePattern || loopEndStep_ <= loopStartStep_)
+    {
+        loopStartStep_ = 0;
+        loopEndStep_ = total;
+    }
+    else
+    {
+        loopStartStep_ = std::clamp(loopStartStep_, 0, std::max(0, total - 1));
+        loopEndStep_ = std::clamp(loopEndStep_, loopStartStep_ + 1, std::max(1, total));
+    }
     repaint();
 }
 
@@ -2537,8 +2546,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             }
             m.addItem(601, "Split Clip Here / At Playhead (S)");
             m.addItem(602, "Join Selected Clips (J)", multi);
-            if (!isMidiClip)
-                m.addItem(5, "Reverse (R)", true, clip->reversed);
+            m.addItem(5, "Reverse (R)", true, clip->reversed);
             m.addSeparator();
             if (multi)
             {
@@ -3664,13 +3672,28 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
             maxDeltaTrack = std::min(maxDeltaTrack, numTracks - 1 - item.originalTrack);
         }
         const int clampedDeltaTrack = std::clamp(deltaTracks, minDeltaTrack, maxDeltaTrack);
-        for (auto& item : drag_.items)
+        bool allTracksCompatible = true;
+        for (const auto& item : drag_.items)
         {
-            const int newTrack = item.originalTrack + clampedDeltaTrack;
-            if (newTrack != item.currentTrack)
+            const int targetT = item.originalTrack + clampedDeltaTrack;
+            if (targetT < 0 || targetT >= numTracks ||
+                pat->tracks[static_cast<std::size_t>(targetT)].isMidi() !=
+                    pat->tracks[static_cast<std::size_t>(item.originalTrack)].isMidi())
             {
-                item.currentTrack = newTrack;
-                anyChanged = true;
+                allTracksCompatible = false;
+                break;
+            }
+        }
+        if (allTracksCompatible)
+        {
+            for (auto& item : drag_.items)
+            {
+                const int newTrack = item.originalTrack + clampedDeltaTrack;
+                if (newTrack != item.currentTrack)
+                {
+                    item.currentTrack = newTrack;
+                    anyChanged = true;
+                }
             }
         }
 
@@ -4132,7 +4155,7 @@ void PatternGrid::mouseUp(const juce::MouseEvent& e)
             if (e.mods.isAltDown())
             {
                 for (const auto& item : drag_.items)
-                    listener_.clipDuplicatedTo(item.clipId, item.originalTrack, item.currentStartStep);
+                    listener_.clipDuplicatedTo(item.clipId, item.currentTrack, item.currentStartStep);
             }
             else
             {

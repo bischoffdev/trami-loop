@@ -517,7 +517,7 @@ void TrackHeaderList::showColorPickerForFolder(int folderId, juce::Rectangle<int
             repaint();
         });
 
-    juce::CallOutBox::launchAsynchronously(std::move(picker), anchorRect, this);
+    juce::CallOutBox::launchAsynchronously(std::move(picker), localAreaToGlobal(anchorRect), nullptr);
 }
 
 void TrackHeaderList::showFolderContextMenu(int folderId, juce::Point<int> screenPos)
@@ -529,10 +529,22 @@ void TrackHeaderList::showFolderContextMenu(int folderId, juce::Point<int> scree
     if (f == nullptr)
         return;
 
+    bool hasChildTracks = false;
+    for (const auto& trk : pat->tracks)
+    {
+        if (trk.folderId == folderId)
+        {
+            hasChildTracks = true;
+            break;
+        }
+    }
+
     juce::PopupMenu m;
     m.addItem(1, "Rename Folder...");
     m.addItem(2, f->collapsed ? "Expand Folder" : "Collapse Folder");
     m.addItem(3, "Folder Color...");
+    m.addItem(6, "Apply Folder Color to Tracks Inside", hasChildTracks);
+    m.addItem(7, "Recolor Tracks Inside...", hasChildTracks);
     m.addSeparator();
     m.addItem(4, "Ungroup Folder (Keep Tracks)");
     m.addItem(5, "Delete Folder and Tracks");
@@ -575,6 +587,64 @@ void TrackHeaderList::showFolderContextMenu(int folderId, juce::Point<int> scree
                     if (r.isFolder && r.folderId == folderId)
                         rowY = PatternGrid::kRulerHeight + r.topY;
                 safeThis->showColorPickerForFolder(folderId, juce::Rectangle<int>(0, rowY, 16, kFolderRowHeight));
+            }
+            else if (result == 6)
+            {
+                if (const auto* p = safeThis->song_.findPattern(safeThis->patternId_))
+                {
+                    if (const auto* fld = p->findFolder(folderId))
+                    {
+                        const std::uint32_t col = (fld->colorArgb != 0) ? fld->colorArgb : 0xff3b82f6;
+                        if (safeThis->onPushUndo_)
+                            safeThis->onPushUndo_();
+                        for (int t = 0; t < static_cast<int>(p->tracks.size()); ++t)
+                        {
+                            if (p->tracks[static_cast<std::size_t>(t)].folderId == folderId)
+                                safeThis->song_.setPatternTrackColor(safeThis->patternId_, t, col);
+                        }
+                        if (safeThis->onTrackColorChanged_)
+                            safeThis->onTrackColorChanged_();
+                        safeThis->repaint();
+                    }
+                }
+            }
+            else if (result == 7)
+            {
+                if (const auto* p = safeThis->song_.findPattern(safeThis->patternId_))
+                {
+                    if (const auto* fld = p->findFolder(folderId))
+                    {
+                        int rowY = PatternGrid::kRulerHeight;
+                        for (const auto& r : safeThis->visualRows_)
+                            if (r.isFolder && r.folderId == folderId)
+                                rowY = PatternGrid::kRulerHeight + r.topY;
+
+                        auto picker = std::make_unique<TrackColorPicker>(
+                            fld->colorArgb,
+                            [safeThis, folderId](std::uint32_t chosenArgb)
+                            {
+                                if (safeThis == nullptr)
+                                    return;
+                                const auto* patNow = safeThis->song_.findPattern(safeThis->patternId_);
+                                if (patNow == nullptr)
+                                    return;
+                                if (safeThis->onPushUndo_)
+                                    safeThis->onPushUndo_();
+                                for (int t = 0; t < static_cast<int>(patNow->tracks.size()); ++t)
+                                {
+                                    if (patNow->tracks[static_cast<std::size_t>(t)].folderId == folderId)
+                                        safeThis->song_.setPatternTrackColor(safeThis->patternId_, t, chosenArgb);
+                                }
+                                if (safeThis->onTrackColorChanged_)
+                                    safeThis->onTrackColorChanged_();
+                                safeThis->repaint();
+                            });
+
+                        const auto anchorRect = juce::Rectangle<int>(0, rowY, 16, kFolderRowHeight);
+                        juce::CallOutBox::launchAsynchronously(
+                            std::move(picker), safeThis->localAreaToGlobal(anchorRect), nullptr);
+                    }
+                }
             }
             else if (result == 4)
             {
@@ -1488,9 +1558,9 @@ void TrackHeaderList::paint(juce::Graphics& g)
             g.setGradientFill(rowGrad);
             g.fillRect(0, y, getWidth(), row.heightPx);
 
-            // Left folder color accent bar
+            // Left folder color accent bar (matching track color bar width)
             g.setColour(fCol);
-            g.fillRect(0, y, 6, row.heightPx - 1);
+            g.fillRect(0, y, kStripWidth + 2, row.heightPx - 1);
 
             // Subtle top highlight & bottom border
             g.setColour(fCol.withAlpha(0.32f));
@@ -1498,9 +1568,9 @@ void TrackHeaderList::paint(juce::Graphics& g)
             g.setColour(Palette::tone(0xff141418));
             g.drawHorizontalLine(y + row.heightPx - 1, 0.0f, static_cast<float>(getWidth()));
 
-            // Collapse/expand chevron (x = 12..24)
+            // Collapse/expand chevron (x = 22..34)
             {
-                const float cx = 17.5f;
+                const float cx = 27.5f;
                 const float cy = static_cast<float>(y) + static_cast<float>(row.heightPx) * 0.5f;
                 juce::Path chev;
                 if (folder->collapsed)
@@ -1519,9 +1589,9 @@ void TrackHeaderList::paint(juce::Graphics& g)
                 g.strokePath(chev, juce::PathStrokeType(1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
             }
 
-            // Sleek vector folder icon (x = 29..43)
+            // Sleek vector folder icon (x = 39..53)
             {
-                const float fx = 29.0f;
+                const float fx = 39.0f;
                 const float fy = static_cast<float>(y) + static_cast<float>(row.heightPx) * 0.5f - 5.5f;
                 juce::Path fp;
                 fp.startNewSubPath(fx, fy + 2.0f);
@@ -1755,7 +1825,7 @@ void TrackHeaderList::resized()
         fc.nameLabel->setVisible(true);
         fc.muteButton->setVisible(true);
         fc.soloButton->setVisible(true);
-        fc.nameLabel->setBounds(46, rowY + 7, std::max(40, getWidth() - 130), 22);
+        fc.nameLabel->setBounds(56, rowY + 7, std::max(40, getWidth() - 140), 22);
         fc.muteButton->setBounds(getWidth() - 52, rowY + 8, 22, 20);
         fc.soloButton->setBounds(getWidth() - 28, rowY + 8, 22, 20);
     }
@@ -1866,7 +1936,7 @@ void TrackHeaderList::mouseMove(const juce::MouseEvent& e)
     if (rowIdx >= 0 && rowIdx < static_cast<int>(visualRows_.size()))
     {
         const auto& r = visualRows_[static_cast<std::size_t>(rowIdx)];
-        if (r.isFolder && e.x <= 46)
+        if (r.isFolder && e.x <= 56)
         {
             setMouseCursor(juce::MouseCursor::PointingHandCursor);
             return;
@@ -1901,7 +1971,7 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         }
 
         // Click left color bar -> pick folder color
-        if (e.x <= 8)
+        if (e.x <= 18)
         {
             showColorPickerForFolder(fid, juce::Rectangle<int>(0, rowY, 16, kFolderRowHeight));
             return;
