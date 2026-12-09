@@ -41,7 +41,7 @@ ArrangerTrackHeaderList::ArrangerTrackHeaderList(Song& song, MixChangedCallback 
         auto& c = controls_[static_cast<std::size_t>(t)];
 
         c.label = std::make_unique<TrackNameLabel>("lbl", "Track " + juce::String(t + 1));
-        c.label->setFont(Typography::bold(14.0f));
+        c.label->setFont(Typography::label(true));
         c.label->setColour(juce::Label::textColourId, Palette::text);
         c.label->setJustificationType(juce::Justification::centredLeft);
         c.label->setEditable(false, true, false);
@@ -101,7 +101,7 @@ ArrangerTrackHeaderList::ArrangerTrackHeaderList(Song& song, MixChangedCallback 
         addAndMakeVisible(c.armButton.get());
 
         c.volLabel = std::make_unique<juce::Label>("vol", "Vol");
-        c.volLabel->setFont(Typography::bold(10.0f));
+        c.volLabel->setFont(Typography::micro(true));
         c.volLabel->setBorderSize(juce::BorderSize<int>(0));
         c.volLabel->setColour(juce::Label::textColourId, Palette::textDim);
         c.volLabel->setJustificationType(juce::Justification::centred);
@@ -125,7 +125,7 @@ ArrangerTrackHeaderList::ArrangerTrackHeaderList(Song& song, MixChangedCallback 
         addAndMakeVisible(c.volumeSlider.get());
 
         c.panLabel = std::make_unique<juce::Label>("pan", "Pan");
-        c.panLabel->setFont(Typography::bold(10.0f));
+        c.panLabel->setFont(Typography::micro(true));
         c.panLabel->setBorderSize(juce::BorderSize<int>(0));
         c.panLabel->setColour(juce::Label::textColourId, Palette::textDim);
         c.panLabel->setJustificationType(juce::Justification::centred);

@@ -78,7 +78,7 @@ public:
             g.setColour((isHov || isSel) ? Palette::accent.withAlpha(0.32f) : Palette::panelHeader);
             g.fillRoundedRectangle(addBtn.toFloat(), 3.0f);
             g.setColour((isHov || isSel) ? Palette::accent : Palette::textDim);
-            g.setFont(Typography::bold(14.0f));
+            g.setFont(Typography::heading(true));
             g.drawText("+", addBtn, juce::Justification::centred, false);
 
             // Format badge (VST3 / AU)
@@ -86,20 +86,20 @@ public:
             g.setColour(Palette::panelHeader);
             g.fillRoundedRectangle(fmtRect.toFloat(), 3.0f);
             g.setColour(Palette::textDim);
-            g.setFont(Typography::bold(10.0f));
+            g.setFont(Typography::micro(true));
             const juce::String shortFmt = d.pluginFormatName.containsIgnoreCase("AudioUnit") ? "AU" : d.pluginFormatName;
             g.drawText(shortFmt, fmtRect, juce::Justification::centred, false);
 
             // Name + manufacturer
             auto textArea = row.withTrimmedLeft(8).withRight(fmtRect.getX() - 4).reduced(0, 2);
             g.setColour(Palette::text);
-            g.setFont(Typography::bold(13.5f));
+            g.setFont(Typography::label(true));
             g.drawText(d.name, textArea.removeFromTop(19), juce::Justification::centredLeft, true);
 
             if (d.manufacturerName.isNotEmpty())
             {
                 g.setColour(Palette::textDim);
-                g.setFont(Typography::regular(11.5f));
+                g.setFont(Typography::small(false));
                 g.drawText(d.manufacturerName, textArea, juce::Justification::centredLeft, true);
             }
         }
@@ -267,7 +267,7 @@ public:
 
         // Slot number badge
         g.setColour(Palette::textDim);
-        g.setFont(Typography::bold(11.5f));
+        g.setFont(Typography::small(true));
         g.drawText("#" + juce::String(index_ + 1), 8, 9, 26, 18, juce::Justification::centredLeft, false);
 
         // Header divider
@@ -307,7 +307,7 @@ public:
                 g.fillRect(scrim);
 
                 g.setColour(slot_.bypassed ? juce::Colour(0xffcbd5e1) : juce::Colours::white);
-                g.setFont(Typography::bold(10.5f));
+                g.setFont(Typography::small(true));
                 g.drawFittedText(juce::String(slot_.name), scrim.reduced(4.0f, 1.0f).toNearestInt(),
                                  juce::Justification::centredBottom, 1, 0.85f);
             }
@@ -318,7 +318,7 @@ public:
         else
         {
             g.setColour(slot_.bypassed ? Palette::textDim : Palette::text);
-            g.setFont(Typography::bold(13.5f));
+            g.setFont(Typography::label(true));
             g.drawFittedText(juce::String(slot_.name), body.withTrimmedBottom(20), juce::Justification::centred, 2, 0.85f);
 
             // Format + Latency pill badge
@@ -337,7 +337,7 @@ public:
                 g.setColour(Palette::background.withAlpha(0.85f));
                 g.fillRoundedRectangle(pill, 3.0f);
                 g.setColour(Palette::textDim);
-                g.setFont(Typography::bold(10.0f));
+                g.setFont(Typography::micro(true));
                 g.drawText(fmt, pill.toNearestInt(), juce::Justification::centred, false);
             }
         }
@@ -586,7 +586,7 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
     browserViewport_.setScrollBarsShown(true, false);
     addAndMakeVisible(browserViewport_);
 
-    statusLabel_.setFont(Typography::regular(11.5f));
+    statusLabel_.setFont(Typography::small(false));
     statusLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     statusLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(statusLabel_);

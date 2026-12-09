@@ -1,8 +1,10 @@
 #include "app/MainWindow.h"
 #include "engine/AudioEngine.h"
 #include "engine/StretchCache.h"
+#include "io/ProjectSerializer.h"
 #include "model/Song.h"
 #include "ui/LayoutManager.h"
+#include "ui/SplashScreenWindow.h"
 #include "ui/TramiLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -123,7 +125,7 @@ bool isSupportedProjectPath(const std::filesystem::path& p)
         return false;
 
     if (std::filesystem::is_directory(p, ec))
-        return std::filesystem::exists(p / "project.trami", ec);
+        return !ProjectSerializer::resolveProjectFile(p).empty();
 
     const auto ext = juce::String::fromUTF8(p.extension().string().c_str()).toLowerCase();
     return ext == ".trami" || ext == ".acd" || ext == ".acd-zip" || ext == ".acp" || ext == ".acp-zip";
@@ -186,8 +188,10 @@ public:
         // `--light` / `--dark` override the saved theme for this run (handy for screenshots).
         const bool forceLight = args.contains("--light");
         const bool forceDark = args.contains("--dark");
-        const bool useLight = forceLight || (!forceDark && LayoutManager::loadPreferences().lightTheme);
+        const auto savedPrefs = LayoutManager::loadPreferences();
+        const bool useLight = forceLight || (!forceDark && savedPrefs.lightTheme);
         Palette::setTheme(useLight ? Palette::Theme::Light : Palette::Theme::Dark);
+        Typography::setBaseSize(savedPrefs.baseFontSize);
         lookAndFeel_.refreshColours();
         juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel_);
 
@@ -202,17 +206,83 @@ public:
         {
             if (auto cliProject = extractProjectPathFromCommandLine(commandLine))
                 pendingProjectPath_ = std::move(cliProject);
+
+            splash_ = std::make_unique<SplashScreenWindow>(getApplicationVersion());
+            splash_->setStatus("Starting audio engine...", 0.15f);
+
+            // Yield briefly so the OS paints the splash window before audio & plugin scan initialization
+            juce::Timer::callAfterDelay(30, [this]() { startAudioAndPluginScan(); });
+            return;
         }
 
+        finishStartup(screenshotPath);
+    }
+
+    void startAudioAndPluginScan()
+    {
+        if (shuttingDown_)
+            return;
+
         engine_ = std::make_unique<AudioEngine>();
-        if (screenshotPath.isEmpty())
+        if (const auto error = engine_->start(); error.isNotEmpty())
         {
-            if (const auto error = engine_->start(); error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Audio device warning",
+                                                   error + "\nYou can configure audio devices in the Audio settings.");
+        }
+
+        if (splash_ != nullptr)
+            splash_->setStatus("Checking for new plugins...", 0.25f);
+
+        engine_->pluginHost().beginDefaultPluginScan();
+        juce::Timer::callAfterDelay(15, [this]() { pumpStartupPluginScan(); });
+    }
+
+    void pumpStartupPluginScan()
+    {
+        if (shuttingDown_ || engine_ == nullptr)
+            return;
+
+        juce::String status;
+        int skipped = 0;
+        const bool hasMore = engine_->pluginHost().scanNextNewPlugin(status, skipped);
+
+        if (splash_ != nullptr)
+        {
+            const float prog = 0.25f + 0.55f * engine_->pluginHost().scanProgress();
+            splash_->setStatus(status.isNotEmpty() ? status : "Checking for new plugins...", prog);
+        }
+
+        if (hasMore)
+        {
+            juce::Timer::callAfterDelay(10, [this]() { pumpStartupPluginScan(); });
+        }
+        else
+        {
+            engine_->pluginHost().finishPluginScan();
+            finishStartup(juce::String());
+        }
+    }
+
+    void finishStartup(const juce::String& screenshotPath)
+    {
+        if (shuttingDown_)
+            return;
+
+        if (engine_ == nullptr)
+        {
+            engine_ = std::make_unique<AudioEngine>();
+            if (screenshotPath.isEmpty())
             {
-                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Audio device warning",
-                                                       error + "\nYou can configure audio devices in the Audio settings.");
+                if (const auto error = engine_->start(); error.isNotEmpty())
+                {
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Audio device warning",
+                                                           error + "\nYou can configure audio devices in the Audio settings.");
+                }
             }
         }
+
+        if (splash_ != nullptr)
+            splash_->setStatus("Building workspace...", 0.88f);
 
         // Start with an empty project: 1 default pattern and 1 dedicated arranger track
         const auto defaultPattern = song_.addPattern("Unnamed Song", 1);
@@ -279,6 +349,12 @@ public:
             mainWindow_->openProjectFile(pathToOpen);
         }
 
+        if (splash_ != nullptr)
+        {
+            splash_->toFront(false);
+            splash_->finishAndFadeOut(1100, [this]() { splash_.reset(); });
+        }
+
         if (screenshotPath.isNotEmpty())
         {
             juce::Timer::callAfterDelay(550, [this, screenshotPath]()
@@ -305,6 +381,10 @@ public:
 
     void shutdown() override
     {
+        shuttingDown_ = true;
+        if (engine_ != nullptr && engine_->pluginHost().isScanning())
+            engine_->pluginHost().finishPluginScan();
+        splash_.reset();
         mainWindow_.reset();
         stretchCache_.clear();
         engine_.reset();
@@ -335,8 +415,10 @@ private:
     Song song_;
     StretchCache stretchCache_;
     std::unique_ptr<AudioEngine> engine_;
+    std::unique_ptr<SplashScreenWindow> splash_;
     std::unique_ptr<MainWindow> mainWindow_;
     std::optional<std::filesystem::path> pendingProjectPath_;
+    bool shuttingDown_ = false;
 };
 
 } // namespace trami

@@ -381,7 +381,7 @@ public:
             g.drawHorizontalLine(r.getBottom() - 1, rf.getX(), rf.getRight());
 
             g.setColour(Palette::text);
-            g.setFont(Typography::bold(10.5f));
+            g.setFont(Typography::small(true));
             g.drawText(text, r, juce::Justification::centred, false);
         };
 
@@ -404,7 +404,7 @@ public:
                 g.setColour(Palette::accent.withAlpha(0.24f));
                 g.fillRoundedRectangle(noteBox.toFloat(), 4.0f);
                 g.setColour(Palette::accent);
-                g.setFont(Typography::bold(10.5f));
+                g.setFont(Typography::small(true));
                 g.drawText(midiNoteName(lastNote_), noteBox, juce::Justification::centred, false);
                 inner.removeFromRight(4);
             }
@@ -421,7 +421,7 @@ public:
                 ? (trackName_ + (isDrumMode_ ? " [Drum]" : ""))
                 : "Armed MIDI Tracks";
             g.setColour(Palette::text);
-            g.setFont(Typography::bold(10.5f));
+            g.setFont(Typography::small(true));
             g.drawText(trackTxt, inner, juce::Justification::centredLeft, true);
         }
 
@@ -438,7 +438,7 @@ public:
             "   |   Octave: " + juce::String(spec.octDownLabel) + " / " + juce::String(spec.octUpLabel) +
             "   |   Velocity: " + juce::String(spec.velDownLabel) + " / " + juce::String(spec.velUpLabel) +
             "   |   Sustain: Tab" + (sustainHeld_ ? "   [SUSTAIN ON]" : "");
-        g.setFont(Typography::regular(10.5f));
+        g.setFont(Typography::small(false));
         g.setColour(sustainHeld_ ? Palette::accent : Palette::textDim);
         g.drawText(hintText, 10, hintY, getWidth() - 20, kHintBarH, juce::Justification::centredLeft, true);
 
@@ -511,7 +511,7 @@ public:
                 g.setColour(active ? Palette::onColour(Palette::accent).withAlpha(0.20f)
                                    : juce::Colour(0xff1e2432).withAlpha(0.11f));
                 g.fillRoundedRectangle(capRect, 4.0f);
-                g.setFont(Typography::bold(10.5f));
+                g.setFont(Typography::small(true));
                 g.setColour(active ? Palette::onColour(Palette::accent) : juce::Colour(0xff1f2430));
                 g.drawText(juce::String::fromUTF8(cap), capRect.toNearestInt(), juce::Justification::centred, false);
             }

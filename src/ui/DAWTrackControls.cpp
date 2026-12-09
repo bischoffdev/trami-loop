@@ -20,7 +20,7 @@ DAWMuteButton::DAWMuteButton()
 void DAWMuteButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
     const auto r = getLocalBounds().toFloat().reduced(0.5f);
-    constexpr float radius = 3.5f;
+    constexpr float radius = Style::kCompactRadius;
 
     juce::Path p;
     // Rounded on top-left and bottom-left, flat on the right
@@ -53,7 +53,7 @@ void DAWMuteButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighli
     g.strokePath(p, juce::PathStrokeType(1.0f));
 
     g.setColour(textCol);
-    g.setFont(Typography::bold(12.0f));
+    g.setFont(Typography::body(true));
     g.drawText("M", getLocalBounds(), juce::Justification::centred, false);
 }
 
@@ -70,7 +70,7 @@ DAWSoloButton::DAWSoloButton()
 void DAWSoloButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
     const auto r = getLocalBounds().toFloat().reduced(0.5f);
-    constexpr float radius = 3.5f;
+    constexpr float radius = Style::kCompactRadius;
 
     juce::Path p;
     // Flat on left, rounded on top-right and bottom-right
@@ -103,7 +103,7 @@ void DAWSoloButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighli
     g.strokePath(p, juce::PathStrokeType(1.0f));
 
     g.setColour(textCol);
-    g.setFont(Typography::bold(12.0f));
+    g.setFont(Typography::body(true));
     g.drawText("S", getLocalBounds(), juce::Justification::centred, false);
 }
 
@@ -192,7 +192,7 @@ void DAWInputButton::setMidiInputState(int midiChannel, bool armed)
 void DAWInputButton::paint(juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat().reduced(0.5f);
-    constexpr float radius = 3.5f;
+    constexpr float radius = Style::kCompactRadius;
 
     const juce::Colour baseBg = armed_ ? Palette::tone(0xff3a1d20) : Palette::tone(0xff262930);
     const juce::Colour hoverBg = armed_ ? Palette::tone(0xff4d2529) : Palette::tone(0xff343943);

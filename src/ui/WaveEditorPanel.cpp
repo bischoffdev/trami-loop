@@ -125,7 +125,7 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     setWantsKeyboardFocus(true);
 
     playBtn_ = std::make_unique<IconButton>("WavePlay", IconButton::Kind::PlayStop);
-    playBtn_->setTooltip("Play / Stop waveform from the wave playhead (Space when Wave Editor is focused)");
+    playBtn_->setTooltip("Audition waveform / marked selection in isolation (Shift+Space; Space plays main timeline)");
     playBtn_->onClick = [this]()
     {
         grabKeyboardFocus();
@@ -191,7 +191,7 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     fadeOutBtn_.onClick = [this]() { applySampleFade(false); };
     addAndMakeVisible(fadeOutBtn_);
 
-    gainLabel_.setFont(Typography::bold(11.0f));
+    gainLabel_.setFont(Typography::body(true));
     gainLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     gainLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(gainLabel_);
@@ -232,7 +232,7 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     makeUniqueBtn_.onClick = [this]() { makeSelectedClipUnique(); };
     addAndMakeVisible(makeUniqueBtn_);
 
-    clipGainLabel_.setFont(Typography::bold(11.0f));
+    clipGainLabel_.setFont(Typography::body(true));
     clipGainLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     clipGainLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(clipGainLabel_);
@@ -265,7 +265,7 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     addAndMakeVisible(clipGainSlider_);
 
     // Stretch marker controls (grouped clearly in bottom bar)
-    stretchGroupLabel_.setFont(Typography::bold(11.0f));
+    stretchGroupLabel_.setFont(Typography::body(true));
     stretchGroupLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     stretchGroupLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(stretchGroupLabel_);
@@ -333,7 +333,7 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     zoomInBtn_.setVisible(false);
     zoomResetBtn_.setVisible(false);
 
-    zoomLabel_.setFont(Typography::bold(11.0f));
+    zoomLabel_.setFont(Typography::body(true));
     zoomLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     zoomLabel_.setJustificationType(juce::Justification::centredRight);
     zoomLabel_.setText("1.0x", juce::dontSendNotification);
@@ -548,7 +548,7 @@ bool WaveEditorPanel::keyPressed(const juce::KeyPress& key)
         applySampleDelete();
         return true;
     }
-    if (key == juce::KeyPress::spaceKey)
+    if (key.isKeyCode(juce::KeyPress::spaceKey) && key.getModifiers().isShiftDown())
     {
         togglePreview();
         return true;
@@ -1345,8 +1345,6 @@ void WaveEditorPanel::mouseMove(const juce::MouseEvent& e)
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     else if (selEdge >= 0 || markerIdx >= 0)
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-    else if (insideSel)
-        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     else if (waveformRect_.contains(pt))
         setMouseCursor(juce::MouseCursor::IBeamCursor);
     else
@@ -1431,13 +1429,15 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 3. Drag up/down inside marked selection region to adjust volume
+    // 3. Click inside marked selection: horizontal drag starts a new selection,
+    //    vertical drag adjusts selection gain, simple click clears selection & moves playhead
     if (isInsideSelection(e.getPosition()))
     {
-        draggingSelGain_ = true;
+        pendingInsideSelDrag_ = true;
+        insideSelDragStartX_ = e.x;
         selGainDragStartY_ = e.y;
         selGainDragDb_ = 0.0;
-        repaint();
+        selAnchorNorm_ = xToNorm(e.x);
         return;
     }
 
@@ -1501,6 +1501,28 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
         return;
     }
 
+    if (pendingInsideSelDrag_)
+    {
+        const int dx = std::abs(e.x - insideSelDragStartX_);
+        const int dy = std::abs(e.y - selGainDragStartY_);
+        if (dx < 4 && dy < 4)
+            return;
+
+        pendingInsideSelDrag_ = false;
+        if (static_cast<double>(dy) > static_cast<double>(dx) * 1.35)
+        {
+            draggingSelGain_ = true;
+            setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        }
+        else
+        {
+            draggingSelection_ = true;
+            selStartNorm_ = selAnchorNorm_;
+            selEndNorm_ = selAnchorNorm_;
+            setMouseCursor(juce::MouseCursor::IBeamCursor);
+        }
+    }
+
     if (draggingSelGain_)
     {
         const double dy = static_cast<double>(selGainDragStartY_ - e.y); // up = louder, down = quieter
@@ -1557,11 +1579,23 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
         }
         else
         {
-            if (playheadNorm_ < selStartNorm_ || playheadNorm_ > selEndNorm_)
-                playheadNorm_ = selStartNorm_;
+            playheadNorm_ = selStartNorm_;
             if (isPreviewing_)
                 startPreviewFrom(playheadNorm_);
         }
+        syncControlsFromModel();
+        repaint();
+    }
+    if (pendingInsideSelDrag_)
+    {
+        pendingInsideSelDrag_ = false;
+        selStartNorm_ = 0.0;
+        selEndNorm_ = 0.0;
+        hoveredSelEdge_ = -1;
+        hoveredInsideSel_ = false;
+        playheadNorm_ = std::clamp(selAnchorNorm_, 0.0, 1.0);
+        if (isPreviewing_)
+            startPreviewFrom(playheadNorm_);
         syncControlsFromModel();
         repaint();
     }
@@ -1570,6 +1604,7 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
         const double dbToApply = selGainDragDb_;
         draggingSelGain_ = false;
         selGainDragDb_ = 0.0;
+        setMouseCursor(juce::MouseCursor::IBeamCursor);
         if (dbToApply <= -47.9 || std::abs(dbToApply) >= 0.05)
             applySampleGainDb(dbToApply);
         else
@@ -1839,14 +1874,14 @@ void WaveEditorPanel::paint(juce::Graphics& g)
             g.setColour(Palette::accent);
             g.drawRoundedRectangle(badge.toFloat(), 4.0f, 1.0f);
             g.setColour(juce::Colours::white);
-            g.setFont(Typography::bold(11.5f));
+            g.setFont(Typography::body(true));
             g.drawText(dbText, badge, juce::Justification::centred);
         }
     }
     else
     {
         g.setColour(Palette::textDim);
-        g.setFont(Typography::regular(12.5f));
+        g.setFont(Typography::label(false));
         g.drawText(scope_ == Scope::SelectedClip
                        ? "Select a clip on the timeline to edit it here (or switch to Track Sample)."
                        : "No audio waveform on this track. Drag to select a range, double-click to add stretch markers.",

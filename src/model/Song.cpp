@@ -1376,6 +1376,35 @@ bool Song::removeTrackFromPattern(PatternId patternId, int trackIndex)
     return true;
 }
 
+bool Song::removeTracksFromPattern(PatternId patternId, const std::vector<int>& trackIndices)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndices.empty())
+        return false;
+
+    const int count = static_cast<int>(pattern->tracks.size());
+    std::vector<int> unique;
+    unique.reserve(trackIndices.size());
+    for (int idx : trackIndices)
+    {
+        if (idx >= 0 && idx < count)
+            unique.push_back(idx);
+    }
+    if (unique.empty())
+        return false;
+
+    std::sort(unique.begin(), unique.end(), std::greater<int>());
+    unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
+
+    bool anyRemoved = false;
+    for (int idx : unique)
+    {
+        if (removeTrackFromPattern(patternId, idx))
+            anyRemoved = true;
+    }
+    return anyRemoved;
+}
+
 int Song::nextAvailableMidiChannelForInstrument(PatternId patternId, int hostTrackIndex) const noexcept
 {
     const Pattern* pattern = findPattern(patternId);
@@ -1424,8 +1453,19 @@ int Song::duplicateTrackInPattern(PatternId patternId, int trackIndex, bool shar
         // Keep the same MIDI output channel as the source track by default (user can change Ch 1-16 anytime)
     }
 
-    pattern->tracks.push_back(std::move(newTrack));
-    return static_cast<int>(pattern->tracks.size() - 1);
+    const int insertIdx = trackIndex + 1;
+
+    // Shift any shared-instrument references pointing at or after the insertion index
+    for (auto& existing : pattern->tracks)
+    {
+        if (existing.instrumentTargetTrack >= insertIdx)
+            ++existing.instrumentTargetTrack;
+    }
+    if (newTrack.instrumentTargetTrack >= insertIdx)
+        ++newTrack.instrumentTargetTrack;
+
+    pattern->tracks.insert(pattern->tracks.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(newTrack));
+    return insertIdx;
 }
 
 bool Song::setTrackInstrumentTarget(PatternId patternId, int trackIndex, int targetTrack)
@@ -1499,6 +1539,116 @@ bool Song::movePatternTrack(PatternId patternId, int fromIndex, int toIndex)
     for (auto& t : pattern->tracks)
         t.instrumentTargetTrack = remapIndex(t.instrumentTargetTrack);
     return true;
+}
+
+std::vector<int> Song::movePatternTracks(PatternId patternId, const std::vector<int>& trackIndices,
+                                         int targetFolderId, int insertAtTrackIndex)
+{
+    Pattern* pattern = findPattern(patternId);
+    if (pattern == nullptr || trackIndices.empty())
+        return {};
+    if (targetFolderId > 0 && pattern->findFolder(targetFolderId) == nullptr)
+        return {};
+
+    const int count = static_cast<int>(pattern->tracks.size());
+    std::vector<int> selected;
+    selected.reserve(trackIndices.size());
+    for (int idx : trackIndices)
+    {
+        if (idx >= 0 && idx < count)
+            selected.push_back(idx);
+    }
+    if (selected.empty())
+        return {};
+
+    std::sort(selected.begin(), selected.end());
+    selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+
+    std::vector<bool> isSelected(static_cast<std::size_t>(count), false);
+    for (int idx : selected)
+        isSelected[static_cast<std::size_t>(idx)] = true;
+
+    std::vector<std::pair<int, PatternTrack>> moved;
+    std::vector<std::pair<int, PatternTrack>> remaining;
+    moved.reserve(selected.size());
+    remaining.reserve(static_cast<std::size_t>(count) - selected.size());
+
+    for (int i = 0; i < count; ++i)
+    {
+        if (isSelected[static_cast<std::size_t>(i)])
+        {
+            PatternTrack trk = std::move(pattern->tracks[static_cast<std::size_t>(i)]);
+            if (targetFolderId >= 0)
+                trk.folderId = targetFolderId;
+            moved.emplace_back(i, std::move(trk));
+        }
+        else
+        {
+            remaining.emplace_back(i, std::move(pattern->tracks[static_cast<std::size_t>(i)]));
+        }
+    }
+
+    int dest = insertAtTrackIndex;
+    if (dest >= 0)
+    {
+        int removedBefore = 0;
+        for (int idx : selected)
+            if (idx < dest)
+                ++removedBefore;
+        dest -= removedBefore;
+    }
+    else
+    {
+        if (targetFolderId > 0)
+        {
+            int lastInFolder = -1;
+            for (int t = 0; t < static_cast<int>(remaining.size()); ++t)
+                if (remaining[static_cast<std::size_t>(t)].second.folderId == targetFolderId)
+                    lastInFolder = t;
+            dest = (lastInFolder >= 0) ? (lastInFolder + 1) : static_cast<int>(remaining.size());
+        }
+        else
+        {
+            dest = std::clamp(selected.front(), 0, static_cast<int>(remaining.size()));
+        }
+    }
+    dest = std::clamp(dest, 0, static_cast<int>(remaining.size()));
+
+    std::vector<int> newIndexOfOld(static_cast<std::size_t>(count), -1);
+    pattern->tracks.clear();
+    pattern->tracks.reserve(static_cast<std::size_t>(count));
+
+    for (int i = 0; i < dest; ++i)
+    {
+        newIndexOfOld[static_cast<std::size_t>(remaining[static_cast<std::size_t>(i)].first)] =
+            static_cast<int>(pattern->tracks.size());
+        pattern->tracks.push_back(std::move(remaining[static_cast<std::size_t>(i)].second));
+    }
+
+    std::vector<int> newSelectedIndices;
+    newSelectedIndices.reserve(moved.size());
+    for (auto& [oldIdx, trk] : moved)
+    {
+        const int newIdx = static_cast<int>(pattern->tracks.size());
+        newIndexOfOld[static_cast<std::size_t>(oldIdx)] = newIdx;
+        newSelectedIndices.push_back(newIdx);
+        pattern->tracks.push_back(std::move(trk));
+    }
+
+    for (int i = dest; i < static_cast<int>(remaining.size()); ++i)
+    {
+        newIndexOfOld[static_cast<std::size_t>(remaining[static_cast<std::size_t>(i)].first)] =
+            static_cast<int>(pattern->tracks.size());
+        pattern->tracks.push_back(std::move(remaining[static_cast<std::size_t>(i)].second));
+    }
+
+    for (auto& t : pattern->tracks)
+    {
+        if (t.instrumentTargetTrack >= 0 && t.instrumentTargetTrack < count)
+            t.instrumentTargetTrack = newIndexOfOld[static_cast<std::size_t>(t.instrumentTargetTrack)];
+    }
+
+    return newSelectedIndices;
 }
 
 bool Song::renamePatternTrack(PatternId patternId, int trackIndex, std::string name)

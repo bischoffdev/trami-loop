@@ -154,6 +154,8 @@ private:
     int draggingSelEdge_ = -1; // -1 = none, 0 = left border, 1 = right border
     int hoveredSelEdge_ = -1;
     bool hoveredInsideSel_ = false;
+    bool pendingInsideSelDrag_ = false;
+    int insideSelDragStartX_ = 0;
     bool draggingSelGain_ = false;
     int selGainDragStartY_ = 0;
     double selGainDragDb_ = 0.0;

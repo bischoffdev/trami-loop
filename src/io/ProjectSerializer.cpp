@@ -601,22 +601,105 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
     root->setProperty("arrangement", arrangerList);
 
     const auto jsonString = juce::JSON::toString(juce::var(root.get()));
-    const auto projectFile = projectDir / "project.trami";
+    const auto projectFile = projectFilePath(projectDir);
     juce::File jFile(juce::String::fromUTF8(projectFile.string().c_str()));
-    return jFile.replaceWithText(jsonString);
+    if (!jFile.replaceWithText(jsonString))
+        return false;
+
+    // Clean up legacy project.trami if we migrated to <FolderName>.trami
+    const auto legacyFile = projectDir / "project.trami";
+    if (legacyFile != projectFile)
+    {
+        std::error_code rmEc;
+        if (std::filesystem::exists(legacyFile, rmEc))
+            std::filesystem::remove(legacyFile, rmEc);
+    }
+    return true;
+}
+
+std::filesystem::path ProjectSerializer::projectFilePath(const std::filesystem::path& projectDir)
+{
+    std::string stem = projectDir.filename().string();
+    if (stem.empty())
+        stem = "project";
+    return projectDir / (stem + ".trami");
+}
+
+std::filesystem::path ProjectSerializer::resolveProjectFile(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(path, ec))
+        return path;
+    if (!std::filesystem::is_directory(path, ec))
+        return {};
+
+    // 1. Canonical <FolderName>/<FolderName>.trami
+    const auto named = projectFilePath(path);
+    if (std::filesystem::is_regular_file(named, ec))
+        return named;
+
+    // 2. Legacy <FolderName>/project.trami
+    const auto legacy = path / "project.trami";
+    if (std::filesystem::is_regular_file(legacy, ec))
+        return legacy;
+
+    // 3. Fallback: first .trami file inside the directory
+    for (const auto& entry : std::filesystem::directory_iterator(path, ec))
+    {
+        if (ec)
+            break;
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".trami")
+            return entry.path();
+    }
+    return {};
+}
+
+std::optional<std::filesystem::path> ProjectSerializer::renameProject(const std::filesystem::path& currentDir,
+                                                                      const std::string& newName)
+{
+    const auto cleanName = juce::File::createLegalFileName(juce::String::fromUTF8(newName.c_str()).trim()).toStdString();
+    if (cleanName.empty() || cleanName == "." || cleanName == "..")
+        return std::nullopt;
+
+    std::error_code ec;
+    if (!std::filesystem::is_directory(currentDir, ec))
+        return std::nullopt;
+
+    const auto oldFile = resolveProjectFile(currentDir);
+    const auto newDir = currentDir.parent_path() / cleanName;
+
+    if (newDir != currentDir)
+    {
+        if (std::filesystem::exists(newDir, ec))
+            return std::nullopt;
+        std::filesystem::rename(currentDir, newDir, ec);
+        if (ec)
+            return std::nullopt;
+    }
+
+    const auto targetFile = projectFilePath(newDir);
+    if (!oldFile.empty())
+    {
+        const auto movedOldFile = newDir / oldFile.filename();
+        if (movedOldFile != targetFile && std::filesystem::is_regular_file(movedOldFile, ec))
+        {
+            std::filesystem::rename(movedOldFile, targetFile, ec);
+            if (ec)
+                return std::nullopt;
+        }
+    }
+
+    return newDir;
 }
 
 std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& projectDir,
                                                    StretchCache& stretchCache, SampleImporter& importer,
                                                    double sampleRate)
 {
-    auto baseDir = projectDir;
-    auto projectFile = projectDir / "project.trami";
-    if (std::filesystem::is_regular_file(projectDir))
-    {
-        projectFile = projectDir;
-        baseDir = projectDir.parent_path();
-    }
+    const auto projectFile = resolveProjectFile(projectDir);
+    if (projectFile.empty())
+        return std::nullopt;
+    const auto baseDir = projectFile.parent_path();
 
     const juce::File jFile(juce::String::fromUTF8(projectFile.string().c_str()));
     if (!jFile.existsAsFile())

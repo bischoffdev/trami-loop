@@ -42,7 +42,7 @@ void IconButton::setActiveColour(juce::Colour colour)
 void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
     auto bounds = getLocalBounds().toFloat().reduced(0.5f);
-    constexpr float radius = 4.5f;
+    const float radius = (getHeight() <= 22) ? Style::kCompactRadius : Style::kControlRadius;
     const bool isOn = getToggleState();
     const bool enabled = isEnabled();
 
@@ -82,102 +82,50 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
     }
     else
     {
-        juce::Colour topCol;
-        juce::Colour botCol;
-        juce::Colour border;
-
-        if (isOn)
-        {
-            topCol = activeColour_.interpolatedWith(Palette::tone(0xff2c2c34), 0.58f);
-            botCol = activeColour_.interpolatedWith(Palette::tone(0xff1d1d24), 0.70f);
-            border = activeColour_.withAlpha(0.85f);
-            iconCol = activeColour_.brighter(0.25f);
-            textCol = Palette::ink();
-        }
-        else if (shouldDrawButtonAsDown)
-        {
-            topCol = Palette::tone(0xff222227);
-            botCol = Palette::tone(0xff2d2d33);
-            border = Palette::tone(0xff121216);
-            iconCol = Palette::ink();
-            textCol = Palette::ink();
-        }
-        else if (shouldDrawButtonAsHighlighted)
-        {
-            topCol = Palette::tone(0xff4e4e57);
-            botCol = Palette::tone(0xff34343c);
-            border = Palette::tone(0xff686874);
-            iconCol = Palette::ink();
-            textCol = Palette::ink();
-        }
-        else
-        {
-            topCol = Palette::tone(0xff43434b);
-            botCol = Palette::tone(0xff2a2a30);
-            border = Palette::tone(0xff141418);
-        }
-
-        // Standard DAW colors for key transport icons
+        juce::Colour accent = activeColour_;
         if (icon_ == Icon::Record)
         {
+            accent = juce::Colour(0xffef5350);
+            iconCol = isOn ? juce::Colour(0xffff5252) : juce::Colour(0xffe53935);
             if (isOn)
-            {
-                topCol = juce::Colour(0xff5a2224);
-                botCol = Palette::tone(0xff3b1517);
-                border = juce::Colour(0xffef5350);
-                iconCol = juce::Colour(0xffff5252);
-                textCol = Palette::onColour(topCol);
-            }
-            else
-            {
-                iconCol = juce::Colour(0xffe53935);
-            }
+                textCol = Palette::ink();
         }
         else if (icon_ == Icon::Play && isOn)
         {
-            topCol = Palette::tone(0xff244830);
-            botCol = Palette::tone(0xff193322);
-            border = juce::Colour(0xff66bb6a);
-            iconCol = juce::Colour(0xff66bb6a);
-            textCol = Palette::onColour(topCol);
+            accent = juce::Colour(0xff66bb6a);
+            iconCol = accent;
+            textCol = Palette::ink();
         }
         else if (icon_ == Icon::Loop && isOn)
         {
-            topCol = juce::Colour(0xff524222);
-            botCol = Palette::tone(0xff382c16);
-            border = juce::Colour(0xffffca28);
-            iconCol = juce::Colour(0xffffca28);
-            textCol = Palette::onColour(topCol);
+            accent = juce::Colour(0xffffca28);
+            iconCol = accent;
+            textCol = Palette::ink();
         }
         else if (icon_ == Icon::Follow && isOn)
         {
-            topCol = juce::Colour(0xff264354);
-            botCol = Palette::tone(0xff1a2f3d);
-            border = Palette::accent.withAlpha(0.85f);
-            iconCol = Palette::accent;
-            textCol = Palette::onColour(topCol);
+            accent = Palette::accent;
+            iconCol = accent;
+            textCol = Palette::ink();
         }
-
-        // Subtle drop shadow underneath button
-        g.setColour(juce::Colours::black.withAlpha(0.28f));
-        g.fillRoundedRectangle(bounds.translated(0.0f, 1.0f), radius);
-
-        // Brushed metallic vertical bevel fill (matching TransportBar & TramiLookAndFeel)
-        juce::ColourGradient grad(topCol, bounds.getX(), bounds.getY(),
-                                  botCol, bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill(grad);
-        g.fillRoundedRectangle(bounds, radius);
-
-        // Delicate inner top specular highlight
-        if (!shouldDrawButtonAsDown)
+        else if (isOn)
         {
-            g.setColour(Palette::ink().withAlpha(shouldDrawButtonAsHighlighted ? 0.22f : 0.14f));
-            g.drawHorizontalLine(juce::roundToInt(bounds.getY() + 1.0f),
-                                 bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
+            iconCol = activeColour_.brighter(0.25f);
+            textCol = Palette::ink();
+        }
+        else if (shouldDrawButtonAsDown || shouldDrawButtonAsHighlighted)
+        {
+            iconCol = Palette::ink();
+            textCol = Palette::ink();
         }
 
-        g.setColour(border);
-        g.drawRoundedRectangle(bounds, radius, isOn ? 1.3f : 1.0f);
+        Style::drawBevelControl(g, bounds, radius, Palette::surface, true,
+                                isOn, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown, accent);
+        if (!enabled)
+        {
+            iconCol = iconCol.withMultipliedAlpha(0.35f);
+            textCol = textCol.withMultipliedAlpha(0.35f);
+        }
     }
 
     const float totalW = bounds.getWidth();
@@ -218,15 +166,15 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
     if (!label_.isEmpty())
     {
         g.setColour(textCol);
-        float fontSz = useHorizontal ? 12.0f : (totalH >= 38.0f ? 11.5f : 10.5f);
-        auto font = juce::Font(Typography::bold(fontSz));
+        float fontSz = (useHorizontal || totalH >= 38.0f) ? Typography::bodySize() : Typography::smallSize();
+        auto font = juce::Font(Typography::boldRaw(fontSz));
 
         const float textW = static_cast<float>(font.getStringWidth(label_));
         const float maxTextW = labelArea.getWidth() - 2.0f;
         if (textW > maxTextW && maxTextW > 10.0f)
         {
             fontSz = std::max(8.5f, fontSz * (maxTextW / textW));
-            font = juce::Font(Typography::bold(fontSz));
+            font = juce::Font(Typography::boldRaw(fontSz));
         }
         g.setFont(font);
 

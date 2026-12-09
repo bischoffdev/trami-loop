@@ -62,9 +62,10 @@ TEST_CASE("ProjectSerializer saves and loads a self-contained project")
     originalSong.placeBlock(0, pat1, 2);
     originalSong.arrangerTrack(1)->muted = true;
 
-    // 1. Save
+    // 1. Save (writes <FolderName>/<FolderName>.trami)
+    const auto expectedProjFile = ProjectSerializer::projectFilePath(tempDir);
     REQUIRE(ProjectSerializer::saveProject(originalSong, originalCache, tempDir));
-    REQUIRE(std::filesystem::exists(tempDir / "project.trami"));
+    REQUIRE(std::filesystem::exists(expectedProjFile));
     REQUIRE(std::filesystem::exists(tempDir / "samples" / "Kick.wav"));
     REQUIRE(std::filesystem::exists(tempDir / "samples" / "Bass.wav"));
 
@@ -107,9 +108,9 @@ TEST_CASE("ProjectSerializer saves and loads a self-contained project")
     REQUIRE(loadedSong.arrangement()[0].blocks.size() == 2);
     REQUIRE(loadedSong.arrangement()[1].muted == true);
 
-    // Also verify loading by passing project.trami file directly
+    // Also verify loading by passing the named .trami file directly
     StretchCache fileCache;
-    auto loadedByFile = ProjectSerializer::loadProject(tempDir / "project.trami", fileCache, importer, rate);
+    auto loadedByFile = ProjectSerializer::loadProject(expectedProjFile, fileCache, importer, rate);
     REQUIRE(loadedByFile.has_value());
     REQUIRE(loadedByFile->patterns().front().tracks[1].clips[0].transposeSemitones == -5);
 
@@ -182,7 +183,7 @@ TEST_CASE("ProjectSerializer preserves exact 48 kHz audio duration and pitch and
         writer->writeFromAudioSampleBuffer(buf, 0, loopAudio.numFrames());
         writer.reset();
 
-        const auto projFile = tempDir / "project.trami";
+        const auto projFile = ProjectSerializer::projectFilePath(tempDir);
         juce::File jProj(juce::String::fromUTF8(projFile.string().c_str()));
         juce::String jsonText = jProj.loadFileAsString();
         jsonText = jsonText.replace("\"sampleRate\": 48000.0,", "");
@@ -479,4 +480,53 @@ TEST_CASE("ProjectSerializer round-trips Bus channels, routing, and Bus FX chain
     REQUIRE(lp.tracks[1].outputBus == 1);
 
     std::filesystem::remove_all(tempDir);
+}
+
+
+TEST_CASE("ProjectSerializer writes named .trami files, loads legacy project.trami, and renames projects", "[serializer]")
+{
+    const auto baseTmp = std::filesystem::temp_directory_path() / "trami_test_rename_suite";
+    std::filesystem::remove_all(baseTmp);
+    std::filesystem::create_directories(baseTmp);
+
+    const auto oldDir = baseTmp / "OriginalSong";
+    Song song;
+    song.setBpm(128.0);
+    song.addPattern("OriginalSong", 2);
+
+    StretchCache cache;
+    REQUIRE(ProjectSerializer::saveProject(song, cache, oldDir));
+    REQUIRE(std::filesystem::exists(oldDir / "OriginalSong.trami"));
+    REQUIRE_FALSE(std::filesystem::exists(oldDir / "project.trami"));
+
+    // Rename folder + .trami file together
+    auto renamedOpt = ProjectSerializer::renameProject(oldDir, "RenamedSong");
+    REQUIRE(renamedOpt.has_value());
+    const auto newDir = *renamedOpt;
+    REQUIRE(newDir == baseTmp / "RenamedSong");
+    REQUIRE_FALSE(std::filesystem::exists(oldDir));
+    REQUIRE(std::filesystem::exists(newDir / "RenamedSong.trami"));
+    REQUIRE_FALSE(std::filesystem::exists(newDir / "OriginalSong.trami"));
+
+    // Verify renamed project loads cleanly by directory and by file
+    StretchCache loadCache;
+    SampleImporter importer;
+    auto loaded = ProjectSerializer::loadProject(newDir, loadCache, importer, 48000.0);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->bpm() == Catch::Approx(128.0));
+
+    // Verify backwards-compatibility with legacy project.trami
+    const auto legacyDir = baseTmp / "LegacySong";
+    std::filesystem::create_directories(legacyDir);
+    std::filesystem::copy_file(newDir / "RenamedSong.trami", legacyDir / "project.trami");
+    auto loadedLegacy = ProjectSerializer::loadProject(legacyDir, loadCache, importer, 48000.0);
+    REQUIRE(loadedLegacy.has_value());
+    REQUIRE(loadedLegacy->bpm() == Catch::Approx(128.0));
+
+    // Saving a legacy project migrates to <FolderName>.trami and removes project.trami
+    REQUIRE(ProjectSerializer::saveProject(*loadedLegacy, loadCache, legacyDir));
+    REQUIRE(std::filesystem::exists(legacyDir / "LegacySong.trami"));
+    REQUIRE_FALSE(std::filesystem::exists(legacyDir / "project.trami"));
+
+    std::filesystem::remove_all(baseTmp);
 }

@@ -66,7 +66,7 @@ public:
         };
 
         addAndMakeVisible(statusLabel_);
-        statusLabel_.setFont(juce::Font(juce::FontOptions(11.5f)));
+        statusLabel_.setFont(Typography::small(false));
         statusLabel_.setColour(juce::Label::textColourId, Palette::textDim);
         statusLabel_.setJustificationType(juce::Justification::centredLeft);
 
@@ -108,7 +108,7 @@ public:
                 g.fillEllipse(static_cast<float>(bannerArea.getX() + 4),
                               static_cast<float>(bannerArea.getCentreY() - 4), 8.0f, 8.0f);
                 g.setColour(Palette::text);
-                g.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
+                g.setFont(Typography::body(true));
                 g.drawText(navActions_.targetBanner, bannerArea.withTrimmedLeft(18),
                            juce::Justification::centredLeft, true);
             }
@@ -123,7 +123,7 @@ public:
         if (chain_.empty())
         {
             g.setColour(Palette::textDim);
-            g.setFont(juce::Font(juce::FontOptions(13.0f)));
+            g.setFont(Typography::label(false));
             g.drawText("No external VST3/AU plugins loaded.\nSelect a plugin below or click \"Scan VST3/AU...\".",
                        listArea.reduced(16), juce::Justification::centred, true);
         }
@@ -182,7 +182,7 @@ private:
         {
             addAndMakeVisible(indexLabel);
             indexLabel.setText(juce::String(idx + 1) + ".", juce::dontSendNotification);
-            indexLabel.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
+            indexLabel.setFont(Typography::body(true));
             indexLabel.setColour(juce::Label::textColourId, Palette::textDim);
 
             addAndMakeVisible(nameLabel);
@@ -192,7 +192,7 @@ private:
             if (slot.latencySamples > 0)
                 label += "  (" + juce::String(slot.latencySamples) + " smp)";
             nameLabel.setText(label, juce::dontSendNotification);
-            nameLabel.setFont(juce::Font(juce::FontOptions(12.5f)));
+            nameLabel.setFont(Typography::body(false));
             nameLabel.setColour(juce::Label::textColourId,
                                 slot.bypassed ? Palette::textDim : Palette::text);
 

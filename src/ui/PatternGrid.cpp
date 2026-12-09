@@ -848,7 +848,7 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
     // Timeline Markers along the lower band of the ruler (y = 16..34, non-overlapping with Loop bar)
     if (pat != nullptr && !pat->markers.empty())
     {
-        g.setFont(Typography::bold(10.0f));
+        g.setFont(Typography::micro(true));
         for (const auto& m : pat->markers)
         {
             const double mStep = (rulerDragMode_ == RulerDragMode::MoveMarker && draggingMarkerId_ == m.id)
@@ -1277,7 +1277,7 @@ void PatternGrid::paint(juce::Graphics& g)
                     else if (bounds.getWidth() >= 48)
                     {
                         g.setColour(Palette::onColour(col).withAlpha(0.5f));
-                        g.setFont(Typography::regular(10.0f));
+                        g.setFont(Typography::micro(false));
                         g.drawText("MIDI (Double-click)", bounds.reduced(6, 2), juce::Justification::centred, false);
                     }
                     g.restoreState();
@@ -1449,7 +1449,7 @@ void PatternGrid::paint(juce::Graphics& g)
                     g.setColour(Palette::danger.withAlpha(0.28f));
                     g.fillRoundedRectangle(fBounds, clipRadius);
                     g.setColour(juce::Colour(0xff5c0b0b));
-                    g.setFont(Typography::bold(10.5f));
+                    g.setFont(Typography::small(true));
                     const juce::String missLabel = "MISSING: " + juce::String(sample->fileName.empty() ? sample->name : sample->fileName);
                     g.drawText(missLabel, bounds.reduced(6, 2), juce::Justification::centredLeft, true);
                 }
@@ -1508,7 +1508,7 @@ void PatternGrid::paint(juce::Graphics& g)
                         g.drawRoundedRectangle(pb, 1.5f, 1.0f);
 
                         const juce::String pitchStr = (effTranspose > 0 ? "+" : "") + juce::String(effTranspose);
-                        g.setFont(Typography::bold(10.0f));
+                        g.setFont(Typography::micro(true));
                         g.drawText(pitchStr, pitchBox.withTrimmedRight(7), juce::Justification::centred, false);
 
                         // Small downward dropdown triangle inside pitch box
@@ -1621,7 +1621,7 @@ void PatternGrid::paint(juce::Graphics& g)
                 if (bounds.getWidth() >= 28 && trackHeight_ >= 20)
                 {
                     const float fontSize = std::clamp(static_cast<float>(trackHeight_) * 0.22f, 8.5f, 10.0f);
-                    g.setFont(juce::FontOptions(fontSize).withStyle("Bold"));
+                    g.setFont(Typography::bold(fontSize));
 
                     juce::String badgeText;
                     if (clip.reversed)
@@ -1940,7 +1940,7 @@ void PatternGrid::paint(juce::Graphics& g)
                     g.fillRoundedRectangle(badgeRect, 3.0f);
                     g.setColour(juce::Colours::white);
                     g.drawRoundedRectangle(badgeRect, 3.0f, 1.0f);
-                    g.setFont(Typography::bold(8.5f));
+                    g.setFont(Typography::micro(true));
                     g.drawText(shortText, badgeRect, juce::Justification::centred, false);
                 }
             }
@@ -2087,7 +2087,7 @@ void PatternGrid::paint(juce::Graphics& g)
                 g.setColour(juce::Colour(0xffdc2626));
                 g.fillRoundedRectangle(badge, 3.0f);
                 g.setColour(juce::Colours::white);
-                g.setFont(Typography::bold(8.5f));
+                g.setFont(Typography::micro(true));
                 g.drawText("REC", badge, juce::Justification::centred, false);
             }
         }
@@ -2224,8 +2224,8 @@ void PatternGrid::paint(juce::Graphics& g)
     onboardingAddTrackRect_ = {};
     if (!hasAnyClips && !liveRecording_.active && dragHoverTrack_ < 0)
     {
-        const auto textFont = Typography::regular(12.5f);
-        const auto linkFont = Typography::bold(12.5f);
+        const auto textFont = Typography::label(false);
+        const auto linkFont = Typography::label(true);
         auto measure = [](const juce::Font& f, const juce::String& s) {
             return static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(f, s)));
         };
@@ -2338,7 +2338,7 @@ void PatternGrid::paint(juce::Graphics& g)
     // 6. Floating HUD badge when dragging envelope handles or clip
     if (drag_.active && !dragTooltipText_.isEmpty())
     {
-        g.setFont(Typography::bold(11.5f));
+        g.setFont(Typography::small(true));
         const int textW = g.getCurrentFont().getStringWidth(dragTooltipText_) + 18;
         constexpr int textH = 22;
         const int badgeX = std::clamp(dragCurrentMousePos_.x - textW / 2, 4, getWidth() - textW - 4);

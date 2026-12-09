@@ -48,6 +48,7 @@ struct ToolPreferences
     bool rippleEdit = false;
     bool preCountEnabled = false;
     bool lightTheme = false;
+    float baseFontSize = 12.0f;
 
     bool pianoSnap = true;
     bool pianoAudition = true;

@@ -27,7 +27,9 @@ public:
     using TrackTypeChangedCallback = std::function<void(int track, SampleKind newKind)>;
     using DuplicateTrackCallback = std::function<void(int track)>;
     using DeleteTrackCallback = std::function<void(int track)>;
+    using DeleteTracksCallback = std::function<void(const std::vector<int>& tracks)>;
     using MoveTrackCallback = std::function<void(int from, int to)>;
+    using MoveTracksCallback = std::function<void(const std::vector<int>& tracks, int targetFolderId, int insertAtTrackIndex)>;
     using TrackRenamedCallback = std::function<void(int track, const std::string& name)>;
     using TrackPropertiesCallback = std::function<void(int track)>;
     using TrackFxCallback = std::function<void(int track)>;
@@ -58,7 +60,9 @@ public:
     void setOnDuplicateTrackShared(DuplicateTrackCallback cb) { onDuplicateTrackShared_ = std::move(cb); }
     void setOnTrackMidiRoutingChanged(std::function<void(int)> cb) { onTrackMidiRoutingChanged_ = std::move(cb); }
     void setOnDeleteTrack(DeleteTrackCallback cb) { onDeleteTrack_ = std::move(cb); }
+    void setOnDeleteTracks(DeleteTracksCallback cb) { onDeleteTracks_ = std::move(cb); }
     void setOnMoveTrack(MoveTrackCallback cb) { onMoveTrack_ = std::move(cb); }
+    void setOnMoveTracks(MoveTracksCallback cb) { onMoveTracks_ = std::move(cb); }
     void setOnTrackRenamed(TrackRenamedCallback cb) { onTrackRenamed_ = std::move(cb); }
     void setOnTrackProperties(TrackPropertiesCallback cb) { onTrackProperties_ = std::move(cb); }
     void setOnTrackFx(TrackFxCallback cb) { onTrackFx_ = std::move(cb); }
@@ -160,7 +164,9 @@ private:
     DuplicateTrackCallback onDuplicateTrackShared_;
     std::function<void(int)> onTrackMidiRoutingChanged_;
     DeleteTrackCallback onDeleteTrack_;
+    DeleteTracksCallback onDeleteTracks_;
     MoveTrackCallback onMoveTrack_;
+    MoveTracksCallback onMoveTracks_;
     TrackRenamedCallback onTrackRenamed_;
     TrackPropertiesCallback onTrackProperties_;
     TrackFxCallback onTrackFx_;

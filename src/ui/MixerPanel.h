@@ -47,11 +47,14 @@ public:
     std::function<void(int busIndex)> onBusFxClicked;
     std::function<void(int busIndex)> onBusFxBypass;
     std::function<void(int trackIndex, int busIndex)> onTrackOutputBusChanged;
+    std::function<void()> onFxChainModified;
+    std::function<void(int track, bool forcePicker)> onTrackInstrumentClicked;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
 
 private:
+    class InsertRackView;
     class ChannelStrip;
     class BusStrip;
     class MasterStrip;
@@ -60,10 +63,10 @@ private:
     void layoutStrips();
     void timerCallback() override;
 
-    static constexpr int kStripWidth = 86;
-    static constexpr int kBusStripWidth = 86;
+    static constexpr int kStripWidth = 96;
+    static constexpr int kBusStripWidth = 96;
     static constexpr int kAddBusWidth = 30;
-    static constexpr int kMasterWidth = 98;
+    static constexpr int kMasterWidth = 108;
 
     Song& song_;
     AudioEngine& engine_;

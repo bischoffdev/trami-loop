@@ -65,6 +65,7 @@ target_sources(TramiLoop PRIVATE
     ui/VirtualMidiKeyboardWindow.cpp
     ui/MixerPanel.cpp
     ui/FxRackPanel.cpp
+    ui/PluginPickerPopover.cpp
     ui/BottomDockPanel.cpp
     ui/LayoutManager.cpp
     ui/PatternView.cpp
@@ -75,6 +76,7 @@ target_sources(TramiLoop PRIVATE
     ui/DAWTrackControls.cpp
     ui/PatternListPanel.cpp
     ui/TransportBar.cpp
+    ui/SplashScreenWindow.cpp
     ui/MainContainer.cpp
 )
 

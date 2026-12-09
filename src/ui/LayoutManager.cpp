@@ -70,6 +70,7 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
     p.rippleEdit = static_cast<bool>(v.getProperty("rippleEdit", p.rippleEdit));
     p.preCountEnabled = static_cast<bool>(v.getProperty("preCountEnabled", p.preCountEnabled));
     p.lightTheme = static_cast<bool>(v.getProperty("lightTheme", p.lightTheme));
+    p.baseFontSize = std::clamp(static_cast<float>(static_cast<double>(v.getProperty("baseFontSize", static_cast<double>(p.baseFontSize)))), 10.0f, 16.0f);
 
     p.pianoSnap = static_cast<bool>(v.getProperty("pianoSnap", p.pianoSnap));
     p.pianoAudition = static_cast<bool>(v.getProperty("pianoAudition", p.pianoAudition));
@@ -103,6 +104,7 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
     obj->setProperty("rippleEdit", p.rippleEdit);
     obj->setProperty("preCountEnabled", p.preCountEnabled);
     obj->setProperty("lightTheme", p.lightTheme);
+    obj->setProperty("baseFontSize", static_cast<double>(p.baseFontSize));
 
     obj->setProperty("pianoSnap", p.pianoSnap);
     obj->setProperty("pianoAudition", p.pianoAudition);

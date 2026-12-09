@@ -17,7 +17,7 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     setSize(760, 260);
 
     // Header: Track Selector + File info summary
-    trackSelectLabel_.setFont(Typography::bold(11.5f));
+    trackSelectLabel_.setFont(Typography::body(true));
     trackSelectLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     addAndMakeVisible(trackSelectLabel_);
 
@@ -32,7 +32,7 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     };
     addAndMakeVisible(trackSelectorCombo_);
 
-    fileInfoLabel_.setFont(Typography::regular(11.5f));
+    fileInfoLabel_.setFont(Typography::small(false));
     fileInfoLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     fileInfoLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(fileInfoLabel_);
@@ -40,7 +40,7 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     // --- General Controls ---
     for (auto* lbl : {&trackTypeLabel_, &beatsLabel_, &rootNoteLabel_, &origBpmLabel_, &fxSendLabel_, &recordInputLabel_})
     {
-        lbl->setFont(Typography::bold(11.5f));
+        lbl->setFont(Typography::small(true));
         lbl->setColour(juce::Label::textColourId, Palette::textDim);
         addAndMakeVisible(lbl);
     }
@@ -115,7 +115,7 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     // --- Summary Controls ---
     for (auto* lbl : {&titleLabel_, &authorLabel_, &copyrightLabel_, &commentsLabel_})
     {
-        lbl->setFont(Typography::bold(11.5f));
+        lbl->setFont(Typography::small(true));
         lbl->setColour(juce::Label::textColourId, Palette::textDim);
         addAndMakeVisible(lbl);
     }
@@ -134,7 +134,7 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     // --- MIDI-Only Controls ---
     for (auto* lbl : {&midiChannelLabel_, &midiMonitorLabel_, &midiInstrumentLabel_, &midiClipsLabel_})
     {
-        lbl->setFont(Typography::bold(11.5f));
+        lbl->setFont(Typography::small(true));
         lbl->setColour(juce::Label::textColourId, Palette::textDim);
         addChildComponent(lbl);
     }
@@ -178,7 +178,7 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
 
     for (auto* val : {&midiInstrumentValue_, &midiClipsValue_})
     {
-        val->setFont(Typography::regular(11.5f));
+        val->setFont(Typography::small(false));
         val->setColour(juce::Label::textColourId, Palette::text);
         val->setJustificationType(juce::Justification::centredLeft);
         addChildComponent(val);

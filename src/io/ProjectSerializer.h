@@ -25,7 +25,19 @@ public:
     static int relinkMissingSamples(Song& song, StretchCache& stretchCache, SampleImporter& importer,
                                     double sampleRate, const std::filesystem::path& searchRoot);
 
-    /// Loads a project from projectDir/project.trami and decodes audio files in projectDir/samples/.
+    /// Returns the canonical project file path for a project directory (e.g. MySong/MySong.trami).
+    static std::filesystem::path projectFilePath(const std::filesystem::path& projectDir);
+
+    /// Resolves a project directory or .trami file path to the actual .trami file on disk
+    /// (supports both <FolderName>.trami and legacy project.trami). Returns empty path if none found.
+    static std::filesystem::path resolveProjectFile(const std::filesystem::path& path);
+
+    /// Renames a saved project folder and its inner .trami file to `newName`.
+    /// Returns the new project directory path on success, or std::nullopt if invalid/already exists.
+    static std::optional<std::filesystem::path> renameProject(const std::filesystem::path& currentDir,
+                                                              const std::string& newName);
+
+    /// Loads a project from projectDir/<Name>.trami (or legacy project.trami) and decodes audio files in projectDir/samples/.
     static std::optional<Song> loadProject(const std::filesystem::path& projectDir, StretchCache& stretchCache,
                                           SampleImporter& importer, double sampleRate);
 };

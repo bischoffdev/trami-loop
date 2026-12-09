@@ -1,6 +1,7 @@
 #include "ui/MixerPanel.h"
 
 #include "ui/DAWTrackControls.h"
+#include "ui/PluginPickerPopover.h"
 #include "ui/TramiLookAndFeel.h"
 
 #include <algorithm>
@@ -130,13 +131,431 @@ void drawVerticalStereoMeter(juce::Graphics& g, juce::Rectangle<float> area, flo
 } // namespace
 
 // ============================================================================
+// Inline Console Insert Rack (Track / Bus / Master FX + MIDI Instrument slot)
+// ============================================================================
+class MixerPanel::InsertRackView final : public juce::Component, public juce::TooltipClient
+{
+public:
+    InsertRackView(MixerPanel& owner, PluginHost::TargetKind kind, int targetIndex)
+        : owner_(owner), kind_(kind), targetIndex_(targetIndex)
+    {
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    int preferredHeight(int maxHeight) const
+    {
+        const int rows = totalRowCount();
+        const int ideal = rows * kRowH + 4;
+        return std::clamp(ideal, kRowH + 4, std::max(kRowH + 4, maxHeight));
+    }
+
+    juce::String getTooltip() override { return currentTooltip_; }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+        g.setColour(Palette::tone(0xff14161c));
+        g.fillRoundedRectangle(bounds.toFloat(), 4.0f);
+        g.setColour(Palette::ink().withAlpha(0.10f));
+        g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 4.0f, 0.8f);
+
+        const int w = bounds.getWidth() - 4;
+        int y = 2;
+        int rowIdx = 0;
+
+        // Optional MIDI Instrument row at top
+        if (isMidiTrack())
+        {
+            const auto r = juce::Rectangle<int>(2, y, w, kRowH - 1);
+            const auto [instLabel, hasInst, isShared] = midiInstrumentInfo();
+            const bool hovered = (hoveredRow_ == rowIdx);
+
+            const juce::Colour baseCol = isShared ? juce::Colour(0xff14b8a6) : juce::Colour(0xff8b5cf6);
+            g.setColour(hasInst ? baseCol.withAlpha(hovered ? 0.36f : 0.24f)
+                                : Palette::ink().withAlpha(hovered ? 0.10f : 0.04f));
+            g.fillRoundedRectangle(r.toFloat(), 3.0f);
+            g.setColour(hasInst ? baseCol.withAlpha(0.65f) : Palette::ink().withAlpha(0.14f));
+            g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 3.0f, 0.8f);
+
+            g.setFont(Typography::bold(9.5f));
+            g.setColour(hasInst ? Palette::ink() : Palette::textDim);
+            g.drawText(instLabel, r.reduced(4, 0), juce::Justification::centredLeft, true);
+
+            y += kRowH;
+            ++rowIdx;
+        }
+
+        // FX chain plugin slots
+        const auto* chain = fxChain();
+        const int maxVisible = std::max(0, (bounds.getHeight() - y - kRowH - 2) / kRowH);
+        const int numSlots = chain != nullptr ? static_cast<int>(chain->size()) : 0;
+        const int shownSlots = std::min(numSlots, maxVisible);
+
+        for (int s = 0; s < shownSlots; ++s)
+        {
+            const auto& slot = (*chain)[static_cast<std::size_t>(s)];
+            const auto r = juce::Rectangle<int>(2, y, w, kRowH - 1);
+            const bool hovered = (hoveredRow_ == rowIdx);
+
+            const juce::Colour pillBg = slot.bypassed
+                                            ? juce::Colour(0xffb45309).withAlpha(hovered ? 0.32f : 0.20f)
+                                            : Palette::accent.withAlpha(hovered ? 0.30f : 0.18f);
+            g.setColour(pillBg);
+            g.fillRoundedRectangle(r.toFloat(), 3.0f);
+
+            // Power dot on left
+            const juce::Colour dotCol = slot.bypassed ? juce::Colour(0xfff59e0b) : juce::Colour(0xff22d3ee);
+            g.setColour(dotCol);
+            g.fillEllipse(static_cast<float>(r.getX() + 4), static_cast<float>(r.getCentreY()) - 2.5f, 5.0f, 5.0f);
+
+            g.setFont(Typography::regular(9.5f));
+            g.setColour(slot.bypassed ? Palette::textDim : Palette::ink());
+            g.drawText(juce::String::fromUTF8(slot.name.c_str()),
+                       r.withTrimmedLeft(12).withTrimmedRight(3),
+                       juce::Justification::centredLeft, true);
+
+            y += kRowH;
+            ++rowIdx;
+        }
+
+        // "+ FX" row at bottom
+        if (y + kRowH - 2 <= bounds.getHeight())
+        {
+            const auto r = juce::Rectangle<int>(2, y, w, kRowH - 1);
+            const bool hovered = (hoveredRow_ == rowIdx);
+            g.setColour(Palette::ink().withAlpha(hovered ? 0.11f : 0.03f));
+            g.fillRoundedRectangle(r.toFloat(), 3.0f);
+            g.setFont(Typography::micro(true));
+            g.setColour(hovered ? Palette::accent : Palette::textDim.withAlpha(0.75f));
+            const juce::String addLabel = (numSlots > shownSlots)
+                                              ? ("+" + juce::String(numSlots - shownSlots) + " / + FX")
+                                              : "+ FX";
+            g.drawText(addLabel, r, juce::Justification::centred, false);
+        }
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        const int r = rowAtY(e.y);
+        if (r != hoveredRow_)
+        {
+            hoveredRow_ = r;
+            updateTooltipForRow(r);
+            repaint();
+        }
+    }
+
+    void mouseExit(const juce::MouseEvent&) override
+    {
+        if (hoveredRow_ != -1)
+        {
+            hoveredRow_ = -1;
+            currentTooltip_.clear();
+            repaint();
+        }
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        const int row = rowAtY(e.y);
+        if (row < 0)
+            return;
+
+        int cursor = 0;
+        if (isMidiTrack())
+        {
+            if (row == cursor)
+            {
+                if (owner_.onTrackInstrumentClicked)
+                    owner_.onTrackInstrumentClicked(targetIndex_, e.mods.isPopupMenu() || e.mods.isShiftDown());
+                return;
+            }
+            ++cursor;
+        }
+
+        auto* chain = mutableFxChain();
+        const int maxVisible = std::max(0, (getHeight() - (cursor * kRowH + 2) - kRowH - 2) / kRowH);
+        const int numSlots = chain != nullptr ? static_cast<int>(chain->size()) : 0;
+        const int shownSlots = std::min(numSlots, maxVisible);
+
+        const int slotIdx = row - cursor;
+        if (slotIdx >= 0 && slotIdx < shownSlots && chain != nullptr)
+        {
+            if (e.mods.isPopupMenu())
+            {
+                showSlotContextMenu(slotIdx, localPointToGlobal(e.getPosition()));
+                return;
+            }
+            // Click left power dot or Alt+click -> toggle bypass
+            if (e.x <= 14 || e.mods.isAltDown())
+            {
+                toggleSlotBypass(slotIdx);
+                return;
+            }
+            // Left-click -> open/toggle native plugin UI directly
+            owner_.engine_.pluginHost().openPluginEditor(
+                kind_, static_cast<std::uint32_t>(targetIndex_), slotIdx, true);
+            return;
+        }
+
+        // "+ FX" row -> launch searchable Effect Picker popover right here!
+        if (slotIdx == shownSlots)
+            openAddFxPopover(localAreaToGlobal(juce::Rectangle<int>(2, row * kRowH + 2, getWidth() - 4, kRowH)));
+    }
+
+private:
+    static constexpr int kRowH = 17;
+
+    bool isMidiTrack() const
+    {
+        if (kind_ != PluginHost::TargetKind::Track)
+            return false;
+        const auto* pat = owner_.song_.findPattern(owner_.patternId_);
+        return pat != nullptr && targetIndex_ >= 0 && targetIndex_ < static_cast<int>(pat->tracks.size()) &&
+               pat->tracks[static_cast<std::size_t>(targetIndex_)].isMidi();
+    }
+
+    struct MidiInstInfo { juce::String label; bool hasInst = false; bool isShared = false; };
+    MidiInstInfo midiInstrumentInfo() const
+    {
+        const auto* pat = owner_.song_.findPattern(owner_.patternId_);
+        if (pat == nullptr || targetIndex_ < 0 || targetIndex_ >= static_cast<int>(pat->tracks.size()))
+            return {"+ Inst", false, false};
+        const auto& trk = pat->tracks[static_cast<std::size_t>(targetIndex_)];
+        if (trk.instrumentTargetTrack >= 0 &&
+            trk.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
+            trk.instrumentTargetTrack != targetIndex_)
+        {
+            const auto& host = pat->tracks[static_cast<std::size_t>(trk.instrumentTargetTrack)];
+            if (host.instrument.has_value())
+                return {"-> " + juce::String::fromUTF8(host.instrument->name.c_str()), true, true};
+        }
+        if (trk.instrument.has_value())
+            return {juce::String::fromUTF8(trk.instrument->name.c_str()), true, false};
+        return {"+ Inst", false, false};
+    }
+
+    const std::vector<PluginSlot>* fxChain() const
+    {
+        const auto* pat = owner_.song_.findPattern(owner_.patternId_);
+        if (pat == nullptr)
+            return nullptr;
+        if (kind_ == PluginHost::TargetKind::Track && targetIndex_ >= 0 &&
+            targetIndex_ < static_cast<int>(pat->tracks.size()))
+            return &pat->tracks[static_cast<std::size_t>(targetIndex_)].fxChain;
+        if (kind_ == PluginHost::TargetKind::Bus && targetIndex_ >= 0 &&
+            targetIndex_ < static_cast<int>(pat->buses.size()))
+            return &pat->buses[static_cast<std::size_t>(targetIndex_)].fxChain;
+        if (kind_ == PluginHost::TargetKind::Master)
+            return &pat->masterFxChain;
+        return nullptr;
+    }
+
+    std::vector<PluginSlot>* mutableFxChain()
+    {
+        auto* pat = owner_.song_.findPattern(owner_.patternId_);
+        if (pat == nullptr)
+            return nullptr;
+        if (kind_ == PluginHost::TargetKind::Track && targetIndex_ >= 0 &&
+            targetIndex_ < static_cast<int>(pat->tracks.size()))
+            return &pat->tracks[static_cast<std::size_t>(targetIndex_)].fxChain;
+        if (kind_ == PluginHost::TargetKind::Bus && targetIndex_ >= 0 &&
+            targetIndex_ < static_cast<int>(pat->buses.size()))
+            return &pat->buses[static_cast<std::size_t>(targetIndex_)].fxChain;
+        if (kind_ == PluginHost::TargetKind::Master)
+            return &pat->masterFxChain;
+        return nullptr;
+    }
+
+    int totalRowCount() const
+    {
+        const auto* chain = fxChain();
+        const int slots = chain != nullptr ? static_cast<int>(chain->size()) : 0;
+        return (isMidiTrack() ? 1 : 0) + slots + 1;
+    }
+
+    int rowAtY(int y) const
+    {
+        if (y < 2 || y >= getHeight() - 2)
+            return -1;
+        return (y - 2) / kRowH;
+    }
+
+    void updateTooltipForRow(int row)
+    {
+        currentTooltip_.clear();
+        if (row < 0)
+            return;
+        int cursor = 0;
+        if (isMidiTrack())
+        {
+            if (row == cursor)
+            {
+                currentTooltip_ = "Left-click: Open Instrument UI (or pick) | Right-click / Shift+click: Change Instrument";
+                return;
+            }
+            ++cursor;
+        }
+        const auto* chain = fxChain();
+        const int maxVisible = std::max(0, (getHeight() - (cursor * kRowH + 2) - kRowH - 2) / kRowH);
+        const int numSlots = chain != nullptr ? static_cast<int>(chain->size()) : 0;
+        const int shownSlots = std::min(numSlots, maxVisible);
+        const int slotIdx = row - cursor;
+        if (slotIdx >= 0 && slotIdx < shownSlots && chain != nullptr)
+        {
+            const auto& slot = (*chain)[static_cast<std::size_t>(slotIdx)];
+            currentTooltip_ = juce::String::fromUTF8(slot.name.c_str()) +
+                              " - Click: Open UI | Dot / Alt+click: Bypass | Right-click: Options";
+        }
+        else if (slotIdx == shownSlots)
+        {
+            currentTooltip_ = "Insert a VST3 / AU effect plugin on this channel";
+        }
+    }
+
+    void commitChainChange()
+    {
+        if (auto* pat = owner_.song_.findPattern(owner_.patternId_))
+        {
+            owner_.engine_.pluginHost().syncFromPattern(*pat);
+            owner_.engine_.pluginHost().syncLatenciesIntoPattern(*pat);
+        }
+        if (owner_.onFxChainModified)
+            owner_.onFxChainModified();
+        owner_.refreshFromModel();
+    }
+
+    void toggleSlotBypass(int slotIdx)
+    {
+        auto* chain = mutableFxChain();
+        if (chain == nullptr || slotIdx < 0 || slotIdx >= static_cast<int>(chain->size()))
+            return;
+        (*chain)[static_cast<std::size_t>(slotIdx)].bypassed = !(*chain)[static_cast<std::size_t>(slotIdx)].bypassed;
+        commitChainChange();
+    }
+
+    void showSlotContextMenu(int slotIdx, juce::Point<int> screenPt)
+    {
+        auto* chain = mutableFxChain();
+        if (chain == nullptr || slotIdx < 0 || slotIdx >= static_cast<int>(chain->size()))
+            return;
+        const bool bypassed = (*chain)[static_cast<std::size_t>(slotIdx)].bypassed;
+        const int count = static_cast<int>(chain->size());
+
+        juce::PopupMenu m;
+        m.addItem(1, "Open Plugin UI");
+        m.addItem(2, bypassed ? "Enable Plugin" : "Bypass Plugin");
+        m.addSeparator();
+        m.addItem(3, "Move Up", slotIdx > 0);
+        m.addItem(4, "Move Down", slotIdx + 1 < count);
+        m.addSeparator();
+        m.addItem(5, "Open in FX Rack");
+        m.addItem(6, "Remove Plugin");
+
+        juce::Component::SafePointer<InsertRackView> safeThis(this);
+        m.showMenuAsync(
+            juce::PopupMenu::Options().withTargetScreenArea(juce::Rectangle<int>(screenPt.x, screenPt.y, 1, 1)),
+            [safeThis, slotIdx](int res)
+            {
+                if (safeThis == nullptr || res == 0)
+                    return;
+                auto* ch = safeThis->mutableFxChain();
+                if (ch == nullptr || slotIdx < 0 || slotIdx >= static_cast<int>(ch->size()))
+                    return;
+                if (res == 1)
+                {
+                    safeThis->owner_.engine_.pluginHost().openPluginEditor(
+                        safeThis->kind_, static_cast<std::uint32_t>(safeThis->targetIndex_), slotIdx, false);
+                }
+                else if (res == 2)
+                {
+                    safeThis->toggleSlotBypass(slotIdx);
+                }
+                else if (res == 3 && slotIdx > 0)
+                {
+                    std::swap((*ch)[static_cast<std::size_t>(slotIdx)], (*ch)[static_cast<std::size_t>(slotIdx - 1)]);
+                    safeThis->commitChainChange();
+                }
+                else if (res == 4 && slotIdx + 1 < static_cast<int>(ch->size()))
+                {
+                    std::swap((*ch)[static_cast<std::size_t>(slotIdx)], (*ch)[static_cast<std::size_t>(slotIdx + 1)]);
+                    safeThis->commitChainChange();
+                }
+                else if (res == 5)
+                {
+                    if (safeThis->kind_ == PluginHost::TargetKind::Track && safeThis->owner_.onTrackFxClicked)
+                        safeThis->owner_.onTrackFxClicked(safeThis->targetIndex_);
+                    else if (safeThis->kind_ == PluginHost::TargetKind::Bus && safeThis->owner_.onBusFxClicked)
+                        safeThis->owner_.onBusFxClicked(safeThis->targetIndex_);
+                    else if (safeThis->kind_ == PluginHost::TargetKind::Master && safeThis->owner_.onMasterFxClicked)
+                        safeThis->owner_.onMasterFxClicked();
+                }
+                else if (res == 6)
+                {
+                    ch->erase(ch->begin() + slotIdx);
+                    safeThis->commitChainChange();
+                }
+            });
+    }
+
+    void openAddFxPopover(juce::Rectangle<int> anchorScreenRect)
+    {
+        juce::Component::SafePointer<InsertRackView> safeThis(this);
+        PluginPickerPopover::Callbacks cbs;
+        cbs.onPluginChosen = [safeThis](const juce::PluginDescription& desc)
+        {
+            if (safeThis == nullptr)
+                return;
+            auto* ch = safeThis->mutableFxChain();
+            if (ch == nullptr)
+                return;
+            PluginSlot slot;
+            slot.name = desc.name.toStdString();
+            slot.format = desc.pluginFormatName.toStdString();
+            slot.fileOrIdentifier = desc.fileOrIdentifier.toStdString();
+            slot.identifierString = desc.createIdentifierString().toStdString();
+            const int newSlotIdx = static_cast<int>(ch->size());
+            ch->push_back(std::move(slot));
+            safeThis->commitChainChange();
+            safeThis->owner_.engine_.pluginHost().openPluginEditor(
+                safeThis->kind_, static_cast<std::uint32_t>(safeThis->targetIndex_), newSlotIdx, false);
+        };
+        cbs.onScanRequested = [safeThis]()
+        {
+            if (safeThis != nullptr)
+                safeThis->owner_.engine_.pluginHost().scanDefaultPluginPaths();
+        };
+
+        juce::String title = "Insert FX";
+        if (kind_ == PluginHost::TargetKind::Track)
+            title = "Insert FX - Track " + juce::String(targetIndex_ + 1);
+        else if (kind_ == PluginHost::TargetKind::Bus)
+            title = "Insert FX - Bus " + juce::String(targetIndex_ + 1);
+        else if (kind_ == PluginHost::TargetKind::Master)
+            title = "Insert FX - Master";
+
+        auto picker = std::make_unique<PluginPickerPopover>(
+            owner_.engine_.pluginHost(), PluginPickerPopover::Mode::Effects,
+            title, std::string{}, false, std::vector<PluginPickerPopover::SharedHostOption>{}, std::move(cbs));
+        juce::CallOutBox::launchAsynchronously(std::move(picker), anchorScreenRect, nullptr);
+    }
+
+    MixerPanel& owner_;
+    PluginHost::TargetKind kind_;
+    int targetIndex_ = 0;
+    int hoveredRow_ = -1;
+    juce::String currentTooltip_;
+};
+
+// ============================================================================
 // Track Channel Strip
 // ============================================================================
 class MixerPanel::ChannelStrip final : public juce::Component
 {
 public:
     ChannelStrip(MixerPanel& owner, int trackIndex)
-        : owner_(owner), trackIndex_(trackIndex)
+        : owner_(owner), trackIndex_(trackIndex),
+          inserts_(owner, PluginHost::TargetKind::Track, trackIndex)
     {
         fxButton_.setButtonText("FX");
         fxButton_.onClick = [this]()
@@ -150,6 +569,7 @@ public:
                 owner_.onTrackFxBypass(trackIndex_);
         };
         addAndMakeVisible(fxButton_);
+        addAndMakeVisible(inserts_);
 
         muteButton_.setTooltip("Mute Track (applies to all selected tracks)");
         muteButton_.onClick = [this]()
@@ -601,7 +1021,7 @@ public:
 
         // Track number + name header
         g.setColour(Palette::text);
-        g.setFont(Typography::bold(10.5f));
+        g.setFont(Typography::small(true));
         g.drawText(juce::String(trackIndex_ + 1) + "  " + trackName_,
                    5, 6, b.getWidth() - 10, 16, juce::Justification::centredLeft, true);
 
@@ -615,8 +1035,11 @@ public:
         auto area = getLocalBounds().reduced(5, 4);
         area.removeFromTop(20); // color bar + title
 
-        // FX button
+        // FX button + inline console insert slots (plus MIDI instrument slot on MIDI tracks)
         fxButton_.setBounds(area.removeFromTop(18));
+        area.removeFromTop(3);
+        const int maxInsertH = std::max(21, area.getHeight() - 155);
+        inserts_.setBounds(area.removeFromTop(inserts_.preferredHeight(maxInsertH)));
         area.removeFromTop(3);
 
         // M & S side by side
@@ -759,6 +1182,7 @@ private:
     juce::String trackName_;
 
     MixerFxButton fxButton_;
+    InsertRackView inserts_;
     DAWMuteButton muteButton_;
     DAWSoloButton soloButton_;
     DAWArmButton armButton_;
@@ -786,9 +1210,10 @@ class MixerPanel::BusStrip final : public juce::Component
 {
 public:
     BusStrip(MixerPanel& owner, int busIndex)
-        : owner_(owner), busIndex_(busIndex)
+        : owner_(owner), busIndex_(busIndex),
+          inserts_(owner, PluginHost::TargetKind::Bus, busIndex)
     {
-        nameLabel_.setFont(Typography::bold(10.5f));
+        nameLabel_.setFont(Typography::small(true));
         nameLabel_.setColour(juce::Label::textColourId, Palette::text);
         nameLabel_.setColour(juce::Label::backgroundWhenEditingColourId, Palette::tone(0xff101015));
         nameLabel_.setColour(juce::Label::textWhenEditingColourId, Palette::ink());
@@ -820,6 +1245,7 @@ public:
                 owner_.onBusFxBypass(busIndex_);
         };
         addAndMakeVisible(fxButton_);
+        addAndMakeVisible(inserts_);
 
         muteButton_.setTooltip("Mute Bus");
         muteButton_.onClick = [this]()
@@ -1015,7 +1441,7 @@ public:
         g.setColour(accent_.withAlpha(0.24f));
         g.fillRoundedRectangle(5.0f, 24.0f, static_cast<float>(b.getWidth() - 10), 14.0f, 3.0f);
         g.setColour(accent_);
-        g.setFont(Typography::bold(8.5f));
+        g.setFont(Typography::micro(true));
         g.drawText("BUS " + juce::String(busIndex_ + 1) + " -> MST",
                    5, 24, b.getWidth() - 10, 14, juce::Justification::centred, false);
 
@@ -1030,6 +1456,9 @@ public:
         area.removeFromTop(18); // BUS pill
 
         fxButton_.setBounds(area.removeFromTop(18));
+        area.removeFromTop(3);
+        const int maxInsertH = std::max(21, area.getHeight() - 125);
+        inserts_.setBounds(area.removeFromTop(inserts_.preferredHeight(maxInsertH)));
         area.removeFromTop(3);
 
         auto msRow = area.removeFromTop(18);
@@ -1060,6 +1489,7 @@ private:
     juce::Colour accent_{0xff14b8a6};
     juce::Label nameLabel_;
     MixerFxButton fxButton_;
+    InsertRackView inserts_;
     DAWMuteButton muteButton_;
     DAWSoloButton soloButton_;
     juce::Slider panSlider_;
@@ -1077,7 +1507,8 @@ private:
 class MixerPanel::MasterStrip final : public juce::Component
 {
 public:
-    explicit MasterStrip(MixerPanel& owner) : owner_(owner)
+    explicit MasterStrip(MixerPanel& owner)
+        : owner_(owner), inserts_(owner, PluginHost::TargetKind::Master, 0)
     {
         fxButton_.setButtonText("FX");
         fxButton_.onClick = [this]()
@@ -1091,6 +1522,7 @@ public:
                 owner_.onMasterFxBypass();
         };
         addAndMakeVisible(fxButton_);
+        addAndMakeVisible(inserts_);
 
         muteAllButton_.setTooltip("Mute / Unmute All Tracks");
         muteAllButton_.onClick = [this]()
@@ -1252,7 +1684,7 @@ public:
                 g.drawRoundedRectangle(clipRect_, 2.0f, 0.8f);
                 g.setColour(Palette::tone(0xff52525e));
             }
-            g.setFont(Typography::bold(8.0f));
+            g.setFont(Typography::micro(true));
             g.drawText("CLIP", clipRect_.toNearestInt(), juce::Justification::centred, false);
         }
 
@@ -1266,6 +1698,9 @@ public:
         area.removeFromTop(20);
 
         fxButton_.setBounds(area.removeFromTop(18));
+        area.removeFromTop(3);
+        const int maxInsertH = std::max(21, area.getHeight() - 115);
+        inserts_.setBounds(area.removeFromTop(inserts_.preferredHeight(maxInsertH)));
         area.removeFromTop(4);
 
         auto msRow = area.removeFromTop(19);
@@ -1290,6 +1725,7 @@ public:
 private:
     MixerPanel& owner_;
     MixerFxButton fxButton_;
+    InsertRackView inserts_;
     DAWMuteButton muteAllButton_;
     DAWSoloButton soloAllButton_;
     DAWVolumeSlider fader_{juce::Slider::LinearVertical, juce::Slider::NoTextBox};
@@ -1358,11 +1794,18 @@ void MixerPanel::refreshFromModel()
     {
         s->setSelected(selectedTracks_.count(s->trackIndex()) > 0);
         s->syncFromModel();
+        s->resized();
     }
     for (auto& b : busStrips_)
+    {
         b->syncFromModel();
+        b->resized();
+    }
     if (masterStrip_ != nullptr)
+    {
         masterStrip_->syncFromModel();
+        masterStrip_->resized();
+    }
 }
 
 std::vector<int> MixerPanel::targetTracksFor(int primaryTrack) const
@@ -1529,7 +1972,7 @@ void MixerPanel::paint(juce::Graphics& g)
     if (strips_.empty())
     {
         g.setColour(Palette::textDim.withAlpha(0.65f));
-        g.setFont(Typography::regular(12.5f));
+        g.setFont(Typography::label(false));
         g.drawText("No tracks yet. Add a track to view its mixer channel strip.",
                    stripViewport_.getBounds().reduced(12), juce::Justification::centred, false);
     }

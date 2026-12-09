@@ -151,7 +151,9 @@ public:
     void openTrackInstrumentPicker(int track, bool forcePicker = false);
     void duplicateTrack(int track, bool shareInstrument = false);
     void deleteTrack(int track);
+    void deleteTracks(const std::vector<int>& tracks);
     void moveTrack(int from, int to);
+    void moveTracks(const std::vector<int>& tracks, int targetFolderId, int insertAtTrackIndex);
     void duplicateCurrentPattern();
     void deleteCurrentPattern();
     void setTrackKind(int trackIndex, SampleKind newKind);

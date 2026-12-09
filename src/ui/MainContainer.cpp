@@ -272,6 +272,7 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addSeparator();
         menu.addItem(kMenuFileSave, "Save\t" + mod + "S");
         menu.addItem(kMenuFileSaveAs, "Save As...\t" + mod + "Shift+S");
+        menu.addItem(kMenuFileRename, "Rename Project...");
         menu.addItem(kMenuFileCollect, "Collect All Samples and Save");
         menu.addItem(kMenuFileFindMissing, "Find Missing Samples...");
         menu.addSeparator();
@@ -348,6 +349,25 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addItem(kMenuSettingsMidi, "MIDI Settings...");
         menu.addSeparator();
         menu.addItem(kMenuSettingsTheme, "Light Theme", true, Palette::isLight());
+
+        juce::PopupMenu fontMenu;
+        const int curPt = juce::roundToInt(Typography::baseSize());
+        static constexpr std::pair<int, const char*> kFontPresets[] = {
+            {10, "Compact (10 pt)"},
+            {11, "Small (11 pt)"},
+            {12, "Default (12 pt)"},
+            {13, "Medium (13 pt)"},
+            {14, "Large (14 pt)"},
+            {15, "Extra Large (15 pt)"},
+            {16, "Maximum (16 pt)"}
+        };
+        for (const auto& [pt, label] : kFontPresets)
+            fontMenu.addItem(kMenuSettingsFontSizeBase + (pt - 10), label, true, curPt == pt);
+        fontMenu.addSeparator();
+        fontMenu.addItem(kMenuSettingsFontSizeInc, "Increase Font Size", curPt < static_cast<int>(Typography::kMaxBaseSize));
+        fontMenu.addItem(kMenuSettingsFontSizeDec, "Decrease Font Size", curPt > static_cast<int>(Typography::kMinBaseSize));
+        fontMenu.addItem(kMenuSettingsFontSizeReset, "Reset to Default (12 pt)", curPt != static_cast<int>(Typography::kDefaultBaseSize));
+        menu.addSubMenu("Base Font Size", fontMenu);
     }
     else if (topLevelMenuIndex == 4) // Help
     {
@@ -367,6 +387,7 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuFileOpen:      openProjectDialog(); break;
         case kMenuFileSave:      saveProjectDialog(false, {}, true); break;
         case kMenuFileSaveAs:    saveProjectDialog(true); break;
+        case kMenuFileRename:    renameProjectDialog(); break;
         case kMenuFileExport:    showExportDialog(); break;
         case kMenuFileCollect:   collectAllAndSave(); break;
         case kMenuFileFindMissing: findMissingSamplesDialog(); break;
@@ -415,6 +436,9 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuSettingsAudio: showSettingsDialog(); break;
         case kMenuSettingsMidi:  showMidiSettingsDialog(); break;
         case kMenuSettingsTheme: setLightTheme(!Palette::isLight()); break;
+        case kMenuSettingsFontSizeInc: setBaseFontSize(Typography::baseSize() + 1.0f); break;
+        case kMenuSettingsFontSizeDec: setBaseFontSize(Typography::baseSize() - 1.0f); break;
+        case kMenuSettingsFontSizeReset: setBaseFontSize(Typography::kDefaultBaseSize); break;
         case kMenuHelpShortcuts: showKeyboardShortcutsDialog(); break;
         case kMenuHelpCheckUpdates: checkForUpdates(true); break;
         case kMenuFileRecentClear: clearRecentProjects(); break;
@@ -430,6 +454,11 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
                         openProjectFile(pathToOpen);
                     });
                 }
+            }
+            else if (menuItemID >= kMenuSettingsFontSizeBase && menuItemID <= kMenuSettingsFontSizeBase + 6)
+            {
+                const int pt = 10 + (menuItemID - kMenuSettingsFontSizeBase);
+                setBaseFontSize(static_cast<float>(pt));
             }
             else if (menuItemID >= kMenuViewPanelBase && menuItemID < kMenuViewPanelBase + BottomDockPanel::kTabCount * 4)
             {
@@ -705,6 +734,7 @@ void MainContainer::saveLastSessionLayout()
 
     ToolPreferences prefs = LayoutManager::loadPreferences();
     prefs.lightTheme = Palette::isLight();
+    prefs.baseFontSize = Typography::baseSize();
     prefs.autoCrossfade = song_.autoCrossfadeEnabled();
     prefs.envelopeLock = song_.envelopeLockEnabled();
     prefs.rippleEdit = song_.rippleEditEnabled();
@@ -886,7 +916,7 @@ void MainContainer::showKeyboardShortcutsDialog()
             editor_.setColour(juce::TextEditor::backgroundColourId, Palette::background);
             editor_.setColour(juce::TextEditor::textColourId, Palette::text);
             editor_.setColour(juce::TextEditor::outlineColourId, Palette::gridLine);
-            editor_.setFont(Typography::regular(12.5f));
+            editor_.setFont(Typography::body(false));
 
             const juce::String text =
                 "TRANSPORT & PLAYBACK\n"
@@ -961,7 +991,53 @@ void retoneComponentColours(juce::Component& c)
     for (auto* child : c.getChildren())
         retoneComponentColours(*child);
 }
+void rescaleComponentFonts(juce::Component& c, float ratio)
+{
+    if (auto* lbl = dynamic_cast<juce::Label*>(&c))
+    {
+        auto f = lbl->getFont();
+        lbl->setFont(f.withHeight(std::clamp(f.getHeight() * ratio, 8.0f, 36.0f)));
+    }
+    else if (auto* ed = dynamic_cast<juce::TextEditor*>(&c))
+    {
+        auto f = ed->getFont();
+        ed->applyFontToAllText(f.withHeight(std::clamp(f.getHeight() * ratio, 8.0f, 36.0f)), true);
+    }
+    for (auto* child : c.getChildren())
+        rescaleComponentFonts(*child, ratio);
+}
 } // namespace
+
+void MainContainer::setBaseFontSize(float pt)
+{
+    const float clamped = std::clamp(pt, Typography::kMinBaseSize, Typography::kMaxBaseSize);
+    const float prev = Typography::baseSize();
+    if (std::abs(clamped - prev) < 0.01f)
+        return;
+
+    const float ratio = clamped / prev;
+    Typography::setBaseSize(clamped);
+
+    auto& desktop = juce::Desktop::getInstance();
+    for (int i = 0; i < desktop.getNumComponents(); ++i)
+        if (auto* top = desktop.getComponent(i))
+            rescaleComponentFonts(*top, ratio);
+    for (int i = 0; i < desktop.getNumComponents(); ++i)
+    {
+        if (auto* top = desktop.getComponent(i))
+        {
+            top->sendLookAndFeelChange();
+            top->resized();
+            top->repaint();
+        }
+    }
+
+    auto prefs = LayoutManager::loadPreferences();
+    prefs.baseFontSize = clamped;
+    LayoutManager::savePreferences(prefs);
+    menuItemsChanged();
+    showToast("Base font size: " + juce::String(juce::roundToInt(clamped)) + " pt");
+}
 
 void MainContainer::setLightTheme(bool light)
 {
@@ -1128,7 +1204,7 @@ void MainContainer::createNewProjectAt(const std::filesystem::path& dir)
 
     ProjectSerializer::saveProject(song_, stretchCache_, dir);
     markDirty(false);
-    addRecentProject(dir / "project.trami");
+    addRecentProject(ProjectSerializer::projectFilePath(dir));
 
     patternView_->setPattern(songPattern, true);
     updateAllViews();
@@ -1164,7 +1240,7 @@ void MainContainer::saveProjectDialog(bool promptForNewLocation, std::function<v
             if (ProjectSerializer::saveProject(song_, stretchCache_, *currentProjectDir_))
             {
                 markDirty(false);
-                addRecentProject(*currentProjectDir_ / "project.trami");
+                addRecentProject(ProjectSerializer::projectFilePath(*currentProjectDir_));
                 showToast("Project saved");
                 if (onSaved)
                     onSaved();
@@ -1259,7 +1335,7 @@ void MainContainer::saveProjectDialog(bool promptForNewLocation, std::function<v
                     currentProjectName_ = juce::String::fromUTF8(dir.filename().string().c_str());
                     currentProjectIsAcidImport_ = false;
                     markDirty(false);
-                    addRecentProject(dir / "project.trami");
+                    addRecentProject(ProjectSerializer::projectFilePath(dir));
                     updateWindowTitle();
                     showToast("Project saved: " + juce::String(dir.filename().string()));
                     if (onSaved)
@@ -1271,6 +1347,72 @@ void MainContainer::saveProjectDialog(bool promptForNewLocation, std::function<v
                 }
             }
         });
+}
+
+void MainContainer::renameProjectDialog()
+{
+    auto* aw = new juce::AlertWindow("Rename Project",
+                                     "Enter a new name for this project (renames the project folder and .trami file):",
+                                     juce::MessageBoxIconType::NoIcon);
+    aw->addTextEditor("name", activeProjectDisplayName(), "Project Name:");
+    aw->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    if (auto* ed = aw->getTextEditor("name"))
+        ed->selectAll();
+
+    juce::Component::SafePointer<MainContainer> safeThis(this);
+    aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, aw](int result)
+    {
+        if (result == 1 && safeThis != nullptr)
+        {
+            const juce::String rawName = aw->getTextEditorContents("name").trim();
+            const juce::String cleanName = juce::File::createLegalFileName(rawName);
+            if (cleanName.isNotEmpty())
+            {
+                if (safeThis->currentProjectDir_.has_value() && !safeThis->currentProjectIsAcidImport_)
+                {
+                    const auto oldDir = *safeThis->currentProjectDir_;
+                    const auto oldFile = ProjectSerializer::resolveProjectFile(oldDir);
+                    auto renamedDir = ProjectSerializer::renameProject(oldDir, cleanName.toStdString());
+                    if (!renamedDir.has_value())
+                    {
+                        safeThis->showToast("Could not rename project (folder may already exist)", true);
+                    }
+                    else
+                    {
+                        safeThis->currentProjectDir_ = *renamedDir;
+                        safeThis->currentProjectName_ = cleanName;
+                        if (!safeThis->song_.patterns().empty())
+                            safeThis->song_.renamePattern(safeThis->song_.patterns().front().id, cleanName.toStdString());
+
+                        // Save updated pattern name into the renamed .trami file
+                        ProjectSerializer::saveProject(safeThis->song_, safeThis->stretchCache_, *renamedDir);
+
+                        // Update Recent Projects entry in place
+                        std::erase_if(safeThis->recentProjects_, [&](const std::filesystem::path& p) {
+                            return p == oldFile || p == oldDir || p == (oldDir / "project.trami");
+                        });
+                        safeThis->addRecentProject(ProjectSerializer::projectFilePath(*renamedDir));
+                        if (safeThis->patternView_ != nullptr)
+                            safeThis->patternView_->updateLengthSelector();
+                        safeThis->updateWindowTitle();
+                        safeThis->showToast("Renamed project to: " + cleanName);
+                    }
+                }
+                else
+                {
+                    safeThis->currentProjectName_ = cleanName;
+                    if (!safeThis->song_.patterns().empty())
+                        safeThis->song_.renamePattern(safeThis->song_.patterns().front().id, cleanName.toStdString());
+                    if (safeThis->patternView_ != nullptr)
+                        safeThis->patternView_->updateLengthSelector();
+                    safeThis->markDirty(true);
+                    safeThis->showToast("Renamed song to: " + cleanName);
+                }
+            }
+        }
+        delete aw;
+    }), false);
 }
 
 void MainContainer::openProjectDialog()
@@ -1457,13 +1599,13 @@ void MainContainer::showMidiSettingsDialog()
         explicit MidiSettingsPanel(AudioEngine& engine) : engine_(engine)
         {
             titleLabel_.setText("MIDI Input Devices", juce::dontSendNotification);
-            titleLabel_.setFont(Typography::bold(14.0f));
+            titleLabel_.setFont(Typography::heading(true));
             titleLabel_.setColour(juce::Label::textColourId, Palette::text);
             addAndMakeVisible(titleLabel_);
 
             hintLabel_.setText("Enable MIDI controllers or virtual buses (e.g. IAC Driver) to play armed MIDI tracks.",
                                juce::dontSendNotification);
-            hintLabel_.setFont(Typography::regular(11.5f));
+            hintLabel_.setFont(Typography::small(false));
             hintLabel_.setColour(juce::Label::textColourId, Palette::textDim);
             addAndMakeVisible(hintLabel_);
 
@@ -1495,14 +1637,14 @@ void MainContainer::showMidiSettingsDialog()
             g.setColour(Palette::gridLine);
             g.drawEllipse(ledX - ledR, ledY - ledR, ledR * 2.0f, ledR * 2.0f, 1.0f);
 
-            g.setFont(Typography::regular(11.5f));
+            g.setFont(Typography::small(false));
             g.setColour(active ? Palette::text : Palette::textDim);
             g.drawText("MIDI In", static_cast<int>(ledX + 10), 15, 96, 18, juce::Justification::centredLeft);
 
             if (deviceToggles_.empty())
             {
                 g.setColour(Palette::textDim);
-                g.setFont(Typography::regular(12.5f));
+                g.setFont(Typography::body(false));
                 g.drawText("No MIDI input devices detected.\nConnect a MIDI controller and click Refresh Devices.",
                            viewport_.getBounds().reduced(12), juce::Justification::centred);
             }
@@ -1780,12 +1922,82 @@ void MainContainer::showToast(const juce::String& message, bool isError)
     toastOverlay_.show(message, isError);
 }
 
+namespace
+{
+struct MuteSoloSnapshot
+{
+    struct PatternState
+    {
+        PatternId id;
+        std::vector<std::pair<bool, bool>> trackMS;
+        std::vector<std::pair<bool, bool>> busMS;
+    };
+    std::vector<PatternState> patterns;
+    std::vector<std::pair<bool, bool>> arrangerTrackMS;
+};
+
+MuteSoloSnapshot captureMuteSolo(Song& song)
+{
+    MuteSoloSnapshot snap;
+    for (const auto& pat : song.patterns())
+    {
+        MuteSoloSnapshot::PatternState ps;
+        ps.id = pat.id;
+        ps.trackMS.reserve(pat.tracks.size());
+        for (const auto& trk : pat.tracks)
+            ps.trackMS.emplace_back(trk.muted, trk.solo);
+        ps.busMS.reserve(pat.buses.size());
+        for (const auto& bus : pat.buses)
+            ps.busMS.emplace_back(bus.muted, bus.solo);
+        snap.patterns.push_back(std::move(ps));
+    }
+    for (int i = 0; i < song.numArrangerTracks(); ++i)
+    {
+        if (const auto* trk = song.arrangerTrack(i))
+            snap.arrangerTrackMS.emplace_back(trk->muted, trk->solo);
+    }
+    return snap;
+}
+
+void restoreMuteSolo(Song& song, const MuteSoloSnapshot& snap)
+{
+    for (const auto& ps : snap.patterns)
+    {
+        if (auto* pat = song.findPattern(ps.id))
+        {
+            const std::size_t n = std::min(pat->tracks.size(), ps.trackMS.size());
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                pat->tracks[i].muted = ps.trackMS[i].first;
+                pat->tracks[i].solo = ps.trackMS[i].second;
+            }
+            const std::size_t nb = std::min(pat->buses.size(), ps.busMS.size());
+            for (std::size_t i = 0; i < nb; ++i)
+            {
+                pat->buses[i].muted = ps.busMS[i].first;
+                pat->buses[i].solo = ps.busMS[i].second;
+            }
+        }
+    }
+    const int arrCount = std::min(song.numArrangerTracks(), static_cast<int>(snap.arrangerTrackMS.size()));
+    for (int i = 0; i < arrCount; ++i)
+    {
+        if (auto* trk = song.arrangerTrack(i))
+        {
+            trk->muted = snap.arrangerTrackMS[static_cast<std::size_t>(i)].first;
+            trk->solo = snap.arrangerTrackMS[static_cast<std::size_t>(i)].second;
+        }
+    }
+}
+} // namespace
+
 void MainContainer::performUndo()
 {
     const float curPatZoomX = song_.patternZoomX();
     const float curPatZoomY = song_.patternZoomY();
     const float curArrZoomX = song_.arrangerZoomX();
     const float curArrZoomY = song_.arrangerZoomY();
+    const auto muteSoloSnap = captureMuteSolo(song_);
 
     if (history_.undo(song_))
     {
@@ -1795,9 +2007,10 @@ void MainContainer::performUndo()
             stretchCache_.restoreRawBank(std::move(undoAudioStack_.back()));
             undoAudioStack_.pop_back();
         }
-        // Keep the user's current zoom level and tool mode intact across undo
+        // Keep the user's current zoom level, mute/solo, and tool mode intact across undo
         song_.setPatternZoom(curPatZoomX, curPatZoomY);
         song_.setArrangerZoom(curArrZoomX, curArrZoomY);
+        restoreMuteSolo(song_, muteSoloSnap);
         engine_.sequencer().setMasterVolume(song_.masterVolume());
         updateAllViews();
         showToast("Undo");
@@ -1810,6 +2023,7 @@ void MainContainer::performRedo()
     const float curPatZoomY = song_.patternZoomY();
     const float curArrZoomX = song_.arrangerZoomX();
     const float curArrZoomY = song_.arrangerZoomY();
+    const auto muteSoloSnap = captureMuteSolo(song_);
 
     if (history_.redo(song_))
     {
@@ -1819,9 +2033,10 @@ void MainContainer::performRedo()
             stretchCache_.restoreRawBank(std::move(redoAudioStack_.back()));
             redoAudioStack_.pop_back();
         }
-        // Keep the user's current zoom level and tool mode intact across redo
+        // Keep the user's current zoom level, mute/solo, and tool mode intact across redo
         song_.setPatternZoom(curPatZoomX, curPatZoomY);
         song_.setArrangerZoom(curArrZoomX, curArrZoomY);
+        restoreMuteSolo(song_, muteSoloSnap);
         engine_.sequencer().setMasterVolume(song_.masterVolume());
         updateAllViews();
         showToast("Redo");

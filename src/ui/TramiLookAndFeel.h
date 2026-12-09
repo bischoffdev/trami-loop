@@ -132,19 +132,76 @@ inline void setTheme(Theme t) noexcept
 }
 } // namespace Palette
 
-/// Consistent, modern, readable typography.
+/// Consistent, modern, readable typography scale derived from a single base font size.
+/// All UI text scales proportionally when the user changes the base font size.
 namespace Typography
 {
-inline juce::FontOptions regular(float size = 13.5f)
+inline constexpr float kDefaultBaseSize = 12.0f;
+inline constexpr float kMinBaseSize     = 10.0f;
+inline constexpr float kMaxBaseSize     = 16.0f;
+
+inline float currentBaseSize = kDefaultBaseSize;
+
+inline float baseSize() noexcept { return currentBaseSize; }
+inline float scale() noexcept { return currentBaseSize / kDefaultBaseSize; }
+inline void setBaseSize(float pt) noexcept
 {
-    return juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), size, juce::Font::plain);
+    currentBaseSize = std::clamp(pt, kMinBaseSize, kMaxBaseSize);
 }
 
-inline juce::FontOptions bold(float size = 13.5f)
+// Dynamic tier sizes derived from baseSize() (at default 12pt: 10, 11, 12, 13, 14, 17)
+inline float microSize() noexcept   { return std::max(8.5f, currentBaseSize - 2.0f); }
+inline float smallSize() noexcept   { return std::max(9.5f, currentBaseSize - 1.0f); }
+inline float bodySize() noexcept    { return currentBaseSize; }
+inline float labelSize() noexcept   { return currentBaseSize + 1.0f; }
+inline float headingSize() noexcept { return currentBaseSize + 2.0f; }
+inline float displaySize() noexcept { return currentBaseSize + 5.0f; }
+
+inline juce::FontOptions regularRaw(float px)
 {
-    return juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), size, juce::Font::bold);
+    return juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), px, juce::Font::plain);
 }
+
+inline juce::FontOptions boldRaw(float px)
+{
+    return juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), px, juce::Font::bold);
+}
+
+inline juce::FontOptions regular(float designSize = kDefaultBaseSize)
+{
+    return regularRaw(designSize * scale());
+}
+
+inline juce::FontOptions bold(float designSize = kDefaultBaseSize)
+{
+    return boldRaw(designSize * scale());
+}
+
+inline juce::FontOptions micro(bool isBold = false)   { return isBold ? boldRaw(microSize())   : regularRaw(microSize()); }
+inline juce::FontOptions small(bool isBold = false)   { return isBold ? boldRaw(smallSize())   : regularRaw(smallSize()); }
+inline juce::FontOptions body(bool isBold = false)    { return isBold ? boldRaw(bodySize())    : regularRaw(bodySize()); }
+inline juce::FontOptions label(bool isBold = false)   { return isBold ? boldRaw(labelSize())   : regularRaw(labelSize()); }
+inline juce::FontOptions heading(bool isBold = true)  { return isBold ? boldRaw(headingSize()) : regularRaw(headingSize()); }
+inline juce::FontOptions display(bool isBold = true)  { return isBold ? boldRaw(displaySize()) : regularRaw(displaySize()); }
 } // namespace Typography
+
+/// Shared geometry and chrome helpers for consistent button / control rendering.
+namespace Style
+{
+inline constexpr float kControlRadius = 4.5f;  // Standard buttons, IconButton, ComboBox
+inline constexpr float kCompactRadius = 3.5f;  // Small badges, checkboxes, M/S, tooltips, menus
+
+/// Paints the unified brushed-bevel control surface used by TextButton, IconButton, and ComboBox.
+void drawBevelControl(juce::Graphics& g,
+                      juce::Rectangle<float> bounds,
+                      float radius,
+                      juce::Colour baseColour,
+                      bool isDefaultSurface,
+                      bool isToggled,
+                      bool isHighlighted,
+                      bool isDown,
+                      juce::Colour accentColour = Palette::accent);
+} // namespace Style
 
 /// Minimal dark look-and-feel for the whole application.
 class TramiLookAndFeel : public juce::LookAndFeel_V4

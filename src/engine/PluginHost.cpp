@@ -427,6 +427,70 @@ bool PluginHost::scanNextPlugin(juce::String& outStatus, int& outSkippedCount)
     return (activeScanner_ != nullptr) || (scanFormatIndex_ < formatManager_.getNumFormats());
 }
 
+bool PluginHost::scanNextNewPlugin(juce::String& outStatus, int& outSkippedCount)
+{
+    if (!scanActive_)
+        return false;
+
+    const auto deadMansPedal = pluginCacheFile().getParentDirectory().getChildFile("plugin_scan_crash.txt");
+
+    while (true)
+    {
+        // Advance to next format scanner if needed
+        while (activeScanner_ == nullptr)
+        {
+            if (scanFormatIndex_ >= formatManager_.getNumFormats())
+            {
+                outSkippedCount = scanSkippedCount_;
+                return false;
+            }
+
+            auto* format = formatManager_.getFormat(scanFormatIndex_++);
+            if (format == nullptr)
+                continue;
+
+            const auto paths = format->getDefaultLocationsToSearch();
+            activeScanner_ = std::make_unique<juce::PluginDirectoryScanner>(
+                knownPlugins_, *format, paths, true, deadMansPedal, false);
+        }
+
+        const juce::String nextFile = activeScanner_->getNextPluginFileThatWillBeScanned();
+        if (nextFile.isEmpty())
+        {
+            activeScanner_.reset();
+            continue;
+        }
+
+        auto* currentFormat = (scanFormatIndex_ > 0 && scanFormatIndex_ <= formatManager_.getNumFormats())
+                                  ? formatManager_.getFormat(scanFormatIndex_ - 1)
+                                  : nullptr;
+
+        // Fast-skip plugins already up to date in cache or blacklisted
+        if (currentFormat != nullptr &&
+            (knownPlugins_.isListingUpToDate(nextFile, *currentFormat) ||
+             knownPlugins_.getBlacklistedFiles().contains(nextFile)))
+        {
+            if (!activeScanner_->skipNextFile())
+                activeScanner_.reset();
+            continue;
+        }
+
+        // Found a new or modified plugin — scan it now and yield back to UI
+        return scanNextPlugin(outStatus, outSkippedCount);
+    }
+}
+
+float PluginHost::scanProgress() const noexcept
+{
+    const int numFormats = formatManager_.getNumFormats();
+    if (!scanActive_ || numFormats <= 0)
+        return 1.0f;
+
+    const int completedFormats = std::max(0, scanFormatIndex_ - (activeScanner_ != nullptr ? 1 : 0));
+    const float currentFormatProg = (activeScanner_ != nullptr) ? std::clamp(activeScanner_->getProgress(), 0.0f, 1.0f) : 0.0f;
+    return std::clamp((static_cast<float>(completedFormats) + currentFormatProg) / static_cast<float>(numFormats), 0.0f, 1.0f);
+}
+
 int PluginHost::finishPluginScan()
 {
     activeScanner_.reset();

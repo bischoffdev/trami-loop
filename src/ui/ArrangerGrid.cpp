@@ -235,7 +235,7 @@ void ArrangerGrid::paint(juce::Graphics& g)
                 auto textArea = bounds.reduced(6, 2);
                 g.setColour(Palette::background);
                 const float fontSize = std::clamp(static_cast<float>(trackHeight_) * 0.3f, 9.0f, 12.0f);
-                g.setFont(juce::FontOptions(fontSize).withStyle("Bold"));
+                g.setFont(Typography::bold(fontSize));
                 g.drawText(name + " (" + juce::String(lengthBars) + "b)", textArea, juce::Justification::centredLeft,
                            true);
             }

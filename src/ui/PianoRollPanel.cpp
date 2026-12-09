@@ -18,7 +18,7 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
 {
     setWantsKeyboardFocus(true);
 
-    titleLabel_.setFont(Typography::bold(11.5f));
+    titleLabel_.setFont(Typography::body(true));
     titleLabel_.setColour(juce::Label::textColourId, Palette::text);
     titleLabel_.setText("No MIDI clip selected", juce::dontSendNotification);
     addAndMakeVisible(titleLabel_);
@@ -116,6 +116,24 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
         auditionToggle_.setToggleState(auditionBtn_.getToggleState(), juce::dontSendNotification);
     };
     addAndMakeVisible(auditionBtn_);
+
+    soloBtn_.setClickingTogglesState(true);
+    soloBtn_.setTooltip("Solo this MIDI track");
+    soloBtn_.setColour(juce::TextButton::buttonColourId, Palette::surface);
+    soloBtn_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffeab308));
+    soloBtn_.setColour(juce::TextButton::textColourOffId, Palette::text);
+    soloBtn_.setColour(juce::TextButton::textColourOnId, juce::Colour(0xff111827));
+    soloBtn_.onClick = [this]()
+    {
+        auto* pat = song_.findPattern(patternId_);
+        if (pat == nullptr || trackIndex_ < 0 || trackIndex_ >= static_cast<int>(pat->tracks.size()))
+            return;
+        pat->tracks[static_cast<std::size_t>(trackIndex_)].solo = soloBtn_.getToggleState();
+        if (onTrackSoloChanged)
+            onTrackSoloChanged(trackIndex_);
+        refreshFromModel();
+    };
+    addAndMakeVisible(soloBtn_);
 
     zoomCorner_.onZoomXChanged = [this](float newZoomX)
     {
@@ -414,6 +432,8 @@ void PianoRollPanel::setClip(ClipId clipId, int trackIndex)
 void PianoRollPanel::refreshFromModel()
 {
     const PatternTrack* trk = activeTrack();
+    soloBtn_.setEnabled(trk != nullptr);
+    soloBtn_.setToggleState(trk != nullptr && trk->solo, juce::dontSendNotification);
     if (trk == nullptr)
     {
         titleLabel_.setText("Select a MIDI track or double-click a MIDI clip to edit notes", juce::dontSendNotification);
@@ -1147,6 +1167,8 @@ void PianoRollPanel::timerCallback()
 void PianoRollPanel::resized()
 {
     auto top = getLocalBounds().removeFromTop(kToolbarH).reduced(8, 3);
+    soloBtn_.setBounds(top.removeFromRight(26));
+    top.removeFromRight(4);
     auditionBtn_.setBounds(top.removeFromRight(44));
     top.removeFromRight(4);
     snapBtn_.setBounds(top.removeFromRight(48));
@@ -1228,7 +1250,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
             }
         }
 
-        g.setFont(Typography::regular(10.0f));
+        g.setFont(Typography::micro(false));
         for (int s = 0; s <= totalSteps; s += spb)
         {
             const float x = stepToX(static_cast<double>(s));
@@ -1435,7 +1457,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
         else
         {
             g.setColour(Palette::textDim);
-            g.setFont(Typography::regular(12.5f));
+            g.setFont(Typography::label(false));
             g.drawText("Select a MIDI track or double-click a MIDI clip to edit notes.",
                        gArea.reduced(16), juce::Justification::centred);
         }
@@ -1472,7 +1494,7 @@ void PianoRollPanel::paint(juce::Graphics& g)
     {
         juce::Graphics::ScopedSaveState ss(g);
         g.reduceClipRegion(kArea);
-        g.setFont(Typography::bold(drumMode ? 9.5f : 9.0f));
+        g.setFont(Typography::micro(true));
         const bool folded = foldToggle_.getToggleState();
 
         for (int r = firstRow; r <= lastRow; ++r)
@@ -1665,6 +1687,7 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
     if (rulerArea().contains(pt))
     {
         dragMode_ = DragMode::RulerZoom;
+        rulerDragged_ = false;
         dragStartPt_ = pt;
         dragStartPixelsPerStep_ = pixelsPerStep_;
         dragAnchorStep_ = xToStep(static_cast<float>(pt.x));
@@ -1861,11 +1884,17 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
 
     if (dragMode_ == DragMode::RulerZoom)
     {
+        if (!rulerDragged_ && pt.getDistanceFrom(dragStartPt_) >= 3)
+            rulerDragged_ = true;
+        if (!rulerDragged_)
+            return;
+
         // Vertical drag zooms in (down) / out (up) anchored at the clicked step; horizontal drag pans smoothly
         const double dy = static_cast<double>(pt.y - dragStartPt_.y);
         const float factor = static_cast<float>(std::pow(2.0, dy / 70.0));
         pixelsPerStep_ = std::clamp(dragStartPixelsPerStep_ * factor, 4.0f, 128.0f);
         scrollXSteps_ = std::max(0.0, dragAnchorStep_ - static_cast<double>(pt.x - keyStripWidth()) / static_cast<double>(pixelsPerStep_));
+        syncZoomCorner();
         repaint();
         return;
     }
@@ -2050,8 +2079,23 @@ void PianoRollPanel::applyMoveNotesDrag(juce::Point<int> pt, bool shiftDown)
     dragUndoPushed_ = true;
 }
 
-void PianoRollPanel::mouseUp(const juce::MouseEvent&)
+void PianoRollPanel::mouseUp(const juce::MouseEvent& e)
 {
+    if (dragMode_ == DragMode::RulerZoom && !rulerDragged_)
+    {
+        const double rawStep = std::max(0.0, xToStep(static_cast<float>(e.x)));
+        const double targetStep = e.mods.isShiftDown() ? rawStep : std::max(0.0, snapStep(rawStep));
+        if (onSeekRequested)
+        {
+            onSeekRequested(juce::roundToInt(targetStep));
+        }
+        else
+        {
+            const Timing timing(song_.bpm(), engine_.sampleRate(), song_.swing());
+            engine_.sequencer().requestSeek(timing.stepToSample(targetStep));
+        }
+    }
+    rulerDragged_ = false;
     auditionNoteOff();
     dragMode_ = DragMode::None;
     dragPrimaryIndex_ = -1;

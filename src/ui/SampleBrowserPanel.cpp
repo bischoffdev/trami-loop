@@ -142,7 +142,7 @@ public:
                 drawAudioFileIcon(g, cell.getX() + 4, cell.getCentreY(), isSelected);
 
             g.setColour(isSelected ? Palette::onColour(Palette::accent) : (isDir ? juce::Colour(0xfffde68a) : Palette::text));
-            g.setFont((isSelected || isDir) ? Typography::bold(14.0f) : Typography::regular(14.0f));
+            g.setFont(Typography::body(isSelected || isDir));
             g.drawText(entry.getFileName(),
                        cell.withTrimmedLeft(22).withTrimmedRight(4),
                        juce::Justification::centredLeft, true);
@@ -482,7 +482,7 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
     fileNameLabel_.setText("No file selected", juce::dontSendNotification);
     addAndMakeVisible(fileNameLabel_);
 
-    fileDetailsLabel_.setFont(Typography::regular(10.5f));
+    fileDetailsLabel_.setFont(Typography::small(false));
     fileDetailsLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     fileDetailsLabel_.setText("Drag audio files onto any track above", juce::dontSendNotification);
     addAndMakeVisible(fileDetailsLabel_);
@@ -755,7 +755,7 @@ void SampleBrowserPanel::startSampleDrag(const juce::File& file)
         g.drawText(juce::CharPointer_UTF8("\xe2\x99\xab"), 6, 0, 16, imgH, juce::Justification::centred);
 
         g.setColour(Palette::text);
-        g.setFont(Typography::regular(11.5f));
+        g.setFont(Typography::small(false));
         g.drawText(file.getFileName(), 24, 0, imgW - 30, imgH, juce::Justification::centredLeft, true);
     }
 
@@ -1058,7 +1058,7 @@ void SampleBrowserPanel::paint(juce::Graphics& g)
         else
         {
             g.setColour(Palette::textDim.withAlpha(0.55f));
-            g.setFont(Typography::regular(10.5f));
+            g.setFont(Typography::small(false));
             g.drawText("Waveform Preview", waveformRect_, juce::Justification::centred, false);
         }
     }

@@ -43,6 +43,7 @@ public:
     void saveProjectDialog(bool promptForNewLocation = false,
                            std::function<void()> onSaved = {},
                            bool confirmOverwrite = false);
+    void renameProjectDialog();
     void openProjectDialog();
     void openProjectFile(const std::filesystem::path& chosen);
     void showExportDialog();
@@ -53,6 +54,7 @@ public:
     void showKeyboardShortcutsDialog();
     void checkForUpdates(bool manualTrigger);
     void setLightTheme(bool light);
+    void setBaseFontSize(float pt);
     void toggleVirtualMidiKeyboard();
 
     bool isDirty() const noexcept { return isDirty_; }
@@ -106,6 +108,7 @@ private:
         kMenuFileOpen,
         kMenuFileSave,
         kMenuFileSaveAs,
+        kMenuFileRename,
         kMenuFileExport,
         kMenuFileCollect,
         kMenuFileFindMissing,
@@ -127,6 +130,10 @@ private:
         kMenuSettingsAudio = 4001,
         kMenuSettingsMidi,
         kMenuSettingsTheme,
+        kMenuSettingsFontSizeBase = 4100, // 4100..4106 -> 10..16 pt
+        kMenuSettingsFontSizeDec = 4110,
+        kMenuSettingsFontSizeInc = 4111,
+        kMenuSettingsFontSizeReset = 4112,
         kMenuHelpShortcuts = 5001,
         kMenuHelpCheckUpdates = 5002
     };

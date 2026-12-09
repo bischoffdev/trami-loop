@@ -43,6 +43,9 @@ public:
     void applyToolPreferences(bool snap, bool audition, int gridId, int quantizeModeId,
                               int scaleRootId, int scaleId, bool fold);
 
+    std::function<void(int)> onTrackSoloChanged;
+    std::function<void(int)> onSeekRequested;
+
     void paint(juce::Graphics& g) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
@@ -157,6 +160,7 @@ private:
     juce::ComboBox quantizeModeCombo_;
     juce::TextButton snapBtn_{"Snap"};
     juce::TextButton auditionBtn_{"Aud"};
+    juce::TextButton soloBtn_{"S"};
     juce::ToggleButton snapToggle_{"Snap"};
     juce::ToggleButton auditionToggle_{"Audition"};
     juce::TextButton zoomOutBtn_{"-"};
@@ -188,6 +192,7 @@ private:
     int lastPaintedDrumNote_ = -1;
     float dragStartPixelsPerStep_ = 20.0f;
     double dragAnchorStep_ = 0.0;
+    bool rulerDragged_ = false;
     std::vector<MidiNote> dragOriginalNotes_;
     bool dragUndoPushed_ = false;
     int auditioningNote_ = -1;

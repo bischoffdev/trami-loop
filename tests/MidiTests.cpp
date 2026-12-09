@@ -478,3 +478,111 @@ TEST_CASE("MIDI clip split, join, reverse, and track-type move compatibility", "
         REQUIRE(joined->midiCC[1].step == Catch::Approx(10.0));
     }
 }
+
+
+TEST_CASE("Duplicating a track inserts directly below it, preserves folder, and shifts shared instrument indices", "[song][midi]")
+{
+    Song song;
+    const PatternId pat = song.addPattern("DupOrder", 2);
+    const int t0 = song.addMidiTrackToPattern(pat, "First");
+    const int t1 = song.addMidiTrackToPattern(pat, "Host");
+    const int t2 = song.addMidiTrackToPattern(pat, "Client");
+    REQUIRE(t0 >= 0);
+    REQUIRE(t1 == t0 + 1);
+    REQUIRE(t2 == t0 + 2);
+
+    PluginSlot inst;
+    inst.name = "Synth";
+    inst.format = "VST3";
+    inst.identifierString = "synth-id";
+    REQUIRE(song.setTrackInstrument(pat, t1, inst));
+    REQUIRE(song.setTrackInstrumentTarget(pat, t2, t1));
+
+    // Put t0 into a folder
+    const int folderId = song.createTrackFolder(pat, "Drums", {t0});
+    REQUIRE(folderId > 0);
+
+    // Duplicate t0 -> must land at t0 + 1, stay in folderId, and shift t2's instrumentTargetTrack from t1 -> t1 + 1
+    const int dupIdx = song.duplicateTrackInPattern(pat, t0, false);
+    REQUIRE(dupIdx == t0 + 1);
+
+    const auto* p = song.findPattern(pat);
+    REQUIRE(p != nullptr);
+    REQUIRE(p->tracks[static_cast<std::size_t>(dupIdx)].name == "First");
+    REQUIRE(p->tracks[static_cast<std::size_t>(dupIdx)].folderId == folderId);
+    // Original t1 (Host) moved to t1 + 1, and original t2 (Client) moved to t2 + 1
+    REQUIRE(p->tracks[static_cast<std::size_t>(t2 + 1)].name == "Client");
+    REQUIRE(p->tracks[static_cast<std::size_t>(t2 + 1)].instrumentTargetTrack == t1 + 1);
+}
+
+TEST_CASE("Multi-track move and delete preserve relative order, folders, and shared instrument indices", "[song][tracks]")
+{
+    Song song;
+    const PatternId pat = song.addPattern("Multi", 4);
+    // Start with 1 default track (index 0) and add 4 named MIDI tracks -> indices 1..4
+    REQUIRE(song.renamePatternTrack(pat, 0, "T0"));
+    const int t1 = song.addMidiTrackToPattern(pat, "T1");
+    const int t2 = song.addMidiTrackToPattern(pat, "T2");
+    const int t3 = song.addMidiTrackToPattern(pat, "T3");
+    const int t4 = song.addMidiTrackToPattern(pat, "T4");
+    REQUIRE(t1 == 1);
+    REQUIRE(t4 == 4);
+
+    // T4 shares instrument hosted on T2
+    PluginSlot inst;
+    inst.name = "Organ";
+    inst.format = "VST3";
+    inst.identifierString = "organ-id";
+    REQUIRE(song.setTrackInstrument(pat, t2, inst));
+    REQUIRE(song.setTrackInstrumentTarget(pat, t4, t2));
+
+    const int folderId = song.createTrackFolder(pat, "Keys", {});
+    REQUIRE(folderId > 0);
+
+    // 1. Move non-contiguous tracks {1, 3} into folder at index 0 -> order becomes [T1, T3, T0, T2, T4]
+    const auto movedIndices = song.movePatternTracks(pat, {t3, t1}, folderId, 0);
+    REQUIRE(movedIndices == std::vector<int>{0, 1});
+    {
+        const auto* p = song.findPattern(pat);
+        REQUIRE(p != nullptr);
+        REQUIRE(p->tracks[0].name == "T1");
+        REQUIRE(p->tracks[1].name == "T3");
+        REQUIRE(p->tracks[2].name == "T0");
+        REQUIRE(p->tracks[3].name == "T2");
+        REQUIRE(p->tracks[4].name == "T4");
+        REQUIRE(p->tracks[0].folderId == folderId);
+        REQUIRE(p->tracks[1].folderId == folderId);
+        // T2 moved from index 2 -> 3, so T4's instrumentTargetTrack must remap to 3
+        REQUIRE(p->tracks[4].instrumentTargetTrack == 3);
+    }
+
+    // 2. Move {0, 1} down by 1 step (insertAt = back + 2 = 3) -> [T0, T1, T3, T2, T4]
+    const auto movedDown = song.movePatternTracks(pat, {0, 1}, -1, 3);
+    REQUIRE(movedDown == std::vector<int>{1, 2});
+    {
+        const auto* p = song.findPattern(pat);
+        REQUIRE(p->tracks[0].name == "T0");
+        REQUIRE(p->tracks[1].name == "T1");
+        REQUIRE(p->tracks[2].name == "T3");
+        REQUIRE(p->tracks[1].folderId == folderId); // preserved because targetFolderId == -1
+        REQUIRE(p->tracks[2].folderId == folderId);
+    }
+
+    // 3. Delete multiple tracks {0, 2} (T0 and T3) -> remaining: [T1, T2, T4], and T4's target remaps 3 -> 1
+    REQUIRE(song.removeTracksFromPattern(pat, {0, 2}));
+    {
+        const auto* p = song.findPattern(pat);
+        REQUIRE(p->tracks.size() == 3);
+        REQUIRE(p->tracks[0].name == "T1");
+        REQUIRE(p->tracks[1].name == "T2");
+        REQUIRE(p->tracks[2].name == "T4");
+        REQUIRE(p->tracks[2].instrumentTargetTrack == 1);
+    }
+
+    // 4. Deleting all remaining tracks still keeps at least 1 cleared track
+    REQUIRE(song.removeTracksFromPattern(pat, {0, 1, 2}));
+    {
+        const auto* p = song.findPattern(pat);
+        REQUIRE(p->tracks.size() == 1);
+    }
+}

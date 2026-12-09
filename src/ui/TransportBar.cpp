@@ -144,7 +144,7 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
         constexpr float dotR = 2.4f;
         g.fillEllipse(cx - dotR, cy - 6.5f - dotR, dotR * 2.0f, dotR * 2.0f);
 
-        g.setFont(Typography::bold(9.0f));
+        g.setFont(Typography::micro(true));
         g.drawText("1 2 3 4", getLocalBounds().withTrimmedTop(14), juce::Justification::centred, false);
         break;
     }
@@ -719,7 +719,7 @@ public:
         drawMeterBar(topBarY, cpuLoad_, true);
         drawMeterBar(botBarY, secondaryLoad_, false);
 
-        g.setFont(Typography::bold(9.0f));
+        g.setFont(Typography::micro(true));
         g.setColour(Palette::tone(0xffc8c8d4));
         g.drawText("CPU", 4, 17, static_cast<int>(divX) - 6, 15, juce::Justification::centred, false);
 
@@ -744,7 +744,7 @@ public:
             g.fillEllipse(ledCx - ledR, ledCy - ledR, ledR * 2.0f, ledR * 2.0f);
         }
 
-        g.setFont(Typography::bold(8.0f));
+        g.setFont(Typography::micro(true));
         g.setColour(midiFlash_ > 0.05f ? juce::Colour(0xff7dd3fc) : Palette::tone(0xff8c8c9c));
         g.drawText("MIDI", static_cast<int>(divX), 17, static_cast<int>(midiSectionW), 15,
                    juce::Justification::centred, false);
@@ -1249,7 +1249,7 @@ void TransportBar::paint(juce::Graphics& g)
     {
         drawRecessedLcd(musicPillRect_);
 
-        g.setFont(Typography::bold(8.5f));
+        g.setFont(Typography::micro(true));
         g.setColour(Palette::textDim);
         g.drawText("BPM", bpmSlotRect_.getX(), musicPillRect_.getY() + 2, bpmSlotRect_.getWidth(), 10,
                    juce::Justification::centred);
@@ -1284,7 +1284,7 @@ void TransportBar::paint(juce::Graphics& g)
         g.fillRoundedRectangle(chipF, 3.0f);
         g.setColour(Palette::ink().withAlpha(0.16f));
         g.drawRoundedRectangle(chipF, 3.0f, 0.8f);
-        g.setFont(Typography::bold(8.5f));
+        g.setFont(Typography::micro(true));
         g.setColour(Palette::textDim.brighter(0.15f));
         g.drawText(showSeconds_ ? "TIME" : "BARS", modeChipRect_, juce::Justification::centred);
 
@@ -1294,7 +1294,7 @@ void TransportBar::paint(juce::Graphics& g)
                            static_cast<float>(lcdRect_.getY() + 5),
                            static_cast<float>(lcdRect_.getBottom() - 5));
 
-        g.setFont(Typography::bold(8.5f));
+        g.setFont(Typography::micro(true));
         g.setColour(isLooping_ ? Palette::accent : Palette::textDim);
         g.drawText("LOOP", loopRangeRect_.getX() + 2, lcdRect_.getY() + 2, loopRangeRect_.getWidth() - 4, 10,
                    juce::Justification::centred);
@@ -1312,7 +1312,7 @@ void TransportBar::paint(juce::Graphics& g)
             rangeStr = juce::String(sBar) + "-" + juce::String(eBar);
         }
 
-        g.setFont(Typography::bold(11.5f));
+        g.setFont(Typography::body(true));
         g.setColour(isLooping_ ? Palette::tone(0xffeef2f7) : Palette::textDim.brighter(0.12f));
         g.drawText(rangeStr, loopRangeRect_.getX() + 2, lcdRect_.getY() + 13, loopRangeRect_.getWidth() - 4, 18,
                    juce::Justification::centred);

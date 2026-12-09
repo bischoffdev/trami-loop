@@ -120,11 +120,17 @@ public:
     int addTrackToPattern(PatternId pattern, SampleId sample = {});
     int addMidiTrackToPattern(PatternId pattern, std::string name = {});
     bool removeTrackFromPattern(PatternId pattern, int trackIndex);
+    bool removeTracksFromPattern(PatternId pattern, const std::vector<int>& trackIndices);
     int duplicateTrackInPattern(PatternId pattern, int trackIndex, bool shareInstrument = false);
     bool setTrackInstrumentTarget(PatternId pattern, int trackIndex, int targetTrack);
     bool setTrackMidiOutputChannel(PatternId pattern, int trackIndex, int channel);
     int nextAvailableMidiChannelForInstrument(PatternId pattern, int hostTrackIndex) const noexcept;
     bool movePatternTrack(PatternId pattern, int fromIndex, int toIndex);
+    /// Moves a set of tracks together (preserving their relative order) to insertAtTrackIndex
+    /// and optionally assigns targetFolderId (>= 0 assigns folder, < 0 preserves each track's folderId).
+    /// Returns the new indices of the moved tracks, or empty on failure.
+    std::vector<int> movePatternTracks(PatternId pattern, const std::vector<int>& trackIndices,
+                                       int targetFolderId = -1, int insertAtTrackIndex = -1);
     bool renamePatternTrack(PatternId pattern, int trackIndex, std::string name);
     std::string patternTrackName(PatternId pattern, int trackIndex) const;
     bool setPatternTrackKind(PatternId pattern, int trackIndex, SampleKind kind);

@@ -47,6 +47,9 @@ public:
     /// Incremental, non-blocking scan API (safe to pump from a UI timer on the message thread).
     void beginDefaultPluginScan();
     bool scanNextPlugin(juce::String& outStatus, int& outSkippedCount);
+    /// Fast incremental scan that skips already-cached/blacklisted plugins immediately and only scans new or modified ones.
+    bool scanNextNewPlugin(juce::String& outStatus, int& outSkippedCount);
+    float scanProgress() const noexcept;
     int finishPluginScan();
     bool isScanning() const noexcept { return scanActive_; }
 

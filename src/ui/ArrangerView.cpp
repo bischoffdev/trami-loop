@@ -71,7 +71,7 @@ public:
         g.drawHorizontalLine(getHeight() - 1, 0.0f, static_cast<float>(getWidth()));
         g.drawVerticalLine(getWidth() - 1, 0.0f, static_cast<float>(getHeight()));
         g.setColour(Palette::textDim);
-        g.setFont(Typography::bold(10.0f));
+        g.setFont(Typography::micro(true));
         g.drawText("ARRANGER TRACKS", 12, 0, getWidth() - 24, getHeight(), juce::Justification::centredLeft);
     }
 

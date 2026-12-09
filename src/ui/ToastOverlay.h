@@ -40,7 +40,7 @@ public:
         g.setColour(accentCol.withAlpha(0.85f * alpha_));
         g.drawRoundedRectangle(bounds, 6.0f, 1.4f);
 
-        g.setFont(Typography::bold(12.5f));
+        g.setFont(Typography::body(true));
         g.setColour(Palette::ink().withAlpha(alpha_));
         g.drawText(message_, getLocalBounds(), juce::Justification::centred);
     }

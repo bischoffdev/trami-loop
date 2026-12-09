@@ -3,6 +3,18 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-09
+
+### Added
+- **Startup Splash Screen & Incremental Plugin Scan**: Frameless studio splash screen showing the TramiLoop logo, version badge, animated waveform/progress bar, automatic scan for newly installed VST3/AU plugins (skipping already-cached ones), and smooth fade-out.
+- **Searchable MIDI Instrument & FX Picker**: Replaced the flat instrument menu with a floating searchable popover (`All` / `VST3` / `AU` filters, vendor labels, cached plugin thumbnails, shared-track shortcuts, and keyboard navigation).
+- **Console-Style Inline Mixer Inserts**: Track, Bus, and Master Mixer strips now display inline FX slots (plus the MIDI Instrument slot on MIDI tracks) with click-to-open UI, power-dot/`Alt+click` bypass, right-click reorder/remove, and `+ FX` searchable insert without leaving the Mixer.
+- **Piano Roll Ruler Seek & Solo (`S`)**: Single-clicking the Piano Roll ruler seeks the main playhead (dragging still zooms), and a toolbar `S` button solos the active MIDI track.
+- **Named Project Files & Rename Project**: Projects now save as `<ProjectName>/<ProjectName>.trami` (backwards-compatible with legacy `project.trami`), with **File → Rename Project...** to rename the folder, `.trami` file, song title, and Recent Projects entry together.
+
+### Changed
+- **Consistent `Space` Playback**: `Space` now plays the main timeline everywhere including the Wave Editor (`Shift+Space` or the local `▶` button auditions the sample/slice in isolation).
+
 ## [0.8.0] - 2026-12-08
 
 ### Added

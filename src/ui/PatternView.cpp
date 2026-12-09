@@ -1,4 +1,5 @@
 #include "ui/PatternView.h"
+#include "ui/PluginPickerPopover.h"
 
 #include "model/Timing.h"
 #include "ui/StudioOneZoomCorner.h"
@@ -805,7 +806,7 @@ class PatternView::MasterBusLane : public juce::Component
             g.drawHorizontalLine(h - 1, 0.0f, static_cast<float>(getWidth()));
 
             g.setColour(Palette::tone(0xfff4f4f8));
-            g.setFont(Typography::bold(12.5f));
+            g.setFont(Typography::body(true));
             g.drawText("Master", kStripWidth + 8, 4, std::max(40, headerWidth_ - kStripWidth - 92), 20, juce::Justification::centredLeft, true);
 
             // Live Stereo Peak Meter + Latched CLIP indicator along bottom of Master Header
@@ -867,7 +868,7 @@ class PatternView::MasterBusLane : public juce::Component
                 g.drawRoundedRectangle(clipRect, 2.0f, 0.8f);
                 g.setColour(Palette::tone(0xff52525e));
             }
-            g.setFont(Typography::bold(8.0f));
+            g.setFont(Typography::micro(true));
             g.drawText("CLIP", clipRect.toNearestInt(), juce::Justification::centred, false);
         }
 
@@ -1425,7 +1426,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     addChildComponent(bottomDockOpenBtn_.get());
 
     // Song Title (placed above Track Controls in HeaderCorner)
-    patternTitle_.setFont(Typography::bold(14.0f));
+    patternTitle_.setFont(Typography::heading(true));
     patternTitle_.setColour(juce::Label::textColourId, Palette::tone(0xffeeeef5));
     patternTitle_.setJustificationType(juce::Justification::centredLeft);
     patternTitle_.setEditable(false, true, false);
@@ -1744,6 +1745,28 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         addChildComponent(leftDock);
     if (auto* rightDock = dockPanel_->rightDockComponent())
         addChildComponent(rightDock);
+    dockPanel_->pianoRoll().onTrackSoloChanged = [this](int track)
+    {
+        if (const auto* pat = song_.findPattern(currentPattern_))
+        {
+            if (track >= 0 && track < static_cast<int>(pat->tracks.size()))
+            {
+                const auto& trk = pat->tracks[static_cast<std::size_t>(track)];
+                engine_.sequencer().setTrackMix(track, trk.mix.volume, trk.mix.pan, trk.muted, trk.solo);
+            }
+        }
+        if (trackHeaders_ != nullptr)
+            trackHeaders_->updateFromModel();
+        if (masterBusLane_ != nullptr)
+            masterBusLane_->updateButtonStates();
+        if (dockPanel_ != nullptr)
+            dockPanel_->mixer().refreshFromModel();
+        publishSnapshotQuick();
+    };
+    dockPanel_->pianoRoll().onSeekRequested = [this](int step)
+    {
+        playheadSeekRequested(step);
+    };
     dockPanel_->mixer().onTrackMixChanged = [this](int track)
     {
         if (const auto* pat = song_.findPattern(currentPattern_))
@@ -1767,6 +1790,22 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     dockPanel_->mixer().onTrackFxClicked = [this](int track) { openTrackFxDialog(track); };
     dockPanel_->mixer().onTrackFxBypass = [this](int track) { toggleTrackFxBypass(track); };
+    dockPanel_->mixer().onTrackInstrumentClicked = [this](int track, bool forcePicker)
+    {
+        openTrackInstrumentPicker(track, forcePicker);
+    };
+    dockPanel_->mixer().onFxChainModified = [this]()
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+        if (trackHeaders_ != nullptr)
+            trackHeaders_->updateFromModel();
+        if (masterBusLane_ != nullptr)
+            masterBusLane_->updateButtonStates();
+        if (dockPanel_ != nullptr)
+            dockPanel_->fxRack().refreshFromModel();
+        republish();
+    };
     dockPanel_->mixer().onTracksSelected = [this](const std::unordered_set<int>& tracks, int primary)
     {
         if (trackHeaders_ != nullptr)
@@ -1908,8 +1947,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     {
         if (auto* pat = song_.findPattern(currentPattern_))
         {
-            if (onPushUndo_)
-                onPushUndo_();
             for (auto& trk : pat->tracks)
                 trk.muted = muted;
             syncAllTrackMixes();
@@ -1926,8 +1963,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     {
         if (auto* pat = song_.findPattern(currentPattern_))
         {
-            if (onPushUndo_)
-                onPushUndo_();
             for (auto& trk : pat->tracks)
                 trk.solo = soloed;
             syncAllTrackMixes();
@@ -2005,7 +2040,11 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         republish();
     });
     trackHeaders_->setOnDeleteTrack([this](int track) { deleteTrack(track); });
+    trackHeaders_->setOnDeleteTracks([this](const std::vector<int>& tracks) { deleteTracks(tracks); });
     trackHeaders_->setOnMoveTrack([this](int from, int to) { moveTrack(from, to); });
+    trackHeaders_->setOnMoveTracks([this](const std::vector<int>& tracks, int targetFolderId, int insertIdx) {
+        moveTracks(tracks, targetFolderId, insertIdx);
+    });
     trackHeaders_->setOnTrackProperties(
         [this](int track)
         {
@@ -2267,8 +2306,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         {
             if (auto* pat = song_.findPattern(currentPattern_))
             {
-                if (onPushUndo_)
-                    onPushUndo_();
                 for (auto& trk : pat->tracks)
                     trk.muted = muteAll;
                 syncAllTrackMixes();
@@ -2283,8 +2320,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         {
             if (auto* pat = song_.findPattern(currentPattern_))
             {
-                if (onPushUndo_)
-                    onPushUndo_();
                 for (auto& trk : pat->tracks)
                     trk.solo = soloAll;
                 syncAllTrackMixes();
@@ -2859,101 +2894,124 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
         }
     }
 
-    const auto instruments = engine_.pluginHost().availableInstrumentPlugins();
-    juce::PopupMenu menu;
-    menu.addSectionHeader("VST3 / AudioUnit Instruments");
-    if (instruments.isEmpty())
+    // Collect other MIDI tracks that host an instrument so the user can share in 1 click
+    std::vector<PluginPickerPopover::SharedHostOption> sharedHosts;
+    for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
     {
-        menu.addItem(1, "No instruments cached yet - Scan Plugins...", true, false);
-    }
-    else
-    {
-        for (int i = 0; i < instruments.size(); ++i)
+        if (t == track)
+            continue;
+        const auto& other = pat->tracks[static_cast<std::size_t>(t)];
+        if (other.isMidi() && other.instrument.has_value())
         {
-            const auto& desc = instruments[i];
-            const bool isCurrent = trk.instrument.has_value() &&
-                trk.instrument->identifierString == desc.createIdentifierString().toStdString();
-            menu.addItem(100 + i, desc.name + "  [" + desc.pluginFormatName + "]", true, isCurrent);
+            PluginPickerPopover::SharedHostOption opt;
+            opt.trackIndex = t;
+            opt.label = "T" + juce::String(t + 1) + ": " +
+                        juce::String::fromUTF8(other.instrument->name.c_str());
+            opt.active = (trk.instrumentTargetTrack == t);
+            sharedHosts.push_back(std::move(opt));
         }
-        menu.addSeparator();
-        menu.addItem(1, "Rescan Plugins...");
     }
 
-    if (trk.instrument.has_value())
-    {
-        menu.addSeparator();
-        menu.addItem(2, "Open Instrument GUI");
-        menu.addItem(3, trk.instrument->bypassed ? "Enable Instrument" : "Bypass Instrument");
-        menu.addItem(4, "Remove Instrument");
-    }
+    const int activeHostIdx = (trk.instrumentTargetTrack >= 0 &&
+                               trk.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
+                               trk.instrumentTargetTrack != track)
+                                  ? trk.instrumentTargetTrack
+                                  : track;
+    const bool hasInst = pat->tracks[static_cast<std::size_t>(activeHostIdx)].instrument.has_value();
+    const std::string currentId = (trk.instrument.has_value()) ? trk.instrument->identifierString : std::string{};
 
-    menu.showMenuAsync(juce::PopupMenu::Options(), [this, track, instruments](int res)
+    juce::Component::SafePointer<PatternView> safeThis(this);
+    PluginPickerPopover::Callbacks cbs;
+    cbs.onPluginChosen = [safeThis, track](const juce::PluginDescription& desc)
     {
-        if (res == 0)
+        if (safeThis == nullptr)
             return;
-        auto* p = song_.findPattern(currentPattern_);
+        auto* p = safeThis->song_.findPattern(safeThis->currentPattern_);
         if (p == nullptr || track < 0 || track >= static_cast<int>(p->tracks.size()))
             return;
 
-        if (res == 1)
-        {
-            if (onShowToast_)
-                onShowToast_("Scanning VST3 / AU plugins...");
-            engine_.pluginHost().scanDefaultPluginPaths();
-            if (onShowToast_)
-                onShowToast_("Plugin scan complete (" +
-                             juce::String(engine_.pluginHost().availableInstrumentPlugins().size()) + " instruments)");
+        if (safeThis->onPushUndo_)
+            safeThis->onPushUndo_();
+        PluginSlot slot;
+        slot.name = desc.name.toStdString();
+        slot.format = desc.pluginFormatName.toStdString();
+        slot.fileOrIdentifier = desc.fileOrIdentifier.toStdString();
+        slot.identifierString = desc.createIdentifierString().toStdString();
+        safeThis->song_.setTrackInstrumentTarget(safeThis->currentPattern_, track, -1);
+        safeThis->song_.setTrackInstrument(safeThis->currentPattern_, track, slot);
+        safeThis->engine_.sequencer().setSelectedTrack(track);
+        safeThis->engine_.pluginHost().syncFromPattern(*p);
+        safeThis->engine_.pluginHost().syncLatenciesIntoPattern(*p);
+        safeThis->trackHeaders_->updateFromModel();
+        if (safeThis->dockPanel_ != nullptr)
+            safeThis->dockPanel_->refreshFromModel();
+        safeThis->republish();
+        safeThis->engine_.pluginHost().openInstrumentEditor(track, false);
+        if (safeThis->onShowToast_)
+            safeThis->onShowToast_("Loaded instrument: " + desc.name);
+    };
+    cbs.onShareHostChosen = [safeThis, track](int hostTrackIdx)
+    {
+        if (safeThis == nullptr)
             return;
-        }
-        if (res == 2)
-        {
-            engine_.pluginHost().openInstrumentEditor(track, false);
+        auto* p = safeThis->song_.findPattern(safeThis->currentPattern_);
+        if (p == nullptr || track < 0 || track >= static_cast<int>(p->tracks.size()))
             return;
-        }
-        if (res == 3 && p->tracks[static_cast<std::size_t>(track)].instrument.has_value())
-        {
-            if (onPushUndo_)
-                onPushUndo_();
-            auto inst = *p->tracks[static_cast<std::size_t>(track)].instrument;
-            inst.bypassed = !inst.bypassed;
-            song_.setTrackInstrument(currentPattern_, track, inst);
-            engine_.pluginHost().syncFromPattern(*p);
-            trackHeaders_->updateFromModel();
-            republish();
+
+        if (safeThis->onPushUndo_)
+            safeThis->onPushUndo_();
+        safeThis->song_.setTrackInstrument(safeThis->currentPattern_, track, std::nullopt);
+        safeThis->song_.setTrackInstrumentTarget(safeThis->currentPattern_, track, hostTrackIdx);
+        safeThis->engine_.pluginHost().syncFromPattern(*p);
+        safeThis->engine_.pluginHost().syncLatenciesIntoPattern(*p);
+        safeThis->trackHeaders_->updateFromModel();
+        if (safeThis->dockPanel_ != nullptr)
+            safeThis->dockPanel_->refreshFromModel();
+        safeThis->republish();
+    };
+    cbs.onOpenCurrentUi = [safeThis, activeHostIdx]()
+    {
+        if (safeThis != nullptr)
+            safeThis->engine_.pluginHost().openInstrumentEditor(activeHostIdx, false);
+    };
+    cbs.onRemoveCurrent = [safeThis, track]()
+    {
+        if (safeThis == nullptr)
             return;
-        }
-        if (res == 4)
-        {
-            if (onPushUndo_)
-                onPushUndo_();
-            song_.setTrackInstrument(currentPattern_, track, std::nullopt);
-            engine_.pluginHost().syncFromPattern(*p);
-            trackHeaders_->updateFromModel();
-            republish();
+        auto* p = safeThis->song_.findPattern(safeThis->currentPattern_);
+        if (p == nullptr || track < 0 || track >= static_cast<int>(p->tracks.size()))
             return;
-        }
-        if (res >= 100 && res < 100 + instruments.size())
-        {
-            if (onPushUndo_)
-                onPushUndo_();
-            const auto& desc = instruments[res - 100];
-            PluginSlot slot;
-            slot.name = desc.name.toStdString();
-            slot.format = desc.pluginFormatName.toStdString();
-            slot.fileOrIdentifier = desc.fileOrIdentifier.toStdString();
-            slot.identifierString = desc.createIdentifierString().toStdString();
-            song_.setTrackInstrumentTarget(currentPattern_, track, -1);
-            song_.setTrackInstrument(currentPattern_, track, slot);
-            engine_.sequencer().setSelectedTrack(track);
-            engine_.pluginHost().syncFromPattern(*p);
-            engine_.pluginHost().syncLatenciesIntoPattern(*p);
-            trackHeaders_->updateFromModel();
-            republish();
-            engine_.pluginHost().openInstrumentEditor(track, false);
-            if (onShowToast_)
-                onShowToast_("Loaded instrument: " + desc.name);
-        }
-    });
+        if (safeThis->onPushUndo_)
+            safeThis->onPushUndo_();
+        safeThis->song_.setTrackInstrumentTarget(safeThis->currentPattern_, track, -1);
+        safeThis->song_.setTrackInstrument(safeThis->currentPattern_, track, std::nullopt);
+        safeThis->engine_.pluginHost().syncFromPattern(*p);
+        safeThis->engine_.pluginHost().syncLatenciesIntoPattern(*p);
+        safeThis->trackHeaders_->updateFromModel();
+        if (safeThis->dockPanel_ != nullptr)
+            safeThis->dockPanel_->refreshFromModel();
+        safeThis->republish();
+    };
+    cbs.onScanRequested = [safeThis]()
+    {
+        if (safeThis == nullptr)
+            return;
+        if (safeThis->onShowToast_)
+            safeThis->onShowToast_("Scanning VST3 / AU plugins...");
+        safeThis->engine_.pluginHost().scanDefaultPluginPaths();
+        if (safeThis->onShowToast_)
+            safeThis->onShowToast_("Plugin scan complete (" +
+                                   juce::String(safeThis->engine_.pluginHost().availableInstrumentPlugins().size()) + " instruments)");
+    };
+
+    const juce::String title = "MIDI Instrument - Track " + juce::String(track + 1);
+    auto picker = std::make_unique<PluginPickerPopover>(
+        engine_.pluginHost(), PluginPickerPopover::Mode::Instruments,
+        title, currentId, hasInst, std::move(sharedHosts), std::move(cbs));
+
+    const auto mouseScreen = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().toInt();
+    juce::CallOutBox::launchAsynchronously(
+        std::move(picker), juce::Rectangle<int>(mouseScreen.x, mouseScreen.y, 1, 1), nullptr);
 }
 
 void PatternView::duplicateTrack(int track, bool shareInstrument)
@@ -2982,14 +3040,30 @@ void PatternView::duplicateTrack(int track, bool shareInstrument)
 
 void PatternView::deleteTrack(int track)
 {
+    deleteTracks({track});
+}
+
+void PatternView::deleteTracks(const std::vector<int>& tracks)
+{
+    if (tracks.empty())
+        return;
     if (onPushUndo_)
         onPushUndo_();
-    if (song_.removeTrackFromPattern(currentPattern_, track))
+    if (song_.removeTracksFromPattern(currentPattern_, tracks))
     {
         autoAdjustPatternLength();
+        if (const auto* pat = song_.findPattern(currentPattern_))
+        {
+            const int maxIdx = std::max(0, static_cast<int>(pat->tracks.size()) - 1);
+            const int fallback = std::clamp(*std::min_element(tracks.begin(), tracks.end()), 0, maxIdx);
+            trackHeaders_->setSelectedTrack(fallback);
+            if (dockPanel_ != nullptr)
+                dockPanel_->selectTracks(trackHeaders_->selectedTracks(), fallback);
+        }
         trackHeaders_->updateFromModel();
         if (dockPanel_ != nullptr)
             dockPanel_->refreshFromModel();
+        syncAllTrackMixes();
         publishSnapshotQuick();
         republish();
         resized();
@@ -3003,6 +3077,33 @@ void PatternView::moveTrack(int from, int to)
         onPushUndo_();
     if (song_.movePatternTrack(currentPattern_, from, to))
     {
+        trackHeaders_->setSelectedTrack(to);
+        if (dockPanel_ != nullptr)
+            dockPanel_->selectTracks(trackHeaders_->selectedTracks(), to);
+        trackHeaders_->updateFromModel();
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
+        syncAllTrackMixes();
+        publishSnapshotQuick();
+        republish();
+        resized();
+        grid_->repaint();
+    }
+}
+
+void PatternView::moveTracks(const std::vector<int>& tracks, int targetFolderId, int insertAtTrackIndex)
+{
+    if (tracks.empty())
+        return;
+    if (onPushUndo_)
+        onPushUndo_();
+    const auto newIndices = song_.movePatternTracks(currentPattern_, tracks, targetFolderId, insertAtTrackIndex);
+    if (!newIndices.empty())
+    {
+        std::unordered_set<int> newSel(newIndices.begin(), newIndices.end());
+        trackHeaders_->setSelectedTracks(newSel, newIndices.front());
+        if (dockPanel_ != nullptr)
+            dockPanel_->selectTracks(trackHeaders_->selectedTracks(), newIndices.front());
         trackHeaders_->updateFromModel();
         if (dockPanel_ != nullptr)
             dockPanel_->refreshFromModel();
@@ -4212,7 +4313,7 @@ void PatternView::markerRenameRequested(int markerId)
 
             for (auto* lbl : {&nameLabel, &barLabel, &beatStepLabel})
             {
-                lbl->setFont(Typography::regular(12.5f));
+                lbl->setFont(Typography::body(false));
                 lbl->setColour(juce::Label::textColourId, Palette::text);
                 addAndMakeVisible(lbl);
             }

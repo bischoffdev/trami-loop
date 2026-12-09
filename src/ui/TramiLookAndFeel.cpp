@@ -3,6 +3,86 @@
 namespace trami
 {
 
+namespace Style
+{
+void drawBevelControl(juce::Graphics& g,
+                      juce::Rectangle<float> bounds,
+                      float radius,
+                      juce::Colour baseColour,
+                      bool isDefaultSurface,
+                      bool isToggled,
+                      bool isHighlighted,
+                      bool isDown,
+                      juce::Colour accentColour)
+{
+    juce::Colour topCol;
+    juce::Colour botCol;
+    juce::Colour border;
+
+    if (isDefaultSurface)
+    {
+        if (isDown)
+        {
+            topCol = Palette::tone(0xff232328);
+            botCol = Palette::tone(0xff2e2e34);
+            border = Palette::tone(0xff141418);
+        }
+        else if (isToggled)
+        {
+            topCol = accentColour.interpolatedWith(Palette::tone(0xff2c2c34), 0.62f);
+            botCol = accentColour.interpolatedWith(Palette::tone(0xff1d1d24), 0.72f);
+            border = accentColour.withAlpha(0.85f);
+        }
+        else if (isHighlighted)
+        {
+            topCol = Palette::tone(0xff4c4c54);
+            botCol = Palette::tone(0xff34343b);
+            border = Palette::tone(0xff6a6a76);
+        }
+        else
+        {
+            topCol = Palette::tone(0xff424249);
+            botCol = Palette::tone(0xff2b2b31);
+            border = Palette::tone(0xff141418);
+        }
+    }
+    else
+    {
+        juce::Colour base = baseColour;
+        if (isDown)
+            base = base.darker(0.18f);
+        else if (isHighlighted)
+            base = base.brighter(0.14f);
+        topCol = base.brighter(0.14f);
+        botCol = base.darker(0.16f);
+        border = isToggled ? accentColour.withAlpha(0.85f)
+                           : (isHighlighted ? Palette::tone(0xff6a6a76) : Palette::tone(0xff141418));
+    }
+
+    // Subtle drop shadow underneath control
+    g.setColour(juce::Colours::black.withAlpha(0.26f));
+    g.fillRoundedRectangle(bounds.translated(0.0f, 1.0f), radius);
+
+    // Brushed vertical gradient fill
+    juce::ColourGradient grad(topCol, bounds.getX(), bounds.getY(),
+                              botCol, bounds.getX(), bounds.getBottom(), false);
+    g.setGradientFill(grad);
+    g.fillRoundedRectangle(bounds, radius);
+
+    // Delicate inner top specular highlight
+    if (!isDown)
+    {
+        g.setColour(Palette::ink().withAlpha(isHighlighted ? 0.20f : 0.13f));
+        g.drawHorizontalLine(juce::roundToInt(bounds.getY() + 1.0f),
+                             bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
+    }
+
+    // Crisp outer border (or accent ring when toggled)
+    g.setColour(border);
+    g.drawRoundedRectangle(bounds, radius, isToggled ? 1.3f : 1.0f);
+}
+} // namespace Style
+
 TramiLookAndFeel::TramiLookAndFeel()
 {
     refreshColours();
@@ -32,7 +112,7 @@ void TramiLookAndFeel::refreshColours()
 
 juce::Font TramiLookAndFeel::getTextButtonFont(juce::TextButton&, int)
 {
-    return juce::Font(Typography::bold(12.5f));
+    return juce::Font(Typography::body(true));
 }
 
 juce::Font TramiLookAndFeel::getLabelFont(juce::Label& label)
@@ -42,12 +122,12 @@ juce::Font TramiLookAndFeel::getLabelFont(juce::Label& label)
 
 juce::Font TramiLookAndFeel::getComboBoxFont(juce::ComboBox&)
 {
-    return juce::Font(Typography::bold(12.0f));
+    return juce::Font(Typography::body(true));
 }
 
 juce::Font TramiLookAndFeel::getPopupMenuFont()
 {
-    return juce::Font(Typography::regular(14.5f));
+    return juce::Font(Typography::body(false));
 }
 
 void TramiLookAndFeel::getIdealPopupMenuItemSize(const juce::String& text, bool isSeparator,
@@ -166,7 +246,7 @@ void TramiLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& but
                                            bool shouldDrawButtonAsDown)
 {
     auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
-    constexpr float radius = 5.5f;
+    const float radius = (button.getHeight() <= 22) ? Style::kCompactRadius : Style::kControlRadius;
     const bool isToggled = button.getToggleState();
 
     auto nearColour = [](juce::Colour a, juce::Colour b) {
@@ -176,66 +256,8 @@ void TramiLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& but
     const bool isDefaultSurface = (nearColour(backgroundColour, Palette::surface) ||
                                    nearColour(backgroundColour, Palette::surface.brighter(0.04f)));
 
-    juce::Colour topCol;
-    juce::Colour botCol;
-    if (isDefaultSurface)
-    {
-        if (shouldDrawButtonAsDown)
-        {
-            topCol = Palette::tone(0xff232328);
-            botCol = Palette::tone(0xff2e2e34);
-        }
-        else if (isToggled)
-        {
-            topCol = Palette::tone(0xff38485a);
-            botCol = Palette::tone(0xff273442);
-        }
-        else if (shouldDrawButtonAsHighlighted)
-        {
-            topCol = Palette::tone(0xff4c4c54);
-            botCol = Palette::tone(0xff34343b);
-        }
-        else
-        {
-            topCol = Palette::tone(0xff424249);
-            botCol = Palette::tone(0xff2b2b31);
-        }
-    }
-    else
-    {
-        juce::Colour base = backgroundColour;
-        if (shouldDrawButtonAsDown)
-            base = base.darker(0.18f);
-        else if (shouldDrawButtonAsHighlighted)
-            base = base.brighter(0.14f);
-        topCol = base.brighter(0.14f);
-        botCol = base.darker(0.16f);
-    }
-
-    // Subtle drop shadow underneath button
-    g.setColour(juce::Colours::black.withAlpha(0.28f));
-    g.fillRoundedRectangle(bounds.translated(0.0f, 1.0f), radius);
-
-    // Brushed metallic vertical gradient fill
-    juce::ColourGradient grad(topCol, bounds.getX(), bounds.getY(),
-                              botCol, bounds.getX(), bounds.getBottom(), false);
-    g.setGradientFill(grad);
-    g.fillRoundedRectangle(bounds, radius);
-
-    // Delicate inner top specular highlight (GarageBand / macOS brushed bezel)
-    if (!shouldDrawButtonAsDown)
-    {
-        g.setColour(juce::Colours::white.withAlpha(shouldDrawButtonAsHighlighted ? 0.22f : 0.14f));
-        g.drawHorizontalLine(juce::roundToInt(bounds.getY() + 1.0f),
-                             bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
-    }
-
-    // Crisp dark outer border (or accent ring when toggled)
-    juce::Colour border = isToggled
-                              ? Palette::accent.withAlpha(0.85f)
-                              : (shouldDrawButtonAsHighlighted ? Palette::tone(0xff6a6a76) : Palette::tone(0xff141418));
-    g.setColour(border);
-    g.drawRoundedRectangle(bounds, radius, isToggled ? 1.3f : 1.0f);
+    Style::drawBevelControl(g, bounds, radius, backgroundColour, isDefaultSurface,
+                            isToggled, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
 }
 
 void TramiLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& button,
@@ -243,15 +265,15 @@ void TramiLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butto
 {
     const int h = button.getHeight();
     const int w = button.getWidth();
-    float fontSz = (h <= 20 || w <= 26) ? 10.5f : 12.0f;
-    auto font = juce::Font(Typography::bold(fontSz));
+    float fontSz = (h <= 22 || w <= 28) ? Typography::smallSize() : Typography::bodySize();
+    auto font = juce::Font(Typography::boldRaw(fontSz));
 
     const float textW = static_cast<float>(font.getStringWidth(button.getButtonText()));
     const float maxW = static_cast<float>(w) - 6.0f;
     if (textW > maxW && maxW > 10.0f)
     {
-        fontSz = std::max(8.0f, fontSz * (maxW / textW));
-        font = juce::Font(Typography::bold(fontSz));
+        fontSz = std::max(8.5f, fontSz * (maxW / textW));
+        font = juce::Font(Typography::boldRaw(fontSz));
     }
     g.setFont(font);
 
@@ -272,31 +294,11 @@ void TramiLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bo
                                     juce::ComboBox& box)
 {
     const auto bounds = juce::Rectangle<float>(0.5f, 0.5f, static_cast<float>(width) - 1.0f, static_cast<float>(height) - 1.0f);
-    constexpr float radius = 5.5f;
+    const float radius = (height <= 22) ? Style::kCompactRadius : Style::kControlRadius;
     const bool isHover = box.isMouseOver();
 
-    // Brushed metallic vertical bevel fill (matching toolbar & play bar buttons)
-    const juce::Colour topCol = isButtonDown ? Palette::tone(0xff222227)
-                              : isHover ? Palette::tone(0xff4a4a53)
-                                        : Palette::tone(0xff3e3e46);
-    const juce::Colour botCol = isButtonDown ? Palette::tone(0xff2c2c32)
-                              : isHover ? Palette::tone(0xff32323a)
-                                        : Palette::tone(0xff28282e);
-
-    juce::ColourGradient grad(topCol, bounds.getX(), bounds.getY(),
-                              botCol, bounds.getX(), bounds.getBottom(), false);
-    g.setGradientFill(grad);
-    g.fillRoundedRectangle(bounds, radius);
-
-    if (!isButtonDown)
-    {
-        g.setColour(juce::Colours::white.withAlpha(0.12f));
-        g.drawHorizontalLine(juce::roundToInt(bounds.getY() + 1.0f),
-                             bounds.getX() + radius * 0.7f, bounds.getRight() - radius * 0.7f);
-    }
-
-    g.setColour(isHover ? Palette::tone(0xff646470) : Palette::tone(0xff141418));
-    g.drawRoundedRectangle(bounds, radius, 1.0f);
+    Style::drawBevelControl(g, bounds, radius, Palette::surface, true,
+                            false, isHover, isButtonDown);
 
     // Compact crisp chevron arrow on the right
     const float arrowCx = static_cast<float>(width) - 11.0f;
@@ -347,7 +349,7 @@ void TramiLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b
 
     g.setColour(button.findColour(juce::ToggleButton::textColourId)
                     .withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.5f));
-    g.setFont(juce::Font(Typography::bold(12.0f)));
+    g.setFont(juce::Font(Typography::body(true)));
     const int textX = juce::roundToInt(boxX + boxSz + 6.0f);
     g.drawText(button.getButtonText(),
                textX, shouldDrawButtonAsDown ? 1 : 0,
@@ -445,14 +447,14 @@ void TramiLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text, 
     g.drawRoundedRectangle(r, 4.0f, 1.0f);
 
     g.setColour(findColour(juce::TooltipWindow::textColourId));
-    g.setFont(Typography::bold(11.5f));
+    g.setFont(Typography::small(true));
     g.drawFittedText(text, 8, 2, width - 16, height - 4, juce::Justification::centred, 1);
 }
 
 juce::Rectangle<int> TramiLookAndFeel::getTooltipBounds(const juce::String& text, juce::Point<int> screenPos,
                                                        juce::Rectangle<int> parentArea)
 {
-    const juce::Font font(Typography::bold(11.5f));
+    const juce::Font font(Typography::small(true));
     const int textW = juce::roundToInt(font.getStringWidthFloat(text));
     const int w = textW + 20;
     constexpr int h = 24;

@@ -405,7 +405,7 @@ void TrackHeaderList::rebuildFolderControls()
             const int fid = f.id;
 
             fc.nameLabel = std::make_unique<juce::Label>();
-            fc.nameLabel->setFont(Typography::bold(11.5f));
+            fc.nameLabel->setFont(Typography::label(true));
             fc.nameLabel->setColour(juce::Label::textColourId, Palette::text);
             fc.nameLabel->setColour(juce::Label::backgroundWhenEditingColourId, Palette::surface);
             fc.nameLabel->setColour(juce::Label::textWhenEditingColourId, Palette::text);
@@ -430,8 +430,6 @@ void TrackHeaderList::rebuildFolderControls()
             {
                 if (auto* p = song_.findPattern(patternId_))
                 {
-                    if (onPushUndo_)
-                        onPushUndo_();
                     const bool wantMute = btn->getToggleState();
                     for (int t = 0; t < static_cast<int>(p->tracks.size()); ++t)
                     {
@@ -451,8 +449,6 @@ void TrackHeaderList::rebuildFolderControls()
             {
                 if (auto* p = song_.findPattern(patternId_))
                 {
-                    if (onPushUndo_)
-                        onPushUndo_();
                     const bool wantSolo = btn->getToggleState();
                     for (int t = 0; t < static_cast<int>(p->tracks.size()); ++t)
                     {
@@ -968,7 +964,10 @@ void TrackHeaderList::updateFromModel()
             c.deleteButton->setColour(juce::TextButton::buttonOnColourId, Palette::danger.withAlpha(0.2f));
             c.deleteButton->setTooltip("Delete Track " + juce::String(t + 1));
             c.deleteButton->onClick = [this, t]() {
-                if (onDeleteTrack_)
+                const auto targets = targetTracksFor(t);
+                if (targets.size() > 1 && onDeleteTracks_)
+                    onDeleteTracks_(targets);
+                else if (onDeleteTrack_)
                     onDeleteTrack_(t);
             };
             addAndMakeVisible(c.deleteButton.get());
@@ -1618,7 +1617,7 @@ void TrackHeaderList::paint(juce::Graphics& g)
             g.setColour(fCol.withAlpha(0.45f));
             g.drawRoundedRectangle(pillRect, 4.0f, 0.9f);
             g.setColour(Palette::textDim);
-            g.setFont(Typography::bold(10.0f));
+            g.setFont(Typography::micro(true));
             g.drawText(juce::String(childCount), pillRect.toNearestInt(), juce::Justification::centred, false);
 
             // Highlight when dragging a track directly INTO this folder
@@ -2098,19 +2097,23 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         {
             m.addItem(4, "Duplicate Track");
         }
-        m.addItem(10, "Move Track Up", t > 0);
-        m.addItem(11, "Move Track Down", t < static_cast<int>(pat->tracks.size()) - 1);
+        const auto targets = targetTracksFor(t);
+        const bool multiSelected = targets.size() > 1;
+        const int selCount = static_cast<int>(targets.size());
+        const bool canMoveUp = !targets.empty() && targets.front() > 0;
+        const bool canMoveDown = !targets.empty() && targets.back() < static_cast<int>(pat->tracks.size()) - 1;
+        m.addItem(10, multiSelected ? ("Move " + juce::String(selCount) + " Tracks Up") : "Move Track Up", canMoveUp);
+        m.addItem(11, multiSelected ? ("Move " + juce::String(selCount) + " Tracks Down") : "Move Track Down", canMoveDown);
         m.addSeparator();
-        const auto folderTargets = targetTracksFor(t);
-        const juce::String createFolderTitle = (folderTargets.size() > 1)
-            ? ("Create Folder from Selected Tracks (" + juce::String(static_cast<int>(folderTargets.size())) + ")")
+        const juce::String createFolderTitle = multiSelected
+            ? ("Create Folder from Selected Tracks (" + juce::String(selCount) + ")")
             : "Create Folder from Track";
         m.addItem(50, createFolderTitle);
         m.addItem(51, "Create Empty Folder");
         if (track.folderId > 0)
             m.addItem(52, "Remove from Folder");
         m.addSeparator();
-        m.addItem(5, "Delete Track", pat->tracks.size() > 1);
+        m.addItem(5, multiSelected ? ("Delete " + juce::String(selCount) + " Tracks") : "Delete Track", pat->tracks.size() > 1);
 
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
                             juce::Rectangle<int>(e.getScreenX(), e.getScreenY(), 1, 1)),
@@ -2231,10 +2234,22 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                                         onTrackMidiRoutingChanged_(t);
                                 }
                             }
-                            else if (result == 10 && onMoveTrack_)
-                                onMoveTrack_(t, t - 1);
-                            else if (result == 11 && onMoveTrack_)
-                                onMoveTrack_(t, t + 1);
+                            else if (result == 10)
+                            {
+                                const auto moveTargets = targetTracksFor(t);
+                                if (moveTargets.size() > 1 && onMoveTracks_)
+                                    onMoveTracks_(moveTargets, -1, moveTargets.front() - 1);
+                                else if (onMoveTrack_)
+                                    onMoveTrack_(t, t - 1);
+                            }
+                            else if (result == 11)
+                            {
+                                const auto moveTargets = targetTracksFor(t);
+                                if (moveTargets.size() > 1 && onMoveTracks_)
+                                    onMoveTracks_(moveTargets, -1, moveTargets.back() + 2);
+                                else if (onMoveTrack_)
+                                    onMoveTrack_(t, t + 1);
+                            }
                             else if (result == 50)
                             {
                                 const auto targets = targetTracksFor(t);
@@ -2270,8 +2285,14 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                                 if (onFoldersChanged_)
                                     onFoldersChanged_();
                             }
-                            else if (result == 5 && onDeleteTrack_)
-                                onDeleteTrack_(t);
+                            else if (result == 5)
+                            {
+                                const auto delTargets = targetTracksFor(t);
+                                if (delTargets.size() > 1 && onDeleteTracks_)
+                                    onDeleteTracks_(delTargets);
+                                else if (onDeleteTrack_)
+                                    onDeleteTrack_(t);
+                            }
                         });
         return;
     }
@@ -2362,6 +2383,17 @@ void TrackHeaderList::mouseDrag(const juce::MouseEvent& e)
                         juce::Graphics g(dragImg);
                         g.setColour(Palette::accent);
                         g.drawRect(dragImg.getBounds().toFloat(), 1.5f);
+                        const auto dragTargets = targetTracksFor(t);
+                        if (dragTargets.size() > 1)
+                        {
+                            const juce::String badge = juce::String(static_cast<int>(dragTargets.size())) + " tracks";
+                            const auto badgeRect = juce::Rectangle<float>(static_cast<float>(dragImg.getWidth() - 74), 6.0f, 66.0f, 20.0f);
+                            g.setColour(Palette::accent);
+                            g.fillRoundedRectangle(badgeRect, 10.0f);
+                            g.setColour(Palette::onColour(Palette::accent));
+                            g.setFont(Typography::small(true));
+                            g.drawText(badge, badgeRect.toNearestInt(), juce::Justification::centred, false);
+                        }
                     }
                     const auto offset = trackBounds.getPosition() - e.getPosition();
                     container->startDragging(juce::var("pattern_track_drag:" + juce::String(t)),
@@ -2501,11 +2533,19 @@ void TrackHeaderList::itemDropped(const SourceDetails& dragSourceDetails)
         const auto* pat = song_.findPattern(patternId_);
         if (pat != nullptr && fromTrack >= 0 && fromTrack < static_cast<int>(pat->tracks.size()))
         {
+            const auto targets = targetTracksFor(fromTrack);
             if (onPushUndo_)
                 onPushUndo_();
             if (targetFolderId > 0)
                 song_.setTrackFolderCollapsed(patternId_, targetFolderId, false);
-            song_.setTrackFolder(patternId_, fromTrack, targetFolderId, insertIdx);
+            const auto newIndices = song_.movePatternTracks(patternId_, targets, targetFolderId, insertIdx);
+            if (!newIndices.empty())
+            {
+                std::unordered_set<int> newSel(newIndices.begin(), newIndices.end());
+                setSelectedTracks(newSel, newIndices.front());
+                if (onTracksSelected_)
+                    onTracksSelected_(selectedTracks_, newIndices.front());
+            }
             updateFromModel();
             if (onFoldersChanged_)
                 onFoldersChanged_();

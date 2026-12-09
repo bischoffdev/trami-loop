@@ -134,7 +134,7 @@ public:
                         ? Palette::text
                         : (floating_ ? Palette::accent.withAlpha(highlighted ? 1.0f : 0.85f)
                                      : (highlighted ? Palette::text.withAlpha(0.85f) : Palette::textDim)));
-        g.setFont(isVisuallyActive ? Typography::bold(11.5f) : Typography::regular(11.5f));
+        g.setFont(Typography::body(isVisuallyActive));
         const auto labelText = floating_ ? (getButtonText() + " " + juce::String::fromUTF8("\xe2\x86\x97"))
                                          : getButtonText();
         g.drawText(labelText, getLocalBounds(), juce::Justification::centred, false);
@@ -199,7 +199,7 @@ public:
             g.setColour(Palette::accent);
             g.drawRoundedRectangle(b, 7.0f, 1.8f);
             g.setColour(Palette::text);
-            g.setFont(Typography::bold(11.5f));
+            g.setFont(Typography::small(true));
             g.drawText(label_, getLocalBounds().reduced(10, 2), juce::Justification::centred, true);
             return;
         }

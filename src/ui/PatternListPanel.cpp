@@ -76,7 +76,7 @@ void PatternListPanel::updateFromModel()
 
         // Name label (editable on click or double-click)
         row.nameLabel = std::make_unique<juce::Label>("", p.name);
-        row.nameLabel->setFont(Typography::bold(12.5f));
+        row.nameLabel->setFont(Typography::body(true));
         row.nameLabel->setColour(juce::Label::textColourId, Palette::text);
         row.nameLabel->setEditable(false, true, false);
         row.nameLabel->setTooltip("Double-click to rename song");
@@ -100,7 +100,7 @@ void PatternListPanel::updateFromModel()
                                       " \xe2\x80\xa2 " + juce::String(p.tracks.size()) +
                                       (p.tracks.size() == 1 ? " Track" : " Tracks");
         row.infoLabel = std::make_unique<juce::Label>("", infoText);
-        row.infoLabel->setFont(Typography::regular(10.5f));
+        row.infoLabel->setFont(Typography::small(false));
         row.infoLabel->setColour(juce::Label::textColourId, Palette::textDim);
         row.infoLabel->setInterceptsMouseClicks(false, false);
         contentComp_->addAndMakeVisible(row.infoLabel.get());
@@ -315,11 +315,11 @@ void PatternListPanel::startPatternDrag(PatternId id, const juce::String& name)
         g.fillRoundedRectangle(15.0f, 15.0f, 7.0f, 7.0f, 1.5f);
 
         g.setColour(Palette::text);
-        g.setFont(Typography::bold(11.5f));
+        g.setFont(Typography::small(true));
         g.drawText(name, 26, 2, imgW - 30, 14, juce::Justification::centredLeft, true);
 
         g.setColour(Palette::textDim);
-        g.setFont(Typography::regular(10.0f));
+        g.setFont(Typography::micro(false));
         g.drawText(juce::String(bars) + (bars == 1 ? " Bar" : " Bars") + " \xe2\x80\xa2 " + juce::String(tracks) + " Trk",
                    26, 16, imgW - 30, 12, juce::Justification::centredLeft, true);
     }
