@@ -42,6 +42,12 @@ void MainWindow::restoreLastSessionLayout()
         container->restoreLastSessionLayout();
 }
 
+void MainWindow::saveLastSessionLayout()
+{
+    if (auto* container = dynamic_cast<MainContainer*>(getContentComponent()))
+        container->saveLastSessionLayout();
+}
+
 void MainWindow::requestQuitWithConfirmation()
 {
     if (auto* container = dynamic_cast<MainContainer*>(getContentComponent()))

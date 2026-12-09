@@ -6,8 +6,12 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -89,8 +93,11 @@ public:
     void processTrack(int trackIndex, float* left, float* right, int numSamples) noexcept override;
     void processMidiTrack(int trackIndex, const MidiBlockEvent* events, int numEvents,
                           float* left, float* right, int numSamples) noexcept override;
+    void processMidiTracksBatch(const MidiTrackJob* jobs, int numJobs) noexcept override;
     void processBus(int busIndex, float* left, float* right, int numSamples) noexcept override;
     void processMaster(float* left, float* right, int numSamples) noexcept override;
+    void updateTransport(bool isPlaying, double bpm, int timeSigNum, int timeSigDen,
+                         std::int64_t samplePosition, double ppqPosition, double sampleRate) noexcept override;
 
     int clipLatencySamples(std::uint32_t clipId) const noexcept override;
     int trackLatencySamples(int trackIndex) const noexcept override;
@@ -101,12 +108,65 @@ private:
     struct HostedSlot
     {
         std::string identifierString;
+        std::uint64_t trackRuntimeId = 0;
         bool bypassed = false;
         int latencySamples = 0;
         std::unique_ptr<juce::AudioPluginInstance> instance;
     };
 
+    struct TrackDspSlot
+    {
+        mutable juce::SpinLock lock;
+        HostedSlot instrument;
+        std::vector<HostedSlot> fxChain;
+        std::uint64_t runtimeId = 0;
+        std::atomic<int> cachedLatencySamples{0};
+        std::atomic<bool> hasActiveInstrument{false};
+        juce::AudioBuffer<float> scratchBuffer;
+        juce::MidiBuffer liveMidi;
+        juce::MidiBuffer emptyMidi;
+    };
+
     class EditorWindow;
+    class TramiPlayHead final : public juce::AudioPlayHead
+    {
+    public:
+        void update(bool isPlaying, double bpm, int tsNum, int tsDen,
+                    std::int64_t samplePos, double ppqPos, double sampleRate) noexcept
+        {
+            playing_.store(isPlaying, std::memory_order_relaxed);
+            bpm_.store(bpm, std::memory_order_relaxed);
+            tsNum_.store(tsNum, std::memory_order_relaxed);
+            tsDen_.store(tsDen, std::memory_order_relaxed);
+            samplePos_.store(samplePos, std::memory_order_relaxed);
+            ppqPos_.store(ppqPos, std::memory_order_relaxed);
+            sampleRate_.store(sampleRate, std::memory_order_relaxed);
+        }
+
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            const double sr = std::max(8000.0, sampleRate_.load(std::memory_order_relaxed));
+            const auto pos = samplePos_.load(std::memory_order_relaxed);
+            info.setIsPlaying(playing_.load(std::memory_order_relaxed));
+            info.setBpm(bpm_.load(std::memory_order_relaxed));
+            info.setTimeSignature(TimeSignature{tsNum_.load(std::memory_order_relaxed),
+                                                tsDen_.load(std::memory_order_relaxed)});
+            info.setTimeInSamples(pos);
+            info.setTimeInSeconds(static_cast<double>(pos) / sr);
+            info.setPpqPosition(ppqPos_.load(std::memory_order_relaxed));
+            return info;
+        }
+
+    private:
+        std::atomic<bool> playing_{false};
+        std::atomic<double> bpm_{120.0};
+        std::atomic<int> tsNum_{4};
+        std::atomic<int> tsDen_{4};
+        std::atomic<std::int64_t> samplePos_{0};
+        std::atomic<double> ppqPos_{0.0};
+        std::atomic<double> sampleRate_{44100.0};
+    };
 
     void loadPluginCache();
     void savePluginCache() const;
@@ -119,15 +179,22 @@ private:
                                            std::vector<std::unique_ptr<juce::AudioPluginInstance>>& newlyCreated);
     void syncMasterChain(const std::vector<PluginSlot>& modelChain);
     void syncBusChain(int busIndex, const std::vector<PluginSlot>& modelChain);
-    void syncTrackChain(int trackIndex, const std::vector<PluginSlot>& modelChain);
-    void syncTrackInstrument(int trackIndex, const std::optional<PluginSlot>& modelInst);
+    void syncTrackChain(int trackIndex, std::uint64_t trackRuntimeId, const std::vector<PluginSlot>& modelChain);
+    void syncTrackInstrument(int trackIndex, std::uint64_t trackRuntimeId, const std::optional<PluginSlot>& modelInst);
     void syncClipChain(std::uint32_t clipId, const std::vector<PluginSlot>& modelChain);
     bool openInstanceEditor(juce::AudioPluginInstance* instance, const std::string& pluginKey, bool toggleIfOpen);
     static juce::File thumbnailFileForKey(const std::string& identifierString);
     void captureChainStates(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static void syncChainLatencies(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static int computeChainLatency(const std::vector<HostedSlot>& chain) noexcept;
+    void updateTrackCachedState(TrackDspSlot& ts) noexcept;
     void processChain(std::vector<HostedSlot>& chain, float* left, float* right, int numSamples) noexcept;
+    void processChainWithScratch(std::vector<HostedSlot>& chain, juce::AudioBuffer<float>& scratch,
+                                 juce::MidiBuffer& emptyMidi, float* left, float* right, int numSamples) noexcept;
+    void startMidiWorkers();
+    void stopMidiWorkers();
+    void midiWorkerLoop();
+    void runMidiJob(const MidiTrackJob& job) noexcept;
 
     juce::AudioPluginFormatManager formatManager_;
     juce::KnownPluginList knownPlugins_;
@@ -137,15 +204,25 @@ private:
 
     mutable juce::SpinLock audioLock_;
     std::unordered_map<std::uint32_t, std::vector<HostedSlot>> clipChains_;
-    std::unordered_map<int, std::vector<HostedSlot>> trackChains_;
+    std::array<TrackDspSlot, kTracksPerPattern> tracks_;
     std::unordered_map<int, std::vector<HostedSlot>> busChains_;
-    std::unordered_map<int, HostedSlot> trackInstruments_;
     std::vector<HostedSlot> masterChain_;
 
     // Pre-allocated scratch buffer for AudioPluginInstance::processBlock (no allocations on audio thread)
     juce::AudioBuffer<float> scratchBuffer_;
     juce::MidiBuffer emptyMidi_;
-    juce::MidiBuffer liveMidi_;
+    TramiPlayHead playHead_;
+
+    // Persistent worker pool for parallel multi-track MIDI instrument rendering
+    std::vector<std::thread> midiWorkers_;
+    std::mutex workerWakeMutex_;
+    std::condition_variable workerWakeCv_;
+    bool workersStop_ = false;
+    std::uint64_t workerGeneration_ = 0;
+    const MidiTrackJob* activeBatchJobs_ = nullptr;
+    int activeBatchCount_ = 0;
+    std::atomic<int> nextBatchJob_{0};
+    std::atomic<int> completedBatchJobs_{0};
 
     std::vector<std::unique_ptr<EditorWindow>> openEditors_;
     mutable std::unordered_map<std::string, juce::Image> thumbnailCache_;

@@ -145,6 +145,7 @@ private:
 #endif
 
     LayoutManager layoutManager_;
+    bool lastSessionSaved_ = false;
     std::unique_ptr<PatternView> patternView_;
     std::unique_ptr<TransportBar> transportBar_;
     std::unique_ptr<VirtualMidiKeyboardWindow> virtualKeyboardWindow_;

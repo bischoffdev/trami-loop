@@ -23,6 +23,7 @@ struct ViewLayout
 {
     juce::String name;
     juce::Rectangle<int> mainWindowBounds;
+    bool mainWindowFullScreen = false;
     bool dockVisible = true;
     bool leftDockVisible = true;
     bool rightDockVisible = true;

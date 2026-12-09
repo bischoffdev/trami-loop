@@ -36,14 +36,36 @@ struct RecordedMidiEvent
 class AudioPluginProcessor
 {
 public:
+    struct MidiTrackJob
+    {
+        int trackIndex = 0;
+        const MidiBlockEvent* events = nullptr;
+        int numEvents = 0;
+        float* left = nullptr;
+        float* right = nullptr;
+        int numSamples = 0;
+    };
+
     virtual ~AudioPluginProcessor() = default;
     virtual void processClip(std::uint32_t clipId, float* left, float* right, int numSamples) noexcept = 0;
     virtual void processTrack(int trackIndex, float* left, float* right, int numSamples) noexcept = 0;
     virtual void processMidiTrack(int /*trackIndex*/,
                                   const MidiBlockEvent* /*events*/, int /*numEvents*/,
                                   float* /*left*/, float* /*right*/, int /*numSamples*/) noexcept {}
+    /// Batch MIDI track processing hook. Implementations may execute independent tracks in parallel
+    /// across worker threads; default falls back to sequential `processMidiTrack()`.
+    virtual void processMidiTracksBatch(const MidiTrackJob* jobs, int numJobs) noexcept
+    {
+        for (int i = 0; i < numJobs; ++i)
+            processMidiTrack(jobs[i].trackIndex, jobs[i].events, jobs[i].numEvents,
+                             jobs[i].left, jobs[i].right, jobs[i].numSamples);
+    }
     virtual void processBus(int /*busIndex*/, float* /*left*/, float* /*right*/, int /*numSamples*/) noexcept {}
     virtual void processMaster(float* left, float* right, int numSamples) noexcept = 0;
+
+    /// Lock-free transport update called each audio block so hosted VST3/AU plugins receive live PlayHead info.
+    virtual void updateTransport(bool /*isPlaying*/, double /*bpm*/, int /*timeSigNum*/, int /*timeSigDen*/,
+                                 std::int64_t /*samplePosition*/, double /*ppqPosition*/, double /*sampleRate*/) noexcept {}
 
     /// Latency reported by hosted plugin chains (in samples) for Plugin Delay Compensation (PDC).
     virtual int clipLatencySamples(std::uint32_t /*clipId*/) const noexcept { return 0; }
@@ -61,6 +83,7 @@ class Sequencer
 {
 public:
     Sequencer(SnapshotExchange& exchange, double sampleRate);
+    void setSampleRate(double sr) noexcept { sampleRate_ = std::max(8000.0, sr); }
     ~Sequencer();
 
     Sequencer(const Sequencer&) = delete;
@@ -178,6 +201,8 @@ public:
     // --- Live MIDI Recording (message thread control, wait-free audio capture) ---
     void startMidiRecording(int targetTrack) noexcept;
     std::vector<RecordedMidiEvent> peekRecordedMidiEvents() const;
+    /// Drains captured MIDI events without stopping active recording (used for live loop overdub).
+    std::vector<RecordedMidiEvent> drainRecordedMidiEvents();
     std::vector<RecordedMidiEvent> stopMidiRecording();
     bool isMidiRecording() const noexcept { return midiRecordingActive_.load(std::memory_order_relaxed); }
 
@@ -285,6 +310,7 @@ private:
     void updateAllVoiceGains() noexcept;
 
     SnapshotExchange& exchange_;
+    double sampleRate_ = 44100.0;
     PlaybackSnapshot* current_ = nullptr;
     std::array<PlaybackSnapshot*, kMaxRetiring> retiringSnapshots_{};
 
@@ -424,6 +450,7 @@ private:
     std::unique_ptr<ScratchBuffers> scratch_;
     std::array<std::atomic<float>, kMaxTracks> trackPeakL_{};
     std::array<std::atomic<float>, kMaxTracks> trackPeakR_{};
+    std::array<bool, kMaxTracks> midiTrackSilenced_{};
     std::array<std::atomic<float>, kMaxBuses> busPeakL_{};
     std::array<std::atomic<float>, kMaxBuses> busPeakR_{};
     std::atomic<AudioPluginProcessor*> pluginProcessor_{nullptr};
@@ -435,6 +462,14 @@ private:
     std::array<RecordedMidiEvent, kRecordedMidiCapacity> recordedMidiRing_{};
     std::atomic<std::size_t> recordedMidiWrite_{0};
     std::atomic<std::size_t> recordedMidiRead_{0};
+
+    struct HeldPreRollNote
+    {
+        std::uint8_t status = 0;
+        std::uint8_t velocity = 0;
+    };
+    std::array<HeldPreRollNote, 128> recPreRollHeld_{};
+    bool wasMidiRecActive_ = false;
     std::atomic<bool> midiRecordingActive_{false};
     std::atomic<int> midiRecordTargetTrack_{-1};
     std::atomic<int> selectedTrack_{-1};

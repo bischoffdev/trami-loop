@@ -163,8 +163,11 @@ std::optional<PatternId> Song::duplicatePattern(PatternId id)
     copy.id = patternIds_.next();
     copy.name += " copy";
     for (auto& track : copy.tracks)
+    {
+        track.runtimeId = nextTrackRuntimeId();
         for (auto& clip : track.clips)
             clip.id = clipIds_.next();
+    }
 
     patterns_.push_back(std::move(copy));
     return patterns_.back().id;
@@ -1439,6 +1442,7 @@ int Song::duplicateTrackInPattern(PatternId patternId, int trackIndex, bool shar
         return -1;
 
     PatternTrack newTrack = pattern->tracks[static_cast<std::size_t>(trackIndex)];
+    newTrack.runtimeId = nextTrackRuntimeId();
     for (auto& clip : newTrack.clips)
         clip.id = clipIds_.next();
 

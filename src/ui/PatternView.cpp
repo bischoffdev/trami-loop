@@ -13,14 +13,15 @@ namespace trami
 
 class ZoomScrollBar final : public juce::Component, public juce::SettableTooltipClient
 {
-public:
-    explicit ZoomScrollBar(bool isHorizontal)
-        : isHorizontal_(isHorizontal)
+  public:
+    explicit ZoomScrollBar(bool isHorizontal) : isHorizontal_(isHorizontal)
     {
         setOpaque(true);
-        setTooltip(isHorizontal_
-                       ? "Drag bar to scroll horizontally | Drag left/right ends to zoom time | Double-click to reset zoom"
-                       : "Drag bar to scroll vertically | Drag top/bottom ends to zoom track height | Double-click to reset zoom");
+        setTooltip(
+            isHorizontal_
+                ? "Drag bar to scroll horizontally | Drag left/right ends to zoom time | Double-click to reset zoom"
+                : "Drag bar to scroll vertically | Drag top/bottom ends to zoom track height | Double-click to reset "
+                  "zoom");
     }
 
     void setRange(double startFrac, double visibleFrac)
@@ -144,7 +145,8 @@ public:
 
         if (dragMode_ == DragMode::MoveThumb)
         {
-            const double nextStart = std::clamp(dragStartFrac_ + deltaFrac, 0.0, std::max(0.0, 1.0 - dragStartVisFrac_));
+            const double nextStart =
+                std::clamp(dragStartFrac_ + deltaFrac, 0.0, std::max(0.0, 1.0 - dragStartVisFrac_));
             if (onScroll)
                 onScroll(nextStart);
         }
@@ -158,8 +160,8 @@ public:
         }
         else if (dragMode_ == DragMode::ResizeEnd)
         {
-            const double newEnd = std::clamp(dragStartFrac_ + dragStartVisFrac_ + deltaFrac,
-                                             std::min(1.0, dragStartFrac_ + 0.02), 1.0);
+            const double newEnd =
+                std::clamp(dragStartFrac_ + dragStartVisFrac_ + deltaFrac, std::min(1.0, dragStartFrac_ + 0.02), 1.0);
             const double newVis = std::clamp(newEnd - dragStartFrac_, 0.02, 1.0);
             if (onZoomRange)
                 onZoomRange(dragStartFrac_, newVis);
@@ -178,7 +180,7 @@ public:
             onResetZoom();
     }
 
-private:
+  private:
     enum class DragMode
     {
         None,
@@ -198,12 +200,13 @@ private:
             const float rawW = static_cast<float>(visibleFrac_) * w;
             const float thumbW = std::clamp(rawW, std::min(minThumbLen, w), w);
             const float maxStart = std::max(0.0f, w - thumbW);
-            const float x = (rawW >= minThumbLen)
-                                ? std::clamp(static_cast<float>(startFrac_) * w, 0.0f, maxStart)
-                                : ((visibleFrac_ < 0.999)
-                                       ? std::clamp(static_cast<float>(startFrac_ / std::max(1e-6, 1.0 - visibleFrac_)) * maxStart,
-                                                    0.0f, maxStart)
-                                       : 0.0f);
+            const float x =
+                (rawW >= minThumbLen)
+                    ? std::clamp(static_cast<float>(startFrac_) * w, 0.0f, maxStart)
+                    : ((visibleFrac_ < 0.999)
+                           ? std::clamp(static_cast<float>(startFrac_ / std::max(1e-6, 1.0 - visibleFrac_)) * maxStart,
+                                        0.0f, maxStart)
+                           : 0.0f);
             return {x + 1.0f, 2.0f, std::max(12.0f, thumbW - 2.0f), std::max(6.0f, h - 4.0f)};
         }
         else
@@ -211,12 +214,13 @@ private:
             const float rawH = static_cast<float>(visibleFrac_) * h;
             const float thumbH = std::clamp(rawH, std::min(minThumbLen, h), h);
             const float maxStart = std::max(0.0f, h - thumbH);
-            const float y = (rawH >= minThumbLen)
-                                ? std::clamp(static_cast<float>(startFrac_) * h, 0.0f, maxStart)
-                                : ((visibleFrac_ < 0.999)
-                                       ? std::clamp(static_cast<float>(startFrac_ / std::max(1e-6, 1.0 - visibleFrac_)) * maxStart,
-                                                    0.0f, maxStart)
-                                       : 0.0f);
+            const float y =
+                (rawH >= minThumbLen)
+                    ? std::clamp(static_cast<float>(startFrac_) * h, 0.0f, maxStart)
+                    : ((visibleFrac_ < 0.999)
+                           ? std::clamp(static_cast<float>(startFrac_ / std::max(1e-6, 1.0 - visibleFrac_)) * maxStart,
+                                        0.0f, maxStart)
+                           : 0.0f);
             return {2.0f, y + 1.0f, std::max(6.0f, w - 4.0f), std::max(12.0f, thumbH - 2.0f)};
         }
     }
@@ -259,8 +263,7 @@ private:
 class PatternView::SyncViewport : public juce::Viewport
 {
   public:
-    SyncViewport()
-        : hZoomBar_(true), vZoomBar_(false)
+    SyncViewport() : hZoomBar_(true), vZoomBar_(false)
     {
         setScrollBarThickness(StudioOneZoomCorner::kThickness);
         setScrollBarsShown(false, false, true, true); // wheel scroll active; custom zoom-edge scrollbars rendered below
@@ -307,7 +310,8 @@ class PatternView::SyncViewport : public juce::Viewport
         const int w = getWidth();
         const int h = getHeight();
 
-        vZoomBar_.setBounds(w - T, PatternGrid::kRulerHeight, T, std::max(0, h - PatternGrid::kRulerHeight - totalSize));
+        vZoomBar_.setBounds(w - T, PatternGrid::kRulerHeight, T,
+                            std::max(0, h - PatternGrid::kRulerHeight - totalSize));
         hZoomBar_.setBounds(0, h - T, std::max(0, w - totalSize), T);
         zoomCorner_.setBounds(w - totalSize, h - totalSize, totalSize, totalSize);
         syncZoomBars();
@@ -418,8 +422,8 @@ class PatternView::PatternRuler : public juce::Component, public juce::TooltipCl
         {
             const auto mods = juce::ModifierKeys::currentModifiers;
             auto src = juce::Desktop::getInstance().getMainMouseSource();
-            juce::MouseEvent synthetic(src, lastDragLocalPos_.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                       this, this, juce::Time::getCurrentTime(), lastDragLocalPos_.toFloat(),
+            juce::MouseEvent synthetic(src, lastDragLocalPos_.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, this, this,
+                                       juce::Time::getCurrentTime(), lastDragLocalPos_.toFloat(),
                                        juce::Time::getCurrentTime(), 1, false);
             grid_.mouseDrag(toGridEvent(synthetic));
             repaint();
@@ -514,13 +518,11 @@ class PatternView::MasterBusLane : public juce::Component
 
     MasterBusLane(Song& song, AudioEngine& engine, PatternGrid& grid, std::function<PatternId()> getPatternId,
                   std::function<void()> onMasterFx, std::function<void()> onMasterFxBypass,
-                  std::function<void()> onAutomationChanged,
-                  std::function<void()> onPushUndo,
+                  std::function<void()> onAutomationChanged, std::function<void()> onPushUndo,
                   std::function<void(bool)> onMuteAll, std::function<void(bool)> onSoloAll)
         : song_(song), engine_(engine), grid_(grid), getPatternId_(std::move(getPatternId)),
           onMasterFx_(std::move(onMasterFx)), onMasterFxBypass_(std::move(onMasterFxBypass)),
-          onAutomationChanged_(std::move(onAutomationChanged)),
-          onPushUndo_(std::move(onPushUndo)),
+          onAutomationChanged_(std::move(onAutomationChanged)), onPushUndo_(std::move(onPushUndo)),
           onMuteAll_(std::move(onMuteAll)), onSoloAll_(std::move(onSoloAll))
     {
         setOpaque(true);
@@ -622,7 +624,8 @@ class PatternView::MasterBusLane : public juce::Component
             if (raw == "-inf" || raw == "inf" || raw == "mute" || raw == "off")
                 vol = 0.0f;
             else if (raw.endsWith("%"))
-                vol = std::clamp(static_cast<float>(raw.dropLastCharacters(1).trim().getDoubleValue() / 100.0), 0.0f, 2.0f);
+                vol = std::clamp(static_cast<float>(raw.dropLastCharacters(1).trim().getDoubleValue() / 100.0), 0.0f,
+                                 2.0f);
             else if (raw.isNotEmpty())
             {
                 juce::String cleaned = raw.endsWith("db") ? raw.dropLastCharacters(2).trim() : raw;
@@ -671,8 +674,10 @@ class PatternView::MasterBusLane : public juce::Component
     {
         float nextL = std::max(l, peakL_ * 0.82f);
         float nextR = std::max(r, peakR_ * 0.82f);
-        if (nextL < 0.001f) nextL = 0.0f;
-        if (nextR < 0.001f) nextR = 0.0f;
+        if (nextL < 0.001f)
+            nextL = 0.0f;
+        if (nextR < 0.001f)
+            nextR = 0.0f;
 
         // Peak-hold tracker (holds ~0.8s at 30Hz then gently decays)
         auto updateHold = [](float level, float& hold, int& holdTicks) -> bool
@@ -690,7 +695,8 @@ class PatternView::MasterBusLane : public juce::Component
             else
             {
                 hold *= 0.92f;
-                if (hold < 0.002f) hold = 0.0f;
+                if (hold < 0.002f)
+                    hold = 0.0f;
             }
             return std::abs(hold - prev) > 1e-5f;
         };
@@ -698,8 +704,8 @@ class PatternView::MasterBusLane : public juce::Component
         const bool holdChangedR = updateHold(nextR, holdR_, holdTicksR_);
 
         const bool nextClip = clipped;
-        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f ||
-            holdChangedL || holdChangedR || nextClip != clipped_)
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f || holdChangedL || holdChangedR ||
+            nextClip != clipped_)
         {
             peakL_ = nextL;
             peakR_ = nextR;
@@ -744,10 +750,10 @@ class PatternView::MasterBusLane : public juce::Component
         bool allSoloed = false;
         if (pat != nullptr && !pat->tracks.empty())
         {
-            allMuted = std::all_of(pat->tracks.begin(), pat->tracks.end(),
-                                   [](const PatternTrack& t) { return t.muted; });
-            allSoloed = std::all_of(pat->tracks.begin(), pat->tracks.end(),
-                                    [](const PatternTrack& t) { return t.solo; });
+            allMuted =
+                std::all_of(pat->tracks.begin(), pat->tracks.end(), [](const PatternTrack& t) { return t.muted; });
+            allSoloed =
+                std::all_of(pat->tracks.begin(), pat->tracks.end(), [](const PatternTrack& t) { return t.solo; });
         }
         muteAllButton_.setToggleState(allMuted, juce::dontSendNotification);
         soloAllButton_.setToggleState(allSoloed, juce::dontSendNotification);
@@ -807,7 +813,8 @@ class PatternView::MasterBusLane : public juce::Component
 
             g.setColour(Palette::tone(0xfff4f4f8));
             g.setFont(Typography::body(true));
-            g.drawText("Master", kStripWidth + 8, 4, std::max(40, headerWidth_ - kStripWidth - 92), 20, juce::Justification::centredLeft, true);
+            g.drawText("Master", kStripWidth + 8, 4, std::max(40, headerWidth_ - kStripWidth - 92), 20,
+                       juce::Justification::centredLeft, true);
 
             // Live Stereo Peak Meter + Latched CLIP indicator along bottom of Master Header
             constexpr float clipW = 30.0f;
@@ -851,7 +858,8 @@ class PatternView::MasterBusLane : public juce::Component
             drawChan(meterY + chanH + gapH, peakR_, holdR_);
 
             // Latched CLIP LED pill (click to reset)
-            const auto clipRect = juce::Rectangle<float>(meterX + meterW + clipGap, meterY - 1.5f, clipW, troughH + 1.0f);
+            const auto clipRect =
+                juce::Rectangle<float>(meterX + meterW + clipGap, meterY - 1.5f, clipW, troughH + 1.0f);
             if (clipped_)
             {
                 g.setColour(juce::Colour(0xffef4444).withAlpha(0.35f));
@@ -903,8 +911,7 @@ class PatternView::MasterBusLane : public juce::Component
         {
             const int firstBar =
                 std::max(0, static_cast<int>(std::floor(static_cast<double>(scrollX_) / (stepW * spb))));
-            const int lastBar =
-                static_cast<int>(std::ceil(static_cast<double>(scrollX_ + laneW) / (stepW * spb)));
+            const int lastBar = static_cast<int>(std::ceil(static_cast<double>(scrollX_ + laneW) / (stepW * spb)));
             for (int bar = firstBar; bar <= lastBar; ++bar)
             {
                 const int bx0 = laneX + grid_.stepToX(static_cast<double>(bar * spb)) - scrollX_;
@@ -1216,7 +1223,8 @@ class PatternView::ResizeSplitter final : public juce::Component, public juce::S
         g.fillRect(r);
 
         // Subtle centered grip dots / pill
-        g.setColour(isDragging_ ? Palette::accent : (isHovered_ ? Palette::tone(0xffb4b4c2) : Palette::tone(0xff52525e)));
+        g.setColour(isDragging_ ? Palette::accent
+                                : (isHovered_ ? Palette::tone(0xffb4b4c2) : Palette::tone(0xff52525e)));
         const float cx = r.getCentreX();
         const float cy = r.getCentreY();
         if (isVertical_)
@@ -1276,11 +1284,15 @@ class PatternView::ResizeSplitter final : public juce::Component, public juce::S
 
 class PatternView::EdgeDockOpenButton final : public juce::Button
 {
-public:
-    enum class Edge { Left, Right, Bottom };
+  public:
+    enum class Edge
+    {
+        Left,
+        Right,
+        Bottom
+    };
 
-    EdgeDockOpenButton(Edge edge, const juce::String& tooltip)
-        : juce::Button("EdgeDockOpen"), edge_(edge)
+    EdgeDockOpenButton(Edge edge, const juce::String& tooltip) : juce::Button("EdgeDockOpen"), edge_(edge)
     {
         setTooltip(tooltip);
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
@@ -1339,12 +1351,13 @@ public:
         {
             const juce::String joined = labels_.joinIntoString("  |  ");
             juce::Graphics::ScopedSaveState ss(g);
-            g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, cx, b.getCentreY() + 10.0f));
+            g.addTransform(
+                juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi, cx, b.getCentreY() + 10.0f));
             g.setFont(Typography::bold(11.0f));
             g.setColour((highlighted || externalHighlight_) ? Palette::text : Palette::textDim);
             const int span = std::max(80, getHeight() - 40);
-            g.drawText(joined, static_cast<int>(cx) - span / 2, static_cast<int>(b.getCentreY() + 10.0f) - 10,
-                       span, 20, juce::Justification::centred, true);
+            g.drawText(joined, static_cast<int>(cx) - span / 2, static_cast<int>(b.getCentreY() + 10.0f) - 10, span, 20,
+                       juce::Justification::centred, true);
         }
 
         if (externalHighlight_)
@@ -1365,7 +1378,7 @@ public:
         }
     }
 
-private:
+  private:
     Edge edge_;
     juce::StringArray labels_;
     bool externalHighlight_ = false;
@@ -1414,11 +1427,19 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
 
     // Per-dock reopen buttons (sleek vector chevron strips along the edge when collapsed)
     leftDockOpenBtn_ = std::make_unique<EdgeDockOpenButton>(EdgeDockOpenButton::Edge::Left, "Open Left Dock");
-    leftDockOpenBtn_->onClick = [this]() { showLeftDock_ = true; resized(); };
+    leftDockOpenBtn_->onClick = [this]()
+    {
+        showLeftDock_ = true;
+        resized();
+    };
     addChildComponent(leftDockOpenBtn_.get());
 
     rightDockOpenBtn_ = std::make_unique<EdgeDockOpenButton>(EdgeDockOpenButton::Edge::Right, "Open Right Dock");
-    rightDockOpenBtn_->onClick = [this]() { showRightDock_ = true; resized(); };
+    rightDockOpenBtn_->onClick = [this]()
+    {
+        showRightDock_ = true;
+        resized();
+    };
     addChildComponent(rightDockOpenBtn_.get());
 
     bottomDockOpenBtn_ = std::make_unique<EdgeDockOpenButton>(EdgeDockOpenButton::Edge::Bottom, "Open Bottom Dock (B)");
@@ -1482,8 +1503,10 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
                            {
                                if (safeThis == nullptr)
                                    return;
-                               if (res == 1)      safeThis->addTrack();
-                               else if (res == 2) safeThis->addMidiTrack();
+                               if (res == 1)
+                                   safeThis->addTrack();
+                               else if (res == 2)
+                                   safeThis->addMidiTrack();
                                else if (res == 3 && safeThis->trackHeaders_ != nullptr)
                                    safeThis->trackHeaders_->createEmptyFolder();
                            });
@@ -1526,29 +1549,34 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
                                    safeThis->song_.setAutoCrossfadeEnabled(on);
                                    safeThis->syncToolbarTogglesFromSong();
                                    safeThis->publishSnapshotQuick();
-                                   if (safeThis->grid_ != nullptr) safeThis->grid_->repaint();
-                                   if (safeThis->onShowToast_) safeThis->onShowToast_(on ? "Auto-Crossfade: ON" : "Auto-Crossfade: OFF");
+                                   if (safeThis->grid_ != nullptr)
+                                       safeThis->grid_->repaint();
+                                   if (safeThis->onShowToast_)
+                                       safeThis->onShowToast_(on ? "Auto-Crossfade: ON" : "Auto-Crossfade: OFF");
                                }
                                else if (res == 2)
                                {
                                    const bool on = !safeThis->song_.envelopeLockEnabled();
                                    safeThis->song_.setEnvelopeLockEnabled(on);
                                    safeThis->syncToolbarTogglesFromSong();
-                                   if (safeThis->onShowToast_) safeThis->onShowToast_(on ? "Envelope Lock: ON" : "Envelope Lock: OFF");
+                                   if (safeThis->onShowToast_)
+                                       safeThis->onShowToast_(on ? "Envelope Lock: ON" : "Envelope Lock: OFF");
                                }
                                else if (res == 3)
                                {
                                    const bool on = !safeThis->song_.rippleEditEnabled();
                                    safeThis->song_.setRippleEditEnabled(on);
                                    safeThis->syncToolbarTogglesFromSong();
-                                   if (safeThis->onShowToast_) safeThis->onShowToast_(on ? "Ripple Edit: ON" : "Ripple Edit: OFF");
+                                   if (safeThis->onShowToast_)
+                                       safeThis->onShowToast_(on ? "Ripple Edit: ON" : "Ripple Edit: OFF");
                                }
                                else if (res >= 10 && res < 16)
                                {
                                    static constexpr double kVals[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
                                    const double v = kVals[res - 10];
                                    safeThis->waveScaleSlider_.setValue(v, juce::sendNotificationSync);
-                                   if (safeThis->onShowToast_) safeThis->onShowToast_("Waveform Scale: " + juce::String(v, 1) + "x");
+                                   if (safeThis->onShowToast_)
+                                       safeThis->onShowToast_("Waveform Scale: " + juce::String(v, 1) + "x");
                                }
                            });
     };
@@ -1698,19 +1726,14 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     dockPanel_->explorer().setOnAddToNewTrack([this](const juce::String& filePath, SampleKind kind)
                                               { importAndAssignToTrack(filePath, -1, 0, false, kind); });
-    dockPanel_->pianoRoll().setOnPushUndo([this]()
-    {
-        if (onPushUndo_)
-            onPushUndo_();
-    });
-    dockPanel_->onCollapseRequested = [this]()
-    {
-        setDockVisible(false);
-    };
-    dockPanel_->onRevealRequested = [this]()
-    {
-        setDockVisible(true);
-    };
+    dockPanel_->pianoRoll().setOnPushUndo(
+        [this]()
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+        });
+    dockPanel_->onCollapseRequested = [this]() { setDockVisible(false); };
+    dockPanel_->onRevealRequested = [this]() { setDockVisible(true); };
     dockPanel_->onLeftCollapseRequested = [this]()
     {
         showLeftDock_ = false;
@@ -1731,10 +1754,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         showRightDock_ = true;
         resized();
     };
-    dockPanel_->onAllTabsDetached = [this]()
-    {
-        setDockVisible(false);
-    };
+    dockPanel_->onAllTabsDetached = [this]() { setDockVisible(false); };
     dockPanel_->onDockStateChanged = [this]()
     {
         resized();
@@ -1763,10 +1783,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             dockPanel_->mixer().refreshFromModel();
         publishSnapshotQuick();
     };
-    dockPanel_->pianoRoll().onSeekRequested = [this](int step)
-    {
-        playheadSeekRequested(step);
-    };
+    dockPanel_->pianoRoll().onSeekRequested = [this](int step) { playheadSeekRequested(step); };
     dockPanel_->mixer().onTrackMixChanged = [this](int track)
     {
         if (const auto* pat = song_.findPattern(currentPattern_))
@@ -1791,9 +1808,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     dockPanel_->mixer().onTrackFxClicked = [this](int track) { openTrackFxDialog(track); };
     dockPanel_->mixer().onTrackFxBypass = [this](int track) { toggleTrackFxBypass(track); };
     dockPanel_->mixer().onTrackInstrumentClicked = [this](int track, bool forcePicker)
-    {
-        openTrackInstrumentPicker(track, forcePicker);
-    };
+    { openTrackInstrumentPicker(track, forcePicker); };
     dockPanel_->mixer().onFxChainModified = [this]()
     {
         if (onPushUndo_)
@@ -1920,7 +1935,8 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             return;
         if (onPushUndo_)
             onPushUndo_();
-        const bool allBypassed = std::all_of(chain.begin(), chain.end(), [](const PluginSlot& s) { return s.bypassed; });
+        const bool allBypassed =
+            std::all_of(chain.begin(), chain.end(), [](const PluginSlot& s) { return s.bypassed; });
         for (auto& s : chain)
             s.bypassed = !allBypassed;
         engine_.pluginHost().syncFromPattern(*pat);
@@ -2016,6 +2032,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             publishSnapshotQuick();
         });
     trackHeaders_->setOnAddTrack([this]() { addTrack(); });
+    trackHeaders_->setOnAddMidiTrack([this]() { addMidiTrack(); });
     trackHeaders_->setOnTrackTypeChanged([this](int track, SampleKind newKind) { setTrackKind(track, newKind); });
     trackHeaders_->setOnTrackRenamed(
         [this](int, const std::string&)
@@ -2029,22 +2046,22 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     trackHeaders_->setOnDuplicateTrack([this](int track) { duplicateTrack(track, false); });
     trackHeaders_->setOnDuplicateTrackShared([this](int track) { duplicateTrack(track, true); });
-    trackHeaders_->setOnTrackMidiRoutingChanged([this](int /*track*/)
-    {
-        if (auto* pat = song_.findPattern(currentPattern_))
-            engine_.pluginHost().syncFromPattern(*pat);
-        syncAllTrackMixes();
-        if (dockPanel_ != nullptr)
-            dockPanel_->refreshFromModel();
-        publishSnapshotQuick();
-        republish();
-    });
+    trackHeaders_->setOnTrackMidiRoutingChanged(
+        [this](int /*track*/)
+        {
+            if (auto* pat = song_.findPattern(currentPattern_))
+                engine_.pluginHost().syncFromPattern(*pat);
+            syncAllTrackMixes();
+            if (dockPanel_ != nullptr)
+                dockPanel_->refreshFromModel();
+            publishSnapshotQuick();
+            republish();
+        });
     trackHeaders_->setOnDeleteTrack([this](int track) { deleteTrack(track); });
     trackHeaders_->setOnDeleteTracks([this](const std::vector<int>& tracks) { deleteTracks(tracks); });
     trackHeaders_->setOnMoveTrack([this](int from, int to) { moveTrack(from, to); });
-    trackHeaders_->setOnMoveTracks([this](const std::vector<int>& tracks, int targetFolderId, int insertIdx) {
-        moveTracks(tracks, targetFolderId, insertIdx);
-    });
+    trackHeaders_->setOnMoveTracks([this](const std::vector<int>& tracks, int targetFolderId, int insertIdx)
+                                   { moveTracks(tracks, targetFolderId, insertIdx); });
     trackHeaders_->setOnTrackProperties(
         [this](int track)
         {
@@ -2054,7 +2071,8 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         });
     trackHeaders_->setOnTrackFx([this](int track) { openTrackFxDialog(track); });
     trackHeaders_->setOnTrackFxBypass([this](int track) { toggleTrackFxBypass(track); });
-    trackHeaders_->setOnTrackInstrument([this](int track, bool forcePicker) { openTrackInstrumentPicker(track, forcePicker); });
+    trackHeaders_->setOnTrackInstrument([this](int track, bool forcePicker)
+                                        { openTrackInstrumentPicker(track, forcePicker); });
     trackHeaders_->setOnTrackColorChanged(
         [this]()
         {
@@ -2065,27 +2083,30 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             if (dockPanel_ != nullptr)
                 dockPanel_->refreshFromModel();
         });
-    trackHeaders_->setOnPushUndo([this]()
-    {
-        if (onPushUndo_)
-            onPushUndo_();
-    });
+    trackHeaders_->setOnPushUndo(
+        [this]()
+        {
+            if (onPushUndo_)
+                onPushUndo_();
+        });
     trackHeaders_->setInputChannelNamesProvider([this]() { return engine_.inputChannelNames(); });
     trackHeaders_->setInputDeviceNameProvider([this]() { return engine_.inputDeviceName(); });
-    trackHeaders_->setOnOpenAudioSettings([this]()
-    {
-        if (onOpenAudioSettings_)
-            onOpenAudioSettings_();
-    });
-    trackHeaders_->setTrackPeakProvider([this](int track) -> std::pair<float, float>
-    {
-        if (const auto* pat = song_.findPattern(currentPattern_))
+    trackHeaders_->setOnOpenAudioSettings(
+        [this]()
         {
-            if (track >= 0 && track < static_cast<int>(pat->tracks.size()))
-                return engine_.trackMeterLevels(pat->tracks[static_cast<std::size_t>(track)], track);
-        }
-        return engine_.sequencer().trackPeakLevels(track);
-    });
+            if (onOpenAudioSettings_)
+                onOpenAudioSettings_();
+        });
+    trackHeaders_->setTrackPeakProvider(
+        [this](int track) -> std::pair<float, float>
+        {
+            if (const auto* pat = song_.findPattern(currentPattern_))
+            {
+                if (track >= 0 && track < static_cast<int>(pat->tracks.size()))
+                    return engine_.trackMeterLevels(pat->tracks[static_cast<std::size_t>(track)], track);
+            }
+            return engine_.sequencer().trackPeakLevels(track);
+        });
     trackHeaders_->setOnTracksSelected(
         [this](const std::unordered_set<int>& tracks, int primary)
         {
@@ -2109,6 +2130,9 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
                                     { fileDroppedOnTrack(filePath, track); });
     trackHeaders_->setOnFoldersChanged([this]()
     {
+        if (const auto* pat = song_.findPattern(currentPattern_))
+            engine_.pluginHost().syncFromPattern(*pat);
+        syncAllTrackMixes();
         if (dockPanel_ != nullptr)
             dockPanel_->refreshFromModel();
         if (grid_ != nullptr)
@@ -2157,9 +2181,11 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             dockPanel_->setTabHighlighted(BottomDockPanel::Tab::Explorer, hovered);
             const auto zone = dockPanel_->tabZone(BottomDockPanel::Tab::Explorer);
             if (leftDockOpenBtn_ != nullptr)
-                leftDockOpenBtn_->setExternalHighlight(hovered && zone == BottomDockPanel::DockZone::Left && !showLeftDock_);
+                leftDockOpenBtn_->setExternalHighlight(hovered && zone == BottomDockPanel::DockZone::Left &&
+                                                       !showLeftDock_);
             if (rightDockOpenBtn_ != nullptr)
-                rightDockOpenBtn_->setExternalHighlight(hovered && zone == BottomDockPanel::DockZone::Right && !showRightDock_);
+                rightDockOpenBtn_->setExternalHighlight(hovered && zone == BottomDockPanel::DockZone::Right &&
+                                                        !showRightDock_);
         }
     };
     grid_->onOnboardingExplorerClicked = [this]()
@@ -2167,8 +2193,10 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         if (dockPanel_ != nullptr)
         {
             dockPanel_->setTabHighlighted(BottomDockPanel::Tab::Explorer, false);
-            if (leftDockOpenBtn_ != nullptr) leftDockOpenBtn_->setExternalHighlight(false);
-            if (rightDockOpenBtn_ != nullptr) rightDockOpenBtn_->setExternalHighlight(false);
+            if (leftDockOpenBtn_ != nullptr)
+                leftDockOpenBtn_->setExternalHighlight(false);
+            if (rightDockOpenBtn_ != nullptr)
+                rightDockOpenBtn_->setExternalHighlight(false);
             dockPanel_->revealTab(BottomDockPanel::Tab::Explorer);
             resized();
         }
@@ -2218,8 +2246,9 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         const int viewW = std::max(40, gridViewport_->getViewWidth());
         const double desiredTotalW = static_cast<double>(viewW) / std::clamp(newVisFrac, 0.02, 1.0);
         const double desiredStepW = desiredTotalW / static_cast<double>(totalSteps);
-        const float targetZoomX = std::clamp(static_cast<float>(desiredStepW / static_cast<double>(PatternGrid::kDefaultStepWidth)),
-                                             StudioOneZoomCorner::kMinZoomX, StudioOneZoomCorner::kMaxZoomX);
+        const float targetZoomX =
+            std::clamp(static_cast<float>(desiredStepW / static_cast<double>(PatternGrid::kDefaultStepWidth)),
+                       StudioOneZoomCorner::kMinZoomX, StudioOneZoomCorner::kMaxZoomX);
         const double anchorStep = newStartFrac * static_cast<double>(totalSteps);
         applyZoomAtStep(targetZoomX, anchorStep, 0);
         gridViewport_->syncZoomBars();
@@ -2242,8 +2271,8 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
         const int viewH = std::max(40, gridViewport_->getViewHeight());
         const double desiredTotalH = static_cast<double>(viewH) / std::clamp(newVisFrac, 0.05, 1.0);
         const double desiredTrackH = (desiredTotalH - PatternGrid::kRulerHeight) / static_cast<double>(numTracks + 1);
-        const float targetZoomY = std::clamp(static_cast<float>(desiredTrackH / static_cast<double>(PatternGrid::kDefaultTrackHeight)),
-                                             1.0f, 2.5f);
+        const float targetZoomY = std::clamp(
+            static_cast<float>(desiredTrackH / static_cast<double>(PatternGrid::kDefaultTrackHeight)), 1.0f, 2.5f);
         zoomY_ = targetZoomY;
         song_.setPatternZoom(zoomX_, zoomY_);
         gridViewport_->zoomCorner().setZoomLevels(zoomX_, zoomY_);
@@ -2427,8 +2456,7 @@ PatternView::~PatternView()
 void PatternView::setPattern(PatternId patternId, bool forceReload)
 {
     const bool isSamePattern = !forceReload && (currentPattern_ == patternId);
-    const auto savedViewPos =
-        (gridViewport_ != nullptr) ? gridViewport_->getViewPosition() : juce::Point<int>{0, 0};
+    const auto savedViewPos = (gridViewport_ != nullptr) ? gridViewport_->getViewPosition() : juce::Point<int>{0, 0};
 
     currentPattern_ = patternId;
     activeBank_.clear();
@@ -2575,8 +2603,8 @@ void PatternView::clipFxBypassRequested(ClipId clipId)
     if (clip == nullptr || clip->fxChain.empty())
         return;
 
-    const bool allBypassed = std::all_of(clip->fxChain.begin(), clip->fxChain.end(),
-                                         [](const PluginSlot& s) { return s.bypassed; });
+    const bool allBypassed =
+        std::all_of(clip->fxChain.begin(), clip->fxChain.end(), [](const PluginSlot& s) { return s.bypassed; });
     auto nextChain = clip->fxChain;
     for (auto& s : nextChain)
         s.bypassed = !allBypassed;
@@ -2605,8 +2633,8 @@ void PatternView::toggleTrackFxBypass(int track)
     if (trk.fxChain.empty())
         return;
 
-    const bool allBypassed = std::all_of(trk.fxChain.begin(), trk.fxChain.end(),
-                                         [](const PluginSlot& s) { return s.bypassed; });
+    const bool allBypassed =
+        std::all_of(trk.fxChain.begin(), trk.fxChain.end(), [](const PluginSlot& s) { return s.bypassed; });
     auto nextChain = trk.fxChain;
     for (auto& s : nextChain)
         s.bypassed = !allBypassed;
@@ -2882,11 +2910,11 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
     // If an instrument is already loaded (own or shared) and Shift wasn't held, open/toggle its native GUI
     if (!forcePicker)
     {
-        const int hostIdx = (trk.instrumentTargetTrack >= 0 &&
-                             trk.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
-                             trk.instrumentTargetTrack != track)
-                                ? trk.instrumentTargetTrack
-                                : track;
+        const int hostIdx =
+            (trk.instrumentTargetTrack >= 0 && trk.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
+             trk.instrumentTargetTrack != track)
+                ? trk.instrumentTargetTrack
+                : track;
         if (pat->tracks[static_cast<std::size_t>(hostIdx)].instrument.has_value())
         {
             if (engine_.pluginHost().openInstrumentEditor(hostIdx, true))
@@ -2905,18 +2933,17 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
         {
             PluginPickerPopover::SharedHostOption opt;
             opt.trackIndex = t;
-            opt.label = "T" + juce::String(t + 1) + ": " +
-                        juce::String::fromUTF8(other.instrument->name.c_str());
+            opt.label = "T" + juce::String(t + 1) + ": " + juce::String::fromUTF8(other.instrument->name.c_str());
             opt.active = (trk.instrumentTargetTrack == t);
             sharedHosts.push_back(std::move(opt));
         }
     }
 
-    const int activeHostIdx = (trk.instrumentTargetTrack >= 0 &&
-                               trk.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
-                               trk.instrumentTargetTrack != track)
-                                  ? trk.instrumentTargetTrack
-                                  : track;
+    const int activeHostIdx =
+        (trk.instrumentTargetTrack >= 0 && trk.instrumentTargetTrack < static_cast<int>(pat->tracks.size()) &&
+         trk.instrumentTargetTrack != track)
+            ? trk.instrumentTargetTrack
+            : track;
     const bool hasInst = pat->tracks[static_cast<std::size_t>(activeHostIdx)].instrument.has_value();
     const std::string currentId = (trk.instrument.has_value()) ? trk.instrument->identifierString : std::string{};
 
@@ -3001,17 +3028,18 @@ void PatternView::openTrackInstrumentPicker(int track, bool forcePicker)
         safeThis->engine_.pluginHost().scanDefaultPluginPaths();
         if (safeThis->onShowToast_)
             safeThis->onShowToast_("Plugin scan complete (" +
-                                   juce::String(safeThis->engine_.pluginHost().availableInstrumentPlugins().size()) + " instruments)");
+                                   juce::String(safeThis->engine_.pluginHost().availableInstrumentPlugins().size()) +
+                                   " instruments)");
     };
 
     const juce::String title = "MIDI Instrument - Track " + juce::String(track + 1);
-    auto picker = std::make_unique<PluginPickerPopover>(
-        engine_.pluginHost(), PluginPickerPopover::Mode::Instruments,
-        title, currentId, hasInst, std::move(sharedHosts), std::move(cbs));
+    auto picker =
+        std::make_unique<PluginPickerPopover>(engine_.pluginHost(), PluginPickerPopover::Mode::Instruments, title,
+                                              currentId, hasInst, std::move(sharedHosts), std::move(cbs));
 
     const auto mouseScreen = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().toInt();
-    juce::CallOutBox::launchAsynchronously(
-        std::move(picker), juce::Rectangle<int>(mouseScreen.x, mouseScreen.y, 1, 1), nullptr);
+    juce::CallOutBox::launchAsynchronously(std::move(picker), juce::Rectangle<int>(mouseScreen.x, mouseScreen.y, 1, 1),
+                                           nullptr);
 }
 
 void PatternView::duplicateTrack(int track, bool shareInstrument)
@@ -3047,6 +3075,8 @@ void PatternView::deleteTracks(const std::vector<int>& tracks)
 {
     if (tracks.empty())
         return;
+    if (auto* pat = song_.findPattern(currentPattern_))
+        engine_.pluginHost().captureStatesIntoPattern(*pat);
     if (onPushUndo_)
         onPushUndo_();
     if (song_.removeTracksFromPattern(currentPattern_, tracks))
@@ -3054,6 +3084,7 @@ void PatternView::deleteTracks(const std::vector<int>& tracks)
         autoAdjustPatternLength();
         if (const auto* pat = song_.findPattern(currentPattern_))
         {
+            engine_.pluginHost().syncFromPattern(*pat);
             const int maxIdx = std::max(0, static_cast<int>(pat->tracks.size()) - 1);
             const int fallback = std::clamp(*std::min_element(tracks.begin(), tracks.end()), 0, maxIdx);
             trackHeaders_->setSelectedTrack(fallback);
@@ -3077,6 +3108,8 @@ void PatternView::moveTrack(int from, int to)
         onPushUndo_();
     if (song_.movePatternTrack(currentPattern_, from, to))
     {
+        if (const auto* pat = song_.findPattern(currentPattern_))
+            engine_.pluginHost().syncFromPattern(*pat);
         trackHeaders_->setSelectedTrack(to);
         if (dockPanel_ != nullptr)
             dockPanel_->selectTracks(trackHeaders_->selectedTracks(), to);
@@ -3100,6 +3133,8 @@ void PatternView::moveTracks(const std::vector<int>& tracks, int targetFolderId,
     const auto newIndices = song_.movePatternTracks(currentPattern_, tracks, targetFolderId, insertAtTrackIndex);
     if (!newIndices.empty())
     {
+        if (const auto* pat = song_.findPattern(currentPattern_))
+            engine_.pluginHost().syncFromPattern(*pat);
         std::unordered_set<int> newSel(newIndices.begin(), newIndices.end());
         trackHeaders_->setSelectedTracks(newSel, newIndices.front());
         if (dockPanel_ != nullptr)
@@ -3309,6 +3344,9 @@ void PatternView::toggleRecording()
 
     if (rec.state() == RecordState::Idle)
     {
+        const bool alreadyPlaying = seq.isPlaying();
+        punchedInWhilePlaying_ = alreadyPlaying;
+
         const Timing timing(song_.bpm(), engine_.sampleRate(), song_.swing());
         const double samplesPerStep = timing.samplesPerStep();
         const auto* pat = song_.findPattern(currentPattern_);
@@ -3316,11 +3354,13 @@ void PatternView::toggleRecording()
         const double rawStep = (samplesPerStep > 0.0) ? (static_cast<double>(seq.position()) / samplesPerStep) : 0.0;
         recordStartStep_ = std::fmod(std::max(0.0, rawStep), static_cast<double>(std::max(1, totalSteps)));
 
-        const bool usePreCount = rec.isPreCountEnabled();
+        // When punching in while playback is already running, skip pre-count and start recording immediately
+        const bool usePreCount = !alreadyPlaying && rec.isPreCountEnabled();
         const int beatsInBar = std::max(1, song_.timeSigNumerator());
         const double samplesPerQuarter = (60.0 / std::max(20.0, song_.bpm())) * engine_.sampleRate();
-        const int beatSamples = std::max(
-            1, static_cast<int>(std::llround(samplesPerQuarter * (4.0 / static_cast<double>(song_.timeSigDenominator())))));
+        const int beatSamples =
+            std::max(1, static_cast<int>(
+                            std::llround(samplesPerQuarter * (4.0 / static_cast<double>(song_.timeSigDenominator())))));
         const int countInSamples = usePreCount ? (beatSamples * beatsInBar) : 0;
 
         int recInputChannel = 0;
@@ -3375,7 +3415,12 @@ void PatternView::toggleRecording()
         if (isRecordingMidi_)
         {
             midiRecLastStep_ = recordStartStep_;
-            midiRecHasPlayed_ = false;
+            midiRecPrevStep_ = -1.0;
+            midiRecHasPlayed_ = alreadyPlaying;
+            midiRecPreWrapFlushed_ = false;
+            midiRecUndoPushed_ = false;
+            midiRecAnyCommitted_ = false;
+            midiRecPendingEvents_.clear();
             publishSnapshotQuick();
             seq.startMidiRecording(armedTrackIdx);
             // Reuse AudioRecorder state machine for pre-count clicks and TransportBar REC indicator;
@@ -3384,49 +3429,303 @@ void PatternView::toggleRecording()
         }
         else
         {
-            rec.start(countInSamples, engine_.recordingLatencySamples(),
-                      [this](AudioData recorded)
-                      {
-                          juce::MessageManager::callAsync([this, audio = std::move(recorded)]() mutable
-                                                          { onRecordFinished(std::move(audio)); });
-                      },
-                      recInputChannel, recStereo, usePreCount ? beatSamples : 0);
+            rec.start(
+                countInSamples, engine_.recordingLatencySamples(),
+                [this](AudioData recorded)
+                {
+                    juce::MessageManager::callAsync([this, audio = std::move(recorded)]() mutable
+                                                    { onRecordFinished(std::move(audio)); });
+                },
+                recInputChannel, recStereo, usePreCount ? beatSamples : 0);
         }
 
-        if (!usePreCount)
+        if (!usePreCount && !alreadyPlaying)
             seq.requestPlaying(true);
 
         if (onShowToast_)
         {
-            const juce::String preStr = usePreCount
-                ? (", " + juce::String(beatsInBar) + "-beat pre-count")
-                : juce::String();
+            const juce::String preStr =
+                usePreCount ? (", " + juce::String(beatsInBar) + "-beat pre-count") : juce::String();
+            const juce::String actionPrefix = alreadyPlaying ? "Punched in: " : "";
             if (isRecordingMidi_)
             {
-                onShowToast_("Recording MIDI on Track " + juce::String(std::max(0, armedTrackIdx) + 1) + preStr + "...");
+                onShowToast_(actionPrefix + "Recording MIDI on Track " + juce::String(std::max(0, armedTrackIdx) + 1) +
+                             preStr + "...");
             }
             else
             {
-                const juce::String modeStr = recStereo
-                    ? ("In " + juce::String(recInputChannel + 1) + "+" + juce::String(recInputChannel + 2) + " Stereo")
-                    : ("In " + juce::String(recInputChannel + 1) + " Mono");
-                onShowToast_("Recording Track " + juce::String(std::max(0, armedTrackIdx) + 1) +
-                             " (" + modeStr + preStr + ")...");
+                const juce::String modeStr = recStereo ? ("In " + juce::String(recInputChannel + 1) + "+" +
+                                                          juce::String(recInputChannel + 2) + " Stereo")
+                                                       : ("In " + juce::String(recInputChannel + 1) + " Mono");
+                onShowToast_(actionPrefix + "Recording Track " + juce::String(std::max(0, armedTrackIdx) + 1) + " (" +
+                             modeStr + preStr + ")...");
             }
         }
     }
     else
     {
         const bool wasMidi = isRecordingMidi_;
+        const bool keepPlaying = punchedInWhilePlaying_ && seq.isPlaying();
+        punchedInWhilePlaying_ = false;
         rec.stop();
-        seq.requestPlaying(false);
+        if (!keepPlaying)
+            seq.requestPlaying(false);
         if (wasMidi)
             finishMidiRecording();
         recordTargetTrack_ = -1;
         if (grid_ != nullptr)
             grid_->clearLiveRecordingPreview();
         if (onShowToast_ && !wasMidi)
-            onShowToast_("Recording stopped");
+            onShowToast_(keepPlaying ? "Punched out (playback continuing)" : "Recording stopped");
+    }
+}
+
+ClipId PatternView::commitRecordedMidiToTrack(int targetTrack, double rangeStartStep, double rangeEndStep,
+                                              const std::vector<MidiNote>& notes, const std::vector<MidiCCEvent>& ccs,
+                                              bool& outOverdubbed)
+{
+    outOverdubbed = false;
+    const auto* pat = song_.findPattern(currentPattern_);
+    if (pat == nullptr || targetTrack < 0 || targetTrack >= static_cast<int>(pat->tracks.size()) ||
+        !pat->tracks[static_cast<std::size_t>(targetTrack)].isMidi())
+        return {};
+
+    if (notes.empty() && ccs.empty())
+        return {};
+
+    const int spb = std::max(1, song_.stepsPerBar());
+    const double clipLenSteps = std::max(static_cast<double>(spb),
+                                         std::ceil(std::max(0.25, rangeEndStep - rangeStartStep) / static_cast<double>(spb)) *
+                                             static_cast<double>(spb));
+    const double clipEndStep = rangeStartStep + clipLenSteps;
+    if (clipEndStep > static_cast<double>(pat->lengthSteps()))
+    {
+        const int neededBars =
+            std::max(pat->lengthBars + 1, static_cast<int>(std::ceil(clipEndStep / static_cast<double>(spb))));
+        patternLengthExtensionRequested(neededBars);
+    }
+
+    if (!midiRecUndoPushed_ && onPushUndo_)
+    {
+        onPushUndo_();
+        midiRecUndoPushed_ = true;
+    }
+
+    ClipId resultClipId;
+
+    // Check for existing MIDI clips on this track that overlap the recorded range -> overdub / merge!
+    std::vector<Clip> overlappingClips;
+    if (const auto* freshPat = song_.findPattern(currentPattern_);
+        freshPat != nullptr && targetTrack >= 0 && targetTrack < static_cast<int>(freshPat->tracks.size()))
+    {
+        for (const auto& existing : freshPat->tracks[static_cast<std::size_t>(targetTrack)].clips)
+        {
+            if (!existing.isMidi())
+                continue;
+            const double exStart = existing.startStep;
+            const double exEnd = existing.startStep + std::max(0.25, existing.lengthSteps);
+            if (exStart < clipEndStep - 1e-6 && exEnd > rangeStartStep + 1e-6)
+                overlappingClips.push_back(existing);
+        }
+    }
+
+    if (!overlappingClips.empty())
+    {
+        std::sort(overlappingClips.begin(), overlappingClips.end(),
+                  [](const Clip& a, const Clip& b) { return a.startStep < b.startStep; });
+
+        double mergedStart = rangeStartStep;
+        double mergedEnd = clipEndStep;
+        for (const auto& ex : overlappingClips)
+        {
+            mergedStart = std::min(mergedStart, ex.startStep);
+            mergedEnd = std::max(mergedEnd, ex.startStep + std::max(0.25, ex.lengthSteps));
+        }
+
+        std::vector<MidiNote> mergedNotes;
+        std::vector<MidiCCEvent> mergedCCs;
+        for (const auto& ex : overlappingClips)
+        {
+            const double shift = ex.startStep - mergedStart;
+            for (auto n : ex.midiNotes)
+            {
+                n.startStep = std::max(0.0, n.startStep - ex.offsetSteps + shift);
+                mergedNotes.push_back(n);
+            }
+            for (auto cc : ex.midiCC)
+            {
+                cc.step = std::max(0.0, cc.step - ex.offsetSteps + shift);
+                mergedCCs.push_back(cc);
+            }
+        }
+
+        const double recShift = rangeStartStep - mergedStart;
+        for (auto n : notes)
+        {
+            n.startStep = std::max(0.0, n.startStep + recShift);
+            mergedNotes.push_back(n);
+        }
+        for (auto cc : ccs)
+        {
+            cc.step = std::max(0.0, cc.step + recShift);
+            mergedCCs.push_back(cc);
+        }
+
+        std::sort(mergedNotes.begin(), mergedNotes.end(),
+                  [](const MidiNote& a, const MidiNote& b) { return a.startStep < b.startStep; });
+        std::sort(mergedCCs.begin(), mergedCCs.end(),
+                  [](const MidiCCEvent& a, const MidiCCEvent& b) { return a.step < b.step; });
+
+        const ClipId keepId = overlappingClips.front().id;
+        for (std::size_t i = 1; i < overlappingClips.size(); ++i)
+            song_.removeClip(currentPattern_, overlappingClips[i].id);
+
+        song_.resizeClip(currentPattern_, keepId, mergedStart,
+                         std::max(static_cast<double>(spb), mergedEnd - mergedStart), 0.0);
+        song_.setClipMidiNotes(currentPattern_, keepId, std::move(mergedNotes));
+        song_.setClipMidiCC(currentPattern_, keepId, std::move(mergedCCs));
+        resultClipId = keepId;
+        outOverdubbed = true;
+    }
+    else if (auto newClipId = song_.placeMidiClip(currentPattern_, targetTrack, rangeStartStep, clipLenSteps))
+    {
+        song_.setClipMidiNotes(currentPattern_, *newClipId, notes);
+        if (!ccs.empty())
+            song_.setClipMidiCC(currentPattern_, *newClipId, ccs);
+        resultClipId = *newClipId;
+    }
+
+    if (resultClipId.isValid())
+        midiRecAnyCommitted_ = true;
+    return resultClipId;
+}
+
+void PatternView::flushMidiLoopRecordingPass(double currentStep, double samplesPerStep,
+                                             double effectiveLoopStart, double effectiveLoopEnd, bool didWrap)
+{
+    if (!isRecordingMidi_ || recordTargetTrack_ < 0)
+        return;
+
+    auto fresh = engine_.sequencer().drainRecordedMidiEvents();
+    midiRecPendingEvents_.insert(midiRecPendingEvents_.end(), fresh.begin(), fresh.end());
+
+    std::vector<RecordedMidiEvent> passEvents;
+    std::vector<RecordedMidiEvent> carryEvents;
+
+    if (didWrap)
+    {
+        // Split any events that arrived after the audio thread wrapped back to effectiveLoopStart
+        bool seenWrap = false;
+        double prevEvStep = -1.0;
+        for (const auto& ev : midiRecPendingEvents_)
+        {
+            const double evStep = static_cast<double>(ev.samplePosition) / samplesPerStep;
+            if (!seenWrap)
+            {
+                if ((prevEvStep >= 0.0 && evStep < prevEvStep - 0.5) ||
+                    (midiRecPrevStep_ >= 0.0 && evStep < midiRecPrevStep_ - 0.5 && evStep < effectiveLoopStart + 2.0))
+                {
+                    seenWrap = true;
+                }
+            }
+            if (seenWrap)
+                carryEvents.push_back(ev);
+            else
+                passEvents.push_back(ev);
+            prevEvStep = evStep;
+        }
+    }
+    else
+    {
+        passEvents = std::move(midiRecPendingEvents_);
+    }
+
+    struct PendingNote
+    {
+        int note;
+        int channel;
+        std::uint8_t vel;
+        double startStep;
+        RecordedMidiEvent origEvent;
+    };
+    std::vector<PendingNote> held;
+    std::vector<MidiNote> notes;
+    std::vector<MidiCCEvent> ccs;
+    double maxRelEnd = 0.0;
+
+    for (const auto& ev : passEvents)
+    {
+        const double absStep = static_cast<double>(ev.samplePosition) / samplesPerStep;
+        const double relStep = std::max(0.0, absStep - recordStartStep_);
+        const std::uint8_t type = ev.status & 0xF0;
+        const int ch = (ev.status & 0x0F) + 1;
+
+        if (type == 0x90 && ev.data2 > 0)
+        {
+            held.push_back({ev.data1, ch, ev.data2, relStep, ev});
+        }
+        else if (type == 0x80 || (type == 0x90 && ev.data2 == 0))
+        {
+            for (auto it = held.begin(); it != held.end(); ++it)
+            {
+                if (it->note == ev.data1 && it->channel == ch)
+                {
+                    const double dur = std::max(0.25, relStep - it->startStep);
+                    notes.push_back({static_cast<std::uint8_t>(it->note), it->vel,
+                                     static_cast<std::uint8_t>(it->channel), it->startStep, dur});
+                    maxRelEnd = std::max(maxRelEnd, it->startStep + dur);
+                    held.erase(it);
+                    break;
+                }
+            }
+        }
+        else if (type == 0xB0)
+        {
+            ccs.push_back({ev.data1, ev.data2, static_cast<std::uint8_t>(ch), relStep});
+            maxRelEnd = std::max(maxRelEnd, relStep + 0.25);
+        }
+    }
+
+    if (didWrap)
+    {
+        // Close any notes still held across the loop wrap at effectiveLoopEnd
+        const double relLoopEnd = std::max(maxRelEnd, effectiveLoopEnd - recordStartStep_);
+        for (const auto& h : held)
+        {
+            const double dur = std::max(0.25, relLoopEnd - h.startStep);
+            notes.push_back({static_cast<std::uint8_t>(h.note), h.vel,
+                             static_cast<std::uint8_t>(h.channel), h.startStep, dur});
+            maxRelEnd = std::max(maxRelEnd, h.startStep + dur);
+        }
+        midiRecPendingEvents_ = std::move(carryEvents);
+    }
+    else
+    {
+        // Pre-wrap flush: keep still-held NoteOns pending so their upcoming NoteOff closes them cleanly
+        midiRecPendingEvents_.clear();
+        for (const auto& h : held)
+            midiRecPendingEvents_.push_back(h.origEvent);
+    }
+
+    if (!notes.empty() || !ccs.empty())
+    {
+        bool overdubbed = false;
+        const double rangeEnd = std::max(effectiveLoopEnd, recordStartStep_ + maxRelEnd);
+        const ClipId committed = commitRecordedMidiToTrack(recordTargetTrack_, recordStartStep_, rangeEnd, notes, ccs, overdubbed);
+        if (committed.isValid())
+        {
+            publishSnapshotQuick();
+            if (grid_ != nullptr)
+                grid_->repaint();
+            if (dockPanel_ != nullptr)
+                dockPanel_->pianoRoll().refreshFromModel();
+        }
+    }
+
+    if (didWrap)
+    {
+        recordStartStep_ = effectiveLoopStart;
+        midiRecLastStep_ = currentStep;
     }
 }
 
@@ -3439,18 +3738,46 @@ void PatternView::finishMidiRecording()
     const int targetTrack = recordTargetTrack_;
     recordTargetTrack_ = -1;
     auto events = engine_.sequencer().stopMidiRecording();
+    if (!midiRecPendingEvents_.empty())
+    {
+        midiRecPendingEvents_.insert(midiRecPendingEvents_.end(), events.begin(), events.end());
+        events = std::move(midiRecPendingEvents_);
+        midiRecPendingEvents_.clear();
+    }
+    midiRecPrevStep_ = -1.0;
+    midiRecPreWrapFlushed_ = false;
+
     if (grid_ != nullptr)
         grid_->clearLiveRecordingPreview();
 
     const auto* pat = song_.findPattern(currentPattern_);
     if (pat == nullptr || targetTrack < 0 || targetTrack >= static_cast<int>(pat->tracks.size()) ||
         !pat->tracks[static_cast<std::size_t>(targetTrack)].isMidi())
+    {
+        midiRecUndoPushed_ = false;
+        midiRecAnyCommitted_ = false;
         return;
+    }
 
     if (events.empty())
     {
-        if (onShowToast_)
+        const bool hadPreviousPasses = midiRecAnyCommitted_;
+        midiRecUndoPushed_ = false;
+        midiRecAnyCommitted_ = false;
+        if (hadPreviousPasses)
+        {
+            if (trackHeaders_ != nullptr)
+                trackHeaders_->updateFromModel();
+            autoAdjustPatternLength();
+            publishSnapshotQuick();
+            republish();
+            if (onShowToast_)
+                onShowToast_("Recorded MIDI loop on Track " + juce::String(targetTrack + 1));
+        }
+        else if (onShowToast_)
+        {
             onShowToast_("MIDI recording stopped (no notes recorded)");
+        }
         return;
     }
 
@@ -3461,7 +3788,13 @@ void PatternView::finishMidiRecording()
 
     std::vector<MidiNote> notes;
     std::vector<MidiCCEvent> ccs;
-    struct PendingNote { int note; int channel; std::uint8_t vel; double startStep; };
+    struct PendingNote
+    {
+        int note;
+        int channel;
+        std::uint8_t vel;
+        double startStep;
+    };
     std::vector<PendingNote> held;
 
     double maxRelEnd = 0.0;
@@ -3503,116 +3836,29 @@ void PatternView::finishMidiRecording()
     for (const auto& h : held)
     {
         const double dur = std::max(0.25, relStopStep - h.startStep);
-        notes.push_back({static_cast<std::uint8_t>(h.note), h.vel,
-                         static_cast<std::uint8_t>(h.channel), h.startStep, dur});
+        notes.push_back(
+            {static_cast<std::uint8_t>(h.note), h.vel, static_cast<std::uint8_t>(h.channel), h.startStep, dur});
         maxRelEnd = std::max(maxRelEnd, h.startStep + dur);
     }
 
     if (notes.empty() && ccs.empty())
     {
+        const bool hadPreviousPasses = midiRecAnyCommitted_;
+        midiRecUndoPushed_ = false;
+        midiRecAnyCommitted_ = false;
         if (onShowToast_)
-            onShowToast_("MIDI recording stopped (no notes recorded)");
+            onShowToast_(hadPreviousPasses ? ("Recorded MIDI loop on Track " + juce::String(targetTrack + 1))
+                                           : "MIDI recording stopped (no notes recorded)");
         return;
     }
 
-    const int spb = std::max(1, song_.stepsPerBar());
-    const double clipLenSteps = std::max(static_cast<double>(spb),
-                                         std::ceil(maxRelEnd / static_cast<double>(spb)) * static_cast<double>(spb));
-    const double clipEndStep = recordStartStep_ + clipLenSteps;
-    if (clipEndStep > static_cast<double>(pat->lengthSteps()))
-    {
-        const int neededBars = std::max(pat->lengthBars + 1,
-                                        static_cast<int>(std::ceil(clipEndStep / static_cast<double>(spb))));
-        patternLengthExtensionRequested(neededBars);
-    }
-
-    if (onPushUndo_)
-        onPushUndo_();
-
     const int recordedNoteCount = static_cast<int>(notes.size());
     bool overdubbed = false;
-    ClipId resultClipId;
+    const ClipId resultClipId =
+        commitRecordedMidiToTrack(targetTrack, recordStartStep_, recordStartStep_ + maxRelEnd, notes, ccs, overdubbed);
 
-    // Check for existing MIDI clips on this track that overlap the recorded range -> overdub / merge!
-    std::vector<Clip> overlappingClips;
-    if (const auto* freshPat = song_.findPattern(currentPattern_);
-        freshPat != nullptr && targetTrack >= 0 && targetTrack < static_cast<int>(freshPat->tracks.size()))
-    {
-        for (const auto& existing : freshPat->tracks[static_cast<std::size_t>(targetTrack)].clips)
-        {
-            if (!existing.isMidi())
-                continue;
-            const double exStart = existing.startStep;
-            const double exEnd = existing.startStep + std::max(0.25, existing.lengthSteps);
-            if (exStart < clipEndStep - 1e-6 && exEnd > recordStartStep_ + 1e-6)
-                overlappingClips.push_back(existing);
-        }
-    }
-
-    if (!overlappingClips.empty())
-    {
-        std::sort(overlappingClips.begin(), overlappingClips.end(),
-                  [](const Clip& a, const Clip& b) { return a.startStep < b.startStep; });
-
-        double mergedStart = recordStartStep_;
-        double mergedEnd = clipEndStep;
-        for (const auto& ex : overlappingClips)
-        {
-            mergedStart = std::min(mergedStart, ex.startStep);
-            mergedEnd = std::max(mergedEnd, ex.startStep + std::max(0.25, ex.lengthSteps));
-        }
-
-        std::vector<MidiNote> mergedNotes;
-        std::vector<MidiCCEvent> mergedCCs;
-        for (const auto& ex : overlappingClips)
-        {
-            const double shift = ex.startStep - mergedStart;
-            for (auto n : ex.midiNotes)
-            {
-                n.startStep = std::max(0.0, n.startStep - ex.offsetSteps + shift);
-                mergedNotes.push_back(n);
-            }
-            for (auto cc : ex.midiCC)
-            {
-                cc.step = std::max(0.0, cc.step - ex.offsetSteps + shift);
-                mergedCCs.push_back(cc);
-            }
-        }
-
-        const double recShift = recordStartStep_ - mergedStart;
-        for (auto n : notes)
-        {
-            n.startStep = std::max(0.0, n.startStep + recShift);
-            mergedNotes.push_back(n);
-        }
-        for (auto cc : ccs)
-        {
-            cc.step = std::max(0.0, cc.step + recShift);
-            mergedCCs.push_back(cc);
-        }
-
-        std::sort(mergedNotes.begin(), mergedNotes.end(),
-                  [](const MidiNote& a, const MidiNote& b) { return a.startStep < b.startStep; });
-        std::sort(mergedCCs.begin(), mergedCCs.end(),
-                  [](const MidiCCEvent& a, const MidiCCEvent& b) { return a.step < b.step; });
-
-        const ClipId keepId = overlappingClips.front().id;
-        for (std::size_t i = 1; i < overlappingClips.size(); ++i)
-            song_.removeClip(currentPattern_, overlappingClips[i].id);
-
-        song_.resizeClip(currentPattern_, keepId, mergedStart, std::max(static_cast<double>(spb), mergedEnd - mergedStart), 0.0);
-        song_.setClipMidiNotes(currentPattern_, keepId, std::move(mergedNotes));
-        song_.setClipMidiCC(currentPattern_, keepId, std::move(mergedCCs));
-        resultClipId = keepId;
-        overdubbed = true;
-    }
-    else if (auto newClipId = song_.placeMidiClip(currentPattern_, targetTrack, recordStartStep_, clipLenSteps))
-    {
-        song_.setClipMidiNotes(currentPattern_, *newClipId, std::move(notes));
-        if (!ccs.empty())
-            song_.setClipMidiCC(currentPattern_, *newClipId, std::move(ccs));
-        resultClipId = *newClipId;
-    }
+    midiRecUndoPushed_ = false;
+    midiRecAnyCommitted_ = false;
 
     if (resultClipId.isValid())
     {
@@ -3717,9 +3963,8 @@ void PatternView::syncActiveMidiTrack(int trackIndex)
             pat->tracks[static_cast<std::size_t>(trackIndex)].isMidi())
         {
             const auto& trk = pat->tracks[static_cast<std::size_t>(trackIndex)];
-            const juce::String name = trk.name.empty()
-                ? ("MIDI Track " + juce::String(trackIndex + 1))
-                : juce::String::fromUTF8(trk.name.c_str());
+            const juce::String name = trk.name.empty() ? ("MIDI Track " + juce::String(trackIndex + 1))
+                                                       : juce::String::fromUTF8(trk.name.c_str());
             vkb->setTargetTrack(trackIndex, name, trk.midiInputChannel, trk.drumMode);
         }
         else
@@ -4003,8 +4248,7 @@ void PatternView::autoAdjustPatternLength()
     // A song always starts with and has at least 1 bar.
     // If clips exist, length in bars is exactly enough to contain all clips.
     const int spb = std::max(1, song_.stepsPerBar());
-    const int neededBars =
-        std::max(1, static_cast<int>(std::ceil((maxClipEndStep - 1e-4) / static_cast<double>(spb))));
+    const int neededBars = std::max(1, static_cast<int>(std::ceil((maxClipEndStep - 1e-4) / static_cast<double>(spb))));
 
     if (neededBars != p->lengthBars)
     {
@@ -4220,9 +4464,8 @@ void PatternView::clipPainted(int track, double startStep, double lengthSteps)
     if (onPushUndo_)
         onPushUndo_();
 
-    auto cid = isMidiTrack
-                   ? song_.placeMidiClip(currentPattern_, track, startStep, lengthSteps)
-                   : song_.placeClip(currentPattern_, track, sid, startStep, lengthSteps, 0.0);
+    auto cid = isMidiTrack ? song_.placeMidiClip(currentPattern_, track, startStep, lengthSteps)
+                           : song_.placeClip(currentPattern_, track, sid, startStep, lengthSteps, 0.0);
     if (cid)
     {
         if (grid_ != nullptr)
@@ -5106,13 +5349,13 @@ void PatternView::pasteClip(int targetTrack, int targetStep)
     if (maxNeededEndStep > static_cast<double>(patLength))
     {
         const int spb = std::max(1, song_.stepsPerBar());
-        const int neededBars = std::max(pat->lengthBars, static_cast<int>(std::ceil(maxNeededEndStep / static_cast<double>(spb))));
+        const int neededBars =
+            std::max(pat->lengthBars, static_cast<int>(std::ceil(maxNeededEndStep / static_cast<double>(spb))));
         song_.setPatternLength(currentPattern_, neededBars);
     }
 
-    const int updatedPatLength = song_.findPattern(currentPattern_) != nullptr
-                                     ? song_.findPattern(currentPattern_)->lengthSteps()
-                                     : patLength;
+    const int updatedPatLength =
+        song_.findPattern(currentPattern_) != nullptr ? song_.findPattern(currentPattern_)->lengthSteps() : patLength;
 
     bool skippedIncompatible = false;
     for (const auto& item : cb.items)
@@ -5159,7 +5402,8 @@ void PatternView::pasteClip(int targetTrack, int targetStep)
         }
         else
         {
-            newClipId = song_.placeClip(currentPattern_, destTrack, item.sampleId, destStep, item.lengthSteps, item.offsetSteps);
+            newClipId = song_.placeClip(currentPattern_, destTrack, item.sampleId, destStep, item.lengthSteps,
+                                        item.offsetSteps);
         }
         if (newClipId.has_value())
         {
@@ -5372,8 +5616,8 @@ void PatternView::clipDuplicatedTo(ClipId clipId, int track, double startStep)
         return;
     const double effLen = srcClip.lengthSteps > 0.0 ? srcClip.lengthSteps : static_cast<double>(song_.stepsPerBar());
 
-    const int neededBars = std::max(
-        1, static_cast<int>(std::ceil(((startStep + effLen) - 1e-4) / static_cast<double>(kStepsPerBar))));
+    const int neededBars =
+        std::max(1, static_cast<int>(std::ceil(((startStep + effLen) - 1e-4) / static_cast<double>(kStepsPerBar))));
     if (neededBars > pat->lengthBars)
     {
         song_.setPatternLength(currentPattern_, neededBars);
@@ -5399,7 +5643,8 @@ void PatternView::clipDuplicatedTo(ClipId clipId, int track, double startStep)
     }
     else
     {
-        newClipId = song_.placeClip(currentPattern_, track, srcClip.sampleId, startStep, srcClip.lengthSteps, srcClip.offsetSteps);
+        newClipId = song_.placeClip(currentPattern_, track, srcClip.sampleId, startStep, srcClip.lengthSteps,
+                                    srcClip.offsetSteps);
     }
 
     if (newClipId.has_value())
@@ -5659,8 +5904,7 @@ void PatternView::applyZoomAtStep(float targetZoomX, double anchorStep, int anch
     if (gridViewport_ != nullptr && grid_ != nullptr)
     {
         const double newStepW = grid_->stepWidthDouble();
-        const int newVpX =
-            juce::roundToInt(anchorStep * newStepW - static_cast<double>(anchorViewportX));
+        const int newVpX = juce::roundToInt(anchorStep * newStepW - static_cast<double>(anchorViewportX));
         gridViewport_->setViewPosition(std::max(0, newVpX), gridViewport_->getViewPositionY());
         if (ruler_ != nullptr)
         {
@@ -5843,10 +6087,10 @@ void PatternView::timerCallback()
             const std::int64_t pos = engine_.sequencer().position();
             const double currentStep = static_cast<double>(pos) / samplesPerStep;
 
-            // While actively recording (with looping off), automatically append a new measure before the playhead hits the end
+            // While actively recording (with looping off), automatically append a new measure before the playhead hits
+            // the end
             if (pat != nullptr && engine_.sequencer().isPlaying() &&
-                engine_.recorder().state() == RecordState::Recording &&
-                !engine_.sequencer().isLoopingEnabled())
+                engine_.recorder().state() == RecordState::Recording && !engine_.sequencer().isLoopingEnabled())
             {
                 const double leadSteps = static_cast<double>(std::max(2, song_.stepsPerBeat()));
                 const bool loopCoversFullSong = !engine_.sequencer().isLoopingEnabled() || (loopEndStep_ >= totalSteps);
@@ -5857,7 +6101,8 @@ void PatternView::timerCallback()
                     if (song_.setPatternLength(currentPattern_, nextBars))
                     {
                         const auto* updatedPat = song_.findPattern(currentPattern_);
-                        totalSteps = updatedPat != nullptr ? updatedPat->lengthSteps() : (nextBars * song_.stepsPerBar());
+                        totalSteps =
+                            updatedPat != nullptr ? updatedPat->lengthSteps() : (nextBars * song_.stepsPerBar());
                         if (loopEndStep_ >= oldTotalSteps)
                         {
                             loopEndStep_ = totalSteps;
@@ -5875,9 +6120,8 @@ void PatternView::timerCallback()
             const double phStep = std::fmod(currentStep, static_cast<double>(std::max(1, totalSteps)));
             grid_->setPlayheadStep(phStep);
 
-            if (isRecordingMidi_ &&
-                (engine_.recorder().state() == RecordState::Idle ||
-                 (midiRecHasPlayed_ && !engine_.sequencer().isPlaying())))
+            if (isRecordingMidi_ && (engine_.recorder().state() == RecordState::Idle ||
+                                     (midiRecHasPlayed_ && !engine_.sequencer().isPlaying())))
             {
                 if (engine_.recorder().state() != RecordState::Idle)
                     engine_.recorder().stop();
@@ -5890,6 +6134,25 @@ void PatternView::timerCallback()
                     if (engine_.sequencer().isPlaying())
                     {
                         midiRecHasPlayed_ = true;
+                        if (engine_.sequencer().isLoopingEnabled())
+                        {
+                            const double effLoopStart = (loopEndStep_ > loopStartStep_) ? static_cast<double>(loopStartStep_) : 0.0;
+                            const double effLoopEnd = (loopEndStep_ > loopStartStep_)
+                                                          ? static_cast<double>(loopEndStep_)
+                                                          : static_cast<double>(std::max(1, totalSteps));
+                            const bool didWrap = (midiRecPrevStep_ >= 0.0 && currentStep < midiRecPrevStep_ - 0.5);
+                            if (didWrap)
+                            {
+                                midiRecPreWrapFlushed_ = false;
+                                flushMidiLoopRecordingPass(currentStep, samplesPerStep, effLoopStart, effLoopEnd, true);
+                            }
+                            else if (!midiRecPreWrapFlushed_ && currentStep >= effLoopEnd - 0.75)
+                            {
+                                midiRecPreWrapFlushed_ = true;
+                                flushMidiLoopRecordingPass(currentStep, samplesPerStep, effLoopStart, effLoopEnd, false);
+                            }
+                        }
+                        midiRecPrevStep_ = currentStep;
                         midiRecLastStep_ = std::max(midiRecLastStep_, currentStep);
                     }
                     const double liveSpan = std::max(0.25, midiRecLastStep_ - recordStartStep_);
@@ -5899,13 +6162,23 @@ void PatternView::timerCallback()
                     preview.startStep = recordStartStep_;
                     preview.lengthSteps = liveSpan;
 
-                    // Convert currently captured MIDI events into live notes (including still-held notes stretched to playhead)
-                    const auto liveEvents = engine_.sequencer().peekRecordedMidiEvents();
-                    struct PendingLiveNote { std::uint8_t note; std::uint8_t vel; std::uint8_t ch; double startStep; };
+                    // Convert currently captured MIDI events into live notes (including still-held notes stretched to
+                    // playhead)
+                    std::vector<RecordedMidiEvent> liveEvents = midiRecPendingEvents_;
+                    const auto ringEvents = engine_.sequencer().peekRecordedMidiEvents();
+                    liveEvents.insert(liveEvents.end(), ringEvents.begin(), ringEvents.end());
+                    struct PendingLiveNote
+                    {
+                        std::uint8_t note;
+                        std::uint8_t vel;
+                        std::uint8_t ch;
+                        double startStep;
+                    };
                     std::vector<PendingLiveNote> held;
                     for (const auto& ev : liveEvents)
                     {
-                        const double relStep = std::max(0.0, static_cast<double>(ev.samplePosition) / samplesPerStep - recordStartStep_);
+                        const double relStep =
+                            std::max(0.0, static_cast<double>(ev.samplePosition) / samplesPerStep - recordStartStep_);
                         const std::uint8_t type = ev.status & 0xF0;
                         const std::uint8_t ch = static_cast<std::uint8_t>((ev.status & 0x0F) + 1);
                         if (type == 0x90 && ev.data2 > 0)
@@ -5928,8 +6201,8 @@ void PatternView::timerCallback()
                     }
                     for (const auto& h : held)
                     {
-                        preview.midiNotes.push_back({h.note, h.vel, h.ch, h.startStep,
-                                                     std::max(0.25, liveSpan - h.startStep)});
+                        preview.midiNotes.push_back(
+                            {h.note, h.vel, h.ch, h.startStep, std::max(0.25, liveSpan - h.startStep)});
                     }
 
                     grid_->setLiveRecordingPreview(std::move(preview));
@@ -5975,8 +6248,7 @@ bool PatternView::keyPressed(const juce::KeyPress& key)
 {
     if (key.getKeyCode() == juce::KeyPress::spaceKey)
     {
-        if (dockPanel_ != nullptr && dockPanel_->isVisible() &&
-            dockPanel_->activeTab() == BottomDockPanel::Tab::Wave &&
+        if (dockPanel_ != nullptr && dockPanel_->isVisible() && dockPanel_->activeTab() == BottomDockPanel::Tab::Wave &&
             dockPanel_->waveEditor().hasKeyboardFocus(true))
         {
             dockPanel_->waveEditor().togglePreview();
@@ -6045,22 +6317,29 @@ bool PatternView::keyPressed(const juce::KeyPress& key)
     const auto mods = key.getModifiers();
     const bool isCmdOrCtrl = mods.isCommandDown() || mods.isCtrlDown();
 
-    if (!key.getModifiers().isCommandDown() &&
-        (key.isKeyCode('R') || key.getKeyCode() == 'r' || key.getKeyCode() == 'R'))
+    if (!isCmdOrCtrl && !mods.isAltDown() && (key.isKeyCode('R') || key.getKeyCode() == 'r' || key.getKeyCode() == 'R'))
     {
-        if (grid_ != nullptr)
+        if (mods.isShiftDown())
         {
-            const auto& selected = grid_->selectedClips();
-            if (!selected.empty())
+            if (grid_ != nullptr)
             {
-                clipsReverseRequested(selected);
-                return true;
+                const auto& selected = grid_->selectedClips();
+                if (!selected.empty())
+                {
+                    clipsReverseRequested(selected);
+                    return true;
+                }
+                if (grid_->selectedClip().isValid())
+                {
+                    clipReverseRequested(grid_->selectedClip());
+                    return true;
+                }
             }
-            if (grid_->selectedClip().isValid())
-            {
-                clipReverseRequested(grid_->selectedClip());
-                return true;
-            }
+        }
+        else
+        {
+            toggleRecording();
+            return true;
         }
     }
 
@@ -6328,7 +6607,8 @@ void PatternView::resized()
     const bool hasLeftDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Left));
     if (hasLeftDock && showLeftDock_)
     {
-        if (leftDockOpenBtn_ != nullptr) leftDockOpenBtn_->setVisible(false);
+        if (leftDockOpenBtn_ != nullptr)
+            leftDockOpenBtn_->setVisible(false);
         const int maxLeftW = std::max(200, getWidth() * 38 / 100);
         const int lw = std::clamp(leftDockWidth_, 200, maxLeftW);
         if (auto* leftDock = dockPanel_->leftDockComponent())
@@ -6359,7 +6639,8 @@ void PatternView::resized()
     }
     else
     {
-        if (leftDockOpenBtn_ != nullptr) leftDockOpenBtn_->setVisible(false);
+        if (leftDockOpenBtn_ != nullptr)
+            leftDockOpenBtn_->setVisible(false);
         if (dockPanel_ != nullptr && dockPanel_->leftDockComponent() != nullptr)
             dockPanel_->leftDockComponent()->setVisible(false);
         if (leftDockSplitter_ != nullptr)
@@ -6369,7 +6650,8 @@ void PatternView::resized()
     const bool hasRightDock = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Right));
     if (hasRightDock && showRightDock_)
     {
-        if (rightDockOpenBtn_ != nullptr) rightDockOpenBtn_->setVisible(false);
+        if (rightDockOpenBtn_ != nullptr)
+            rightDockOpenBtn_->setVisible(false);
         const int availForRight = std::max(200, (rightEdge - centerX) * 42 / 100);
         const int rw = std::clamp(rightDockWidth_, 200, availForRight);
         if (auto* rightDock = dockPanel_->rightDockComponent())
@@ -6400,7 +6682,8 @@ void PatternView::resized()
     }
     else
     {
-        if (rightDockOpenBtn_ != nullptr) rightDockOpenBtn_->setVisible(false);
+        if (rightDockOpenBtn_ != nullptr)
+            rightDockOpenBtn_->setVisible(false);
         if (dockPanel_ != nullptr && dockPanel_->rightDockComponent() != nullptr)
             dockPanel_->rightDockComponent()->setVisible(false);
         if (rightDockSplitter_ != nullptr)
@@ -6410,10 +6693,9 @@ void PatternView::resized()
     const int centerW = std::max(280, rightEdge - centerX);
 
     int timelineH = totalH;
-    const bool hasBottomTabs = (dockPanel_ != nullptr &&
-                                dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Bottom));
-    const bool hasBottomBar = (dockPanel_ != nullptr &&
-                               (hasBottomTabs || dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Floating)));
+    const bool hasBottomTabs = (dockPanel_ != nullptr && dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Bottom));
+    const bool hasBottomBar =
+        (dockPanel_ != nullptr && (hasBottomTabs || dockPanel_->hasTabsInZone(BottomDockPanel::DockZone::Floating)));
     if (bottomDockOpenBtn_ != nullptr)
         bottomDockOpenBtn_->setVisible(false);
 
@@ -6484,10 +6766,12 @@ void PatternView::resized()
     {
         headerCorner_->setBounds(centerX, contentY, headerW, PatternGrid::kRulerHeight);
         constexpr int kAddTrackW = 76;
-        patternTitle_.setBounds(centerX + 10, contentY + 4, std::max(40, headerW - kAddTrackW - 22), PatternGrid::kRulerHeight - 8);
+        patternTitle_.setBounds(centerX + 10, contentY + 4, std::max(40, headerW - kAddTrackW - 22),
+                                PatternGrid::kRulerHeight - 8);
         patternTitle_.toFront(false);
         addMidiTrackButton_.setVisible(false);
-        addTrackButton_.setBounds(centerX + headerW - kAddTrackW - 6, contentY + 5, kAddTrackW, PatternGrid::kRulerHeight - 10);
+        addTrackButton_.setBounds(centerX + headerW - kAddTrackW - 6, contentY + 5, kAddTrackW,
+                                  PatternGrid::kRulerHeight - 10);
         addTrackButton_.toFront(false);
     }
 
@@ -6524,7 +6808,8 @@ void PatternView::resized()
                 const auto* pat = song_.findPattern(currentPattern_);
                 const int totalSteps = pat != nullptr ? pat->lengthSteps() : kStepsPerBar;
                 const int neededGridWidth = grid_->stepToX(totalSteps);
-                const int neededGridHeight = PatternGrid::kRulerHeight + grid_->totalTracksHeight() + grid_->trackHeight();
+                const int neededGridHeight =
+                    PatternGrid::kRulerHeight + grid_->totalTracksHeight() + grid_->trackHeight();
                 const int finalGridH = std::max(timelineH, neededGridHeight);
                 trackHeaders_->setTrackHeight(grid_->trackHeight());
                 grid_->setSize(std::max(gridW, neededGridWidth), finalGridH);

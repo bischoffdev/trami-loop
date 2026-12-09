@@ -55,6 +55,7 @@ public:
     void setOnTracksSelected(TracksSelectedCallback cb) { onTracksSelected_ = std::move(cb); }
     void setOnFileDropped(FileDroppedCallback cb) { onFileDropped_ = std::move(cb); }
     void setOnAddTrack(AddTrackCallback cb) { onAddTrack_ = std::move(cb); }
+    void setOnAddMidiTrack(AddTrackCallback cb) { onAddMidiTrack_ = std::move(cb); }
     void setOnTrackTypeChanged(TrackTypeChangedCallback cb) { onTrackTypeChanged_ = std::move(cb); }
     void setOnDuplicateTrack(DuplicateTrackCallback cb) { onDuplicateTrack_ = std::move(cb); }
     void setOnDuplicateTrackShared(DuplicateTrackCallback cb) { onDuplicateTrackShared_ = std::move(cb); }
@@ -159,6 +160,7 @@ private:
     TracksSelectedCallback onTracksSelected_;
     FileDroppedCallback onFileDropped_;
     AddTrackCallback onAddTrack_;
+    AddTrackCallback onAddMidiTrack_;
     TrackTypeChangedCallback onTrackTypeChanged_;
     DuplicateTrackCallback onDuplicateTrack_;
     DuplicateTrackCallback onDuplicateTrackShared_;

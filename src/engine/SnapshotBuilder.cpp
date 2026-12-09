@@ -395,6 +395,10 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
                     if (auto a = stretchCache->getAudio(*s, song.bpm(), sampleRate, effSemitones, trackKind))
                         return a;
                 }
+                else if (auto raw = stretchCache->getRawAudio(sampleId))
+                {
+                    return raw;
+                }
             }
             auto it = sourceBank.find(sampleId);
             if (it != sourceBank.end() && it->second != nullptr)
@@ -669,6 +673,10 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildArrangement(const Song& 
                         {
                             if (auto a = stretchCache->getAudio(*s, song.bpm(), sampleRate, effSemitones, trackKind))
                                 return a;
+                        }
+                        else if (auto raw = stretchCache->getRawAudio(sampleId))
+                        {
+                            return raw;
                         }
                     }
                     auto it = sourceBank.find(sampleId);

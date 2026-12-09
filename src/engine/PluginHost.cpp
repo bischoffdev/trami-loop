@@ -179,13 +179,93 @@ PluginHost::PluginHost()
 {
     formatManager_.addDefaultFormats();
     scratchBuffer_.setSize(16, 4096, false, true, false);
+    for (auto& ts : tracks_)
+    {
+        ts.scratchBuffer.setSize(4, 4096, false, true, false);
+        ts.liveMidi.ensureSize(2048);
+    }
     loadPluginCache();
+    startMidiWorkers();
 }
 
 PluginHost::~PluginHost()
 {
+    stopMidiWorkers();
     closeAllEditors();
     clearAllChains();
+}
+
+void PluginHost::startMidiWorkers()
+{
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int numWorkers = std::clamp(static_cast<int>(hw > 1 ? hw - 1 : 0), 0, 6);
+    if (numWorkers <= 0)
+        return;
+
+    workersStop_ = false;
+    midiWorkers_.reserve(static_cast<std::size_t>(numWorkers));
+    for (int i = 0; i < numWorkers; ++i)
+        midiWorkers_.emplace_back([this]() { midiWorkerLoop(); });
+}
+
+void PluginHost::stopMidiWorkers()
+{
+    if (midiWorkers_.empty())
+        return;
+    {
+        std::lock_guard<std::mutex> lk(workerWakeMutex_);
+        workersStop_ = true;
+    }
+    workerWakeCv_.notify_all();
+    for (auto& th : midiWorkers_)
+    {
+        if (th.joinable())
+            th.join();
+    }
+    midiWorkers_.clear();
+}
+
+void PluginHost::midiWorkerLoop()
+{
+    juce::ScopedNoDenormals noDenormals;
+    std::uint64_t seenGen = 0;
+    for (;;)
+    {
+        const MidiTrackJob* jobs = nullptr;
+        int count = 0;
+        {
+            std::unique_lock<std::mutex> lk(workerWakeMutex_);
+            workerWakeCv_.wait(lk, [&]() { return workersStop_ || workerGeneration_ != seenGen; });
+            if (workersStop_)
+                break;
+            seenGen = workerGeneration_;
+            jobs = activeBatchJobs_;
+            count = activeBatchCount_;
+        }
+
+        if (jobs == nullptr || count <= 0)
+            continue;
+
+        for (;;)
+        {
+            const int idx = nextBatchJob_.fetch_add(1, std::memory_order_acq_rel);
+            if (idx >= count)
+                break;
+            runMidiJob(jobs[idx]);
+            completedBatchJobs_.fetch_add(1, std::memory_order_release);
+        }
+    }
+}
+
+void PluginHost::updateTrackCachedState(TrackDspSlot& ts) noexcept
+{
+    const bool activeInst = (ts.instrument.instance != nullptr && !ts.instrument.bypassed);
+    ts.hasActiveInstrument.store(activeInst, std::memory_order_relaxed);
+    int totalLat = 0;
+    if (activeInst)
+        totalLat += std::max(0, ts.instrument.latencySamples);
+    totalLat += computeChainLatency(ts.fxChain);
+    ts.cachedLatencySamples.store(totalLat, std::memory_order_relaxed);
 }
 
 void PluginHost::prepareToPlay(double sampleRate, int maxBlockSize)
@@ -195,7 +275,6 @@ void PluginHost::prepareToPlay(double sampleRate, int maxBlockSize)
     maxBlockSize_ = std::clamp(maxBlockSize, 64, 4096);
     if (scratchBuffer_.getNumChannels() < 16 || scratchBuffer_.getNumSamples() < maxBlockSize_)
         scratchBuffer_.setSize(std::max(16, scratchBuffer_.getNumChannels()), std::max(4096, maxBlockSize_), false, true, false);
-    liveMidi_.ensureSize(4096);
 
     auto prepSlot = [&](HostedSlot& s) {
         if (s.instance != nullptr)
@@ -212,13 +291,20 @@ void PluginHost::prepareToPlay(double sampleRate, int maxBlockSize)
 
     for (auto& [id, ch] : clipChains_)
         prepChain(ch);
-    for (auto& [t, ch] : trackChains_)
-        prepChain(ch);
     for (auto& [b, ch] : busChains_)
         prepChain(ch);
-    for (auto& [t, inst] : trackInstruments_)
-        prepSlot(inst);
     prepChain(masterChain_);
+
+    for (auto& ts : tracks_)
+    {
+        const juce::SpinLock::ScopedLockType tLock(ts.lock);
+        if (ts.scratchBuffer.getNumSamples() < maxBlockSize_)
+            ts.scratchBuffer.setSize(std::max(4, ts.scratchBuffer.getNumChannels()), std::max(4096, maxBlockSize_), false, true, false);
+        ts.liveMidi.ensureSize(2048);
+        prepSlot(ts.instrument);
+        prepChain(ts.fxChain);
+        updateTrackCachedState(ts);
+    }
 }
 
 void PluginHost::releaseResources()
@@ -231,14 +317,17 @@ void PluginHost::releaseResources()
     };
     for (auto& [id, ch] : clipChains_)
         relChain(ch);
-    for (auto& [t, ch] : trackChains_)
-        relChain(ch);
     for (auto& [b, ch] : busChains_)
         relChain(ch);
-    for (auto& [t, inst] : trackInstruments_)
-        if (inst.instance != nullptr)
-            inst.instance->releaseResources();
     relChain(masterChain_);
+
+    for (auto& ts : tracks_)
+    {
+        const juce::SpinLock::ScopedLockType tLock(ts.lock);
+        if (ts.instrument.instance != nullptr)
+            ts.instrument.instance->releaseResources();
+        relChain(ts.fxChain);
+    }
 }
 
 bool PluginHost::isAudioEffectPlugin(const juce::PluginDescription& desc) noexcept
@@ -576,6 +665,16 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::instantiateSlot(const Plu
             if (instance->checkBusesLayoutSupported(layout))
                 instance->setBusesLayout(layout);
 
+            instance->setNonRealtime(false);
+            instance->setPlayHead(&playHead_);
+
+            if (!slot.stateBase64.empty())
+            {
+                juce::MemoryBlock stateBlock;
+                if (stateBlock.fromBase64Encoding(juce::String::fromUTF8(slot.stateBase64.c_str())))
+                    instance->setStateInformation(stateBlock.getData(), static_cast<int>(stateBlock.getSize()));
+            }
+
             instance->setRateAndBufferSizeDetails(sampleRate_, maxBlockSize_);
             instance->prepareToPlay(sampleRate_, maxBlockSize_);
 
@@ -585,13 +684,6 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::instantiateSlot(const Plu
                 const juce::SpinLock::ScopedLockType lock(audioLock_);
                 if (reqCh > scratchBuffer_.getNumChannels())
                     scratchBuffer_.setSize(reqCh, std::max(4096, maxBlockSize_), false, true, false);
-            }
-
-            if (!slot.stateBase64.empty())
-            {
-                juce::MemoryBlock stateBlock;
-                if (stateBlock.fromBase64Encoding(juce::String::fromUTF8(slot.stateBase64.c_str())))
-                    instance->setStateInformation(stateBlock.getData(), static_cast<int>(stateBlock.getSize()));
             }
         }
         catch (...)
@@ -736,45 +828,52 @@ void PluginHost::syncBusChain(int busIndex, const std::vector<PluginSlot>& model
     closeEditorsForChain(retired);
 }
 
-void PluginHost::syncTrackChain(int trackIndex, const std::vector<PluginSlot>& modelChain)
+void PluginHost::syncTrackChain(int trackIndex, std::uint64_t trackRuntimeId, const std::vector<PluginSlot>& modelChain)
 {
-    std::vector<HostedSlot> emptyChain;
-    const auto existingIt = trackChains_.find(trackIndex);
-    const auto& currentRef = (existingIt != trackChains_.end()) ? existingIt->second : emptyChain;
+    if (trackIndex < 0 || trackIndex >= kTracksPerPattern)
+        return;
+
+    auto& ts = tracks_[static_cast<std::size_t>(trackIndex)];
+    if (modelChain.empty() && ts.fxChain.empty())
+    {
+        ts.runtimeId = trackRuntimeId;
+        return;
+    }
 
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> dummy;
-    auto nextChain = buildNextChain(currentRef, modelChain, dummy);
+    auto nextChain = buildNextChain(ts.fxChain, modelChain, dummy);
+    int reqCh = 2;
+    for (auto& slot : nextChain)
+    {
+        slot.trackRuntimeId = trackRuntimeId;
+        if (slot.instance != nullptr)
+            reqCh = std::max({reqCh, slot.instance->getTotalNumInputChannels(), slot.instance->getTotalNumOutputChannels()});
+    }
     std::vector<HostedSlot> retired;
 
     {
-        const juce::SpinLock::ScopedLockType lock(audioLock_);
-        auto it = trackChains_.find(trackIndex);
-        if (it != trackChains_.end())
+        const juce::SpinLock::ScopedLockType lock(ts.lock);
+        if (reqCh > ts.scratchBuffer.getNumChannels())
+            ts.scratchBuffer.setSize(reqCh, std::max(4096, maxBlockSize_), false, true, false);
+        for (auto& slot : nextChain)
         {
-            for (auto& slot : nextChain)
+            if (slot.instance == nullptr)
             {
-                if (slot.instance == nullptr)
+                for (auto& existing : ts.fxChain)
                 {
-                    for (auto& existing : it->second)
+                    if (existing.instance != nullptr && existing.identifierString == slot.identifierString)
                     {
-                        if (existing.instance != nullptr && existing.identifierString == slot.identifierString)
-                        {
-                            slot.instance = std::move(existing.instance);
-                            break;
-                        }
+                        slot.instance = std::move(existing.instance);
+                        slot.latencySamples = existing.latencySamples;
+                        break;
                     }
                 }
             }
-            retired = std::move(it->second);
-            if (nextChain.empty())
-                trackChains_.erase(it);
-            else
-                it->second = std::move(nextChain);
         }
-        else if (!nextChain.empty())
-        {
-            trackChains_.emplace(trackIndex, std::move(nextChain));
-        }
+        retired = std::move(ts.fxChain);
+        ts.fxChain = std::move(nextChain);
+        ts.runtimeId = trackRuntimeId;
+        updateTrackCachedState(ts);
     }
 
     closeEditorsForChain(retired);
@@ -824,19 +923,26 @@ void PluginHost::syncClipChain(std::uint32_t clipId, const std::vector<PluginSlo
     closeEditorsForChain(retired);
 }
 
-void PluginHost::syncTrackInstrument(int trackIndex, const std::optional<PluginSlot>& modelInst)
+void PluginHost::syncTrackInstrument(int trackIndex, std::uint64_t trackRuntimeId, const std::optional<PluginSlot>& modelInst)
 {
+    if (trackIndex < 0 || trackIndex >= kTracksPerPattern)
+        return;
+
+    auto& ts = tracks_[static_cast<std::size_t>(trackIndex)];
     if (!modelInst.has_value())
     {
+        if (ts.instrument.instance == nullptr)
+        {
+            ts.runtimeId = trackRuntimeId;
+            return;
+        }
         std::vector<HostedSlot> retired;
         {
-            const juce::SpinLock::ScopedLockType lock(audioLock_);
-            auto it = trackInstruments_.find(trackIndex);
-            if (it != trackInstruments_.end())
-            {
-                retired.push_back(std::move(it->second));
-                trackInstruments_.erase(it);
-            }
+            const juce::SpinLock::ScopedLockType lock(ts.lock);
+            retired.push_back(std::move(ts.instrument));
+            ts.instrument = {};
+            ts.runtimeId = trackRuntimeId;
+            updateTrackCachedState(ts);
         }
         closeEditorsForChain(retired);
         return;
@@ -847,40 +953,43 @@ void PluginHost::syncTrackInstrument(int trackIndex, const std::optional<PluginS
                                 ? mSlot.identifierString
                                 : (mSlot.format + ":" + mSlot.fileOrIdentifier + ":" + mSlot.name);
 
-    bool alreadyMatches = false;
+    // Fast path: unchanged instrument on this track — no need to touch or spin-lock if bypass also matches
+    if (ts.instrument.instance != nullptr && ts.instrument.identifierString == key)
     {
-        const juce::SpinLock::ScopedLockType lock(audioLock_);
-        auto it = trackInstruments_.find(trackIndex);
-        if (it != trackInstruments_.end() && it->second.instance != nullptr && it->second.identifierString == key)
+        if (ts.instrument.bypassed != mSlot.bypassed || ts.instrument.trackRuntimeId != trackRuntimeId)
         {
-            it->second.bypassed = mSlot.bypassed;
-            alreadyMatches = true;
+            const juce::SpinLock::ScopedLockType lock(ts.lock);
+            ts.instrument.trackRuntimeId = trackRuntimeId;
+            ts.instrument.bypassed = mSlot.bypassed;
+            ts.runtimeId = trackRuntimeId;
+            updateTrackCachedState(ts);
         }
-    }
-    if (alreadyMatches)
         return;
+    }
 
     HostedSlot nextSlot;
     nextSlot.identifierString = key;
+    nextSlot.trackRuntimeId = trackRuntimeId;
     nextSlot.bypassed = mSlot.bypassed;
     nextSlot.latencySamples = std::max(0, mSlot.latencySamples);
     nextSlot.instance = instantiateSlot(mSlot);
+    int reqCh = 2;
     if (nextSlot.instance != nullptr)
+    {
         nextSlot.latencySamples = std::max(0, nextSlot.instance->getLatencySamples());
+        reqCh = std::max({2, nextSlot.instance->getTotalNumInputChannels(), nextSlot.instance->getTotalNumOutputChannels()});
+    }
 
     std::vector<HostedSlot> retired;
     {
-        const juce::SpinLock::ScopedLockType lock(audioLock_);
-        auto it = trackInstruments_.find(trackIndex);
-        if (it != trackInstruments_.end())
-        {
-            retired.push_back(std::move(it->second));
-            it->second = std::move(nextSlot);
-        }
-        else
-        {
-            trackInstruments_.emplace(trackIndex, std::move(nextSlot));
-        }
+        const juce::SpinLock::ScopedLockType lock(ts.lock);
+        if (reqCh > ts.scratchBuffer.getNumChannels())
+            ts.scratchBuffer.setSize(reqCh, std::max(4096, maxBlockSize_), false, true, false);
+        if (ts.instrument.instance != nullptr)
+            retired.push_back(std::move(ts.instrument));
+        ts.instrument = std::move(nextSlot);
+        ts.runtimeId = trackRuntimeId;
+        updateTrackCachedState(ts);
     }
     closeEditorsForChain(retired);
 }
@@ -901,26 +1010,105 @@ void PluginHost::syncFromPattern(const Pattern& pattern)
     for (int b = 0; b < numBuses; ++b)
         syncBusChain(b, pattern.buses[static_cast<std::size_t>(b)].fxChain);
 
-    // 2. Track chains & instruments (sync active tracks + prune any removed higher-index tracks)
-    const int numTracks = static_cast<int>(pattern.tracks.size());
-    std::vector<int> staleTracks;
-    for (const auto& [t, ch] : trackChains_)
-        if (t < 0 || t >= numTracks)
-            staleTracks.push_back(t);
-    for (int t : staleTracks)
-        syncTrackChain(t, {});
+    // 2. Track chains & instruments: check if any track runtimeId shifted/deleted before locking.
+    //    When simply adding/editing a single track's plugin, no remap is needed and other tracks'
+    //    locks are never touched at all (zero audio interruption).
+    const int numTracks = std::min(static_cast<int>(pattern.tracks.size()), kTracksPerPattern);
+    bool needsRemap = false;
+    for (int t = 0; t < kTracksPerPattern; ++t)
+    {
+        const auto& ts = tracks_[static_cast<std::size_t>(t)];
+        const bool hasHosted = (ts.instrument.instance != nullptr || !ts.fxChain.empty());
+        if (t < numTracks)
+        {
+            const std::uint64_t expectedUid = pattern.tracks[static_cast<std::size_t>(t)].runtimeId;
+            if (hasHosted && ts.runtimeId != expectedUid)
+            {
+                needsRemap = true;
+                break;
+            }
+        }
+        else if (hasHosted)
+        {
+            needsRemap = true;
+            break;
+        }
+    }
 
-    std::vector<int> staleInstTracks;
-    for (const auto& [t, inst] : trackInstruments_)
-        if (t < 0 || t >= numTracks)
-            staleInstTracks.push_back(t);
-    for (int t : staleInstTracks)
-        syncTrackInstrument(t, std::nullopt);
+    if (needsRemap)
+    {
+        std::vector<HostedSlot> retired;
+        {
+            // Lock all tracks in ascending order for atomic remap
+            for (int t = 0; t < kTracksPerPattern; ++t)
+                tracks_[static_cast<std::size_t>(t)].lock.enter();
+
+            std::unordered_map<std::uint64_t, std::vector<HostedSlot>> chainsByUid;
+            std::unordered_map<std::uint64_t, HostedSlot> instsByUid;
+
+            for (int t = 0; t < kTracksPerPattern; ++t)
+            {
+                auto& ts = tracks_[static_cast<std::size_t>(t)];
+                if (!ts.fxChain.empty())
+                {
+                    if (ts.runtimeId != 0)
+                        chainsByUid.emplace(ts.runtimeId, std::move(ts.fxChain));
+                    else
+                        for (auto& s : ts.fxChain)
+                            retired.push_back(std::move(s));
+                    ts.fxChain.clear();
+                }
+                if (ts.instrument.instance != nullptr)
+                {
+                    if (ts.runtimeId != 0)
+                        instsByUid.emplace(ts.runtimeId, std::move(ts.instrument));
+                    else
+                        retired.push_back(std::move(ts.instrument));
+                    ts.instrument = {};
+                }
+                ts.runtimeId = 0;
+            }
+
+            for (int t = 0; t < numTracks; ++t)
+            {
+                auto& ts = tracks_[static_cast<std::size_t>(t)];
+                const std::uint64_t uid = pattern.tracks[static_cast<std::size_t>(t)].runtimeId;
+                ts.runtimeId = uid;
+                if (uid != 0)
+                {
+                    if (auto it = chainsByUid.find(uid); it != chainsByUid.end())
+                    {
+                        ts.fxChain = std::move(it->second);
+                        chainsByUid.erase(it);
+                    }
+                    if (auto it = instsByUid.find(uid); it != instsByUid.end())
+                    {
+                        ts.instrument = std::move(it->second);
+                        instsByUid.erase(it);
+                    }
+                }
+                updateTrackCachedState(ts);
+            }
+            for (int t = numTracks; t < kTracksPerPattern; ++t)
+                updateTrackCachedState(tracks_[static_cast<std::size_t>(t)]);
+
+            for (auto& [uid, ch] : chainsByUid)
+                for (auto& s : ch)
+                    retired.push_back(std::move(s));
+            for (auto& [uid, inst] : instsByUid)
+                retired.push_back(std::move(inst));
+
+            for (int t = kTracksPerPattern - 1; t >= 0; --t)
+                tracks_[static_cast<std::size_t>(t)].lock.exit();
+        }
+        closeEditorsForChain(retired);
+    }
 
     for (int t = 0; t < numTracks; ++t)
     {
-        syncTrackChain(t, pattern.tracks[static_cast<std::size_t>(t)].fxChain);
-        syncTrackInstrument(t, pattern.tracks[static_cast<std::size_t>(t)].instrument);
+        const auto& trk = pattern.tracks[static_cast<std::size_t>(t)];
+        syncTrackChain(t, trk.runtimeId, trk.fxChain);
+        syncTrackInstrument(t, trk.runtimeId, trk.instrument);
     }
 
     // 3. Clip chains
@@ -974,27 +1162,34 @@ void PluginHost::syncChainLatencies(const std::vector<HostedSlot>& liveChain, st
 
 void PluginHost::syncLatenciesIntoPattern(Pattern& pattern) const
 {
-    const juce::SpinLock::ScopedLockType lock(audioLock_);
-    syncChainLatencies(masterChain_, pattern.masterFxChain);
-    for (std::size_t b = 0; b < pattern.buses.size(); ++b)
     {
-        if (auto it = busChains_.find(static_cast<int>(b)); it != busChains_.end())
-            syncChainLatencies(it->second, pattern.buses[b].fxChain);
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        syncChainLatencies(masterChain_, pattern.masterFxChain);
+        for (std::size_t b = 0; b < pattern.buses.size(); ++b)
+        {
+            if (auto it = busChains_.find(static_cast<int>(b)); it != busChains_.end())
+                syncChainLatencies(it->second, pattern.buses[b].fxChain);
+        }
+        for (std::size_t t = 0; t < pattern.tracks.size(); ++t)
+        {
+            for (auto& c : pattern.tracks[t].clips)
+            {
+                if (auto it = clipChains_.find(c.id.value); it != clipChains_.end())
+                    syncChainLatencies(it->second, c.fxChain);
+            }
+        }
     }
-    for (std::size_t t = 0; t < pattern.tracks.size(); ++t)
+    const std::size_t numT = std::min(pattern.tracks.size(), static_cast<std::size_t>(kTracksPerPattern));
+    for (std::size_t t = 0; t < numT; ++t)
     {
-        if (auto it = trackInstruments_.find(static_cast<int>(t));
-            it != trackInstruments_.end() && it->second.instance != nullptr && pattern.tracks[t].instrument.has_value())
-        {
-            pattern.tracks[t].instrument->latencySamples = std::max(0, it->second.instance->getLatencySamples());
-        }
-        if (auto it = trackChains_.find(static_cast<int>(t)); it != trackChains_.end())
-            syncChainLatencies(it->second, pattern.tracks[t].fxChain);
-        for (auto& c : pattern.tracks[t].clips)
-        {
-            if (auto it = clipChains_.find(c.id.value); it != clipChains_.end())
-                syncChainLatencies(it->second, c.fxChain);
-        }
+        const auto& ts = tracks_[t];
+        if (ts.instrument.instance == nullptr && ts.fxChain.empty())
+            continue;
+        const juce::SpinLock::ScopedLockType tLock(ts.lock);
+        if (ts.instrument.instance != nullptr && pattern.tracks[t].instrument.has_value())
+            pattern.tracks[t].instrument->latencySamples = std::max(0, ts.instrument.instance->getLatencySamples());
+        if (!ts.fxChain.empty())
+            syncChainLatencies(ts.fxChain, pattern.tracks[t].fxChain);
     }
 }
 
@@ -1006,18 +1201,19 @@ void PluginHost::captureStatesIntoPattern(Pattern& pattern)
         if (auto it = busChains_.find(static_cast<int>(b)); it != busChains_.end())
             captureChainStates(it->second, pattern.buses[b].fxChain);
     }
-    for (std::size_t t = 0; t < pattern.tracks.size(); ++t)
+    const std::size_t numT = std::min(pattern.tracks.size(), static_cast<std::size_t>(kTracksPerPattern));
+    for (std::size_t t = 0; t < numT; ++t)
     {
-        if (auto it = trackInstruments_.find(static_cast<int>(t));
-            it != trackInstruments_.end() && it->second.instance != nullptr && pattern.tracks[t].instrument.has_value())
+        auto& ts = tracks_[t];
+        if (ts.instrument.instance != nullptr && pattern.tracks[t].instrument.has_value())
         {
             juce::MemoryBlock stateBlock;
-            it->second.instance->getStateInformation(stateBlock);
+            ts.instrument.instance->getStateInformation(stateBlock);
             pattern.tracks[t].instrument->stateBase64 = stateBlock.toBase64Encoding().toStdString();
-            pattern.tracks[t].instrument->latencySamples = std::max(0, it->second.instance->getLatencySamples());
+            pattern.tracks[t].instrument->latencySamples = std::max(0, ts.instrument.instance->getLatencySamples());
         }
-        if (auto it = trackChains_.find(static_cast<int>(t)); it != trackChains_.end())
-            captureChainStates(it->second, pattern.tracks[t].fxChain);
+        if (!ts.fxChain.empty())
+            captureChainStates(ts.fxChain, pattern.tracks[t].fxChain);
         for (auto& c : pattern.tracks[t].clips)
         {
             if (auto it = clipChains_.find(c.id.value); it != clipChains_.end())
@@ -1052,11 +1248,14 @@ bool PluginHost::openInstanceEditor(juce::AudioPluginInstance* instance, const s
     if (editor == nullptr)
         editor = new juce::GenericAudioProcessorEditor(*instance);
 
+    const bool hasCachedThumb = !pluginKey.empty() &&
+                                (thumbnailCache_.find(pluginKey) != thumbnailCache_.end() ||
+                                 thumbnailFileForKey(pluginKey).existsAsFile());
     auto win = std::make_unique<EditorWindow>(
         instance->getName(),
         editor,
         instance,
-        pluginKey,
+        hasCachedThumb ? std::string{} : pluginKey,
         [this](const std::string& key, const juce::Image& snap) {
             savePluginThumbnail(key, snap);
         },
@@ -1127,10 +1326,12 @@ void PluginHost::savePluginThumbnail(const std::string& identifierString, const 
 
 bool PluginHost::openInstrumentEditor(int trackIndex, bool toggleIfOpen)
 {
-    auto it = trackInstruments_.find(trackIndex);
-    if (it == trackInstruments_.end() || it->second.instance == nullptr)
+    if (trackIndex < 0 || trackIndex >= kTracksPerPattern)
         return false;
-    return openInstanceEditor(it->second.instance.get(), it->second.identifierString, toggleIfOpen);
+    auto& ts = tracks_[static_cast<std::size_t>(trackIndex)];
+    if (ts.instrument.instance == nullptr)
+        return false;
+    return openInstanceEditor(ts.instrument.instance.get(), ts.instrument.identifierString, toggleIfOpen);
 }
 
 bool PluginHost::openPluginEditor(TargetKind kind, std::uint32_t targetId, int slotIndex, bool toggleIfOpen)
@@ -1140,9 +1341,9 @@ bool PluginHost::openPluginEditor(TargetKind kind, std::uint32_t targetId, int s
         chain = &masterChain_;
     else if (kind == TargetKind::Track)
     {
-        auto it = trackChains_.find(static_cast<int>(targetId));
-        if (it != trackChains_.end())
-            chain = &it->second;
+        const int tid = static_cast<int>(targetId);
+        if (tid >= 0 && tid < kTracksPerPattern)
+            chain = &tracks_[static_cast<std::size_t>(tid)].fxChain;
     }
     else if (kind == TargetKind::Bus)
     {
@@ -1172,59 +1373,86 @@ void PluginHost::closeAllEditors()
 void PluginHost::clearAllChains()
 {
     closeAllEditors();
-    const juce::SpinLock::ScopedLockType lock(audioLock_);
-    clipChains_.clear();
-    trackChains_.clear();
-    busChains_.clear();
-    trackInstruments_.clear();
-    masterChain_.clear();
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        clipChains_.clear();
+        busChains_.clear();
+        masterChain_.clear();
+    }
+    for (auto& ts : tracks_)
+    {
+        const juce::SpinLock::ScopedLockType tLock(ts.lock);
+        ts.fxChain.clear();
+        ts.instrument = {};
+        ts.runtimeId = 0;
+        updateTrackCachedState(ts);
+    }
 }
 
 void PluginHost::processChain(std::vector<HostedSlot>& chain, float* left, float* right, int numSamples) noexcept
 {
+    processChainWithScratch(chain, scratchBuffer_, emptyMidi_, left, right, numSamples);
+}
+
+void PluginHost::processChainWithScratch(std::vector<HostedSlot>& chain, juce::AudioBuffer<float>& scratch,
+                                         juce::MidiBuffer& emptyMidi, float* left, float* right, int numSamples) noexcept
+{
     if (chain.empty() || numSamples <= 0)
         return;
 
-    const int n = std::min(numSamples, scratchBuffer_.getNumSamples());
-    if (n <= 0 || scratchBuffer_.getNumChannels() < 2)
+    if (scratch.getNumChannels() < 2)
         return;
 
-    std::memcpy(scratchBuffer_.getWritePointer(0), left, static_cast<std::size_t>(n) * sizeof(float));
-    std::memcpy(scratchBuffer_.getWritePointer(1), right, static_cast<std::size_t>(n) * sizeof(float));
-
-    emptyMidi_.clear();
-
-    bool anyProcessed = false;
-    for (auto& slot : chain)
+    const int maxChunk = std::max(64, std::min(maxBlockSize_, scratch.getNumSamples()));
+    int processed = 0;
+    while (processed < numSamples)
     {
-        if (!slot.bypassed && slot.instance != nullptr)
+        const int n = std::min(numSamples - processed, maxChunk);
+        std::memcpy(scratch.getWritePointer(0), left + processed, static_cast<std::size_t>(n) * sizeof(float));
+        std::memcpy(scratch.getWritePointer(1), right + processed, static_cast<std::size_t>(n) * sizeof(float));
+
+        emptyMidi.clear();
+
+        bool anyProcessed = false;
+        for (auto& slot : chain)
         {
-            const int inCh = slot.instance->getTotalNumInputChannels();
-            const int outCh = slot.instance->getTotalNumOutputChannels();
-            const int reqCh = std::max({2, inCh, outCh});
-            if (reqCh > scratchBuffer_.getNumChannels())
-                continue;
+            if (!slot.bypassed && slot.instance != nullptr)
+            {
+                const int inCh = slot.instance->getTotalNumInputChannels();
+                const int outCh = slot.instance->getTotalNumOutputChannels();
+                const int reqCh = std::max({2, inCh, outCh});
+                if (reqCh > scratch.getNumChannels())
+                    continue;
 
-            // Zero any auxiliary/sidechain channels above stereo
-            for (int ch = 2; ch < reqCh; ++ch)
-                std::memset(scratchBuffer_.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
+                for (int ch = 2; ch < reqCh; ++ch)
+                    std::memset(scratch.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
 
-            juce::AudioBuffer<float> view(scratchBuffer_.getArrayOfWritePointers(), reqCh, n);
-            slot.instance->processBlock(view, emptyMidi_);
-            slot.latencySamples = std::max(0, slot.instance->getLatencySamples());
+                juce::AudioBuffer<float> view(scratch.getArrayOfWritePointers(), reqCh, n);
+                slot.instance->processBlock(view, emptyMidi);
+                slot.latencySamples = std::max(0, slot.instance->getLatencySamples());
 
-            if (outCh == 1)
-                std::memcpy(scratchBuffer_.getWritePointer(1), scratchBuffer_.getReadPointer(0),
-                            static_cast<std::size_t>(n) * sizeof(float));
+                if (outCh == 1)
+                    std::memcpy(scratch.getWritePointer(1), scratch.getReadPointer(0),
+                                static_cast<std::size_t>(n) * sizeof(float));
 
-            anyProcessed = true;
+                anyProcessed = true;
+            }
         }
-    }
 
-    if (anyProcessed)
-    {
-        std::memcpy(left, scratchBuffer_.getReadPointer(0), static_cast<std::size_t>(n) * sizeof(float));
-        std::memcpy(right, scratchBuffer_.getReadPointer(1), static_cast<std::size_t>(n) * sizeof(float));
+        if (anyProcessed)
+        {
+            const float* outL = scratch.getReadPointer(0);
+            const float* outR = scratch.getReadPointer(1);
+            for (int i = 0; i < n; ++i)
+            {
+                const float sL = outL[i];
+                const float sR = outR[i];
+                left[processed + i] = std::isfinite(sL) ? sL : 0.0f;
+                right[processed + i] = std::isfinite(sR) ? sR : 0.0f;
+            }
+        }
+
+        processed += n;
     }
 }
 
@@ -1240,70 +1468,165 @@ void PluginHost::processClip(std::uint32_t clipId, float* left, float* right, in
 
 void PluginHost::processTrack(int trackIndex, float* left, float* right, int numSamples) noexcept
 {
-    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
-    if (!tryLock.isLocked())
+    if (trackIndex < 0 || trackIndex >= kTracksPerPattern)
         return;
-    auto it = trackChains_.find(trackIndex);
-    if (it != trackChains_.end())
-        processChain(it->second, left, right, numSamples);
+    auto& ts = tracks_[static_cast<std::size_t>(trackIndex)];
+    const juce::SpinLock::ScopedTryLockType tryLock(ts.lock);
+    if (!tryLock.isLocked() || ts.fxChain.empty())
+        return;
+    processChainWithScratch(ts.fxChain, ts.scratchBuffer, ts.emptyMidi, left, right, numSamples);
+    updateTrackCachedState(ts);
+}
+
+void PluginHost::runMidiJob(const MidiTrackJob& job) noexcept
+{
+    processMidiTrack(job.trackIndex, job.events, job.numEvents, job.left, job.right, job.numSamples);
+}
+
+void PluginHost::processMidiTracksBatch(const MidiTrackJob* jobs, int numJobs) noexcept
+{
+    if (jobs == nullptr || numJobs <= 0)
+        return;
+
+    // Filter to tracks that actually host an active instrument (lock-free atomic check)
+    MidiTrackJob activeJobs[kTracksPerPattern];
+    int activeCount = 0;
+    for (int i = 0; i < numJobs && activeCount < kTracksPerPattern; ++i)
+    {
+        const int t = jobs[i].trackIndex;
+        if (t >= 0 && t < kTracksPerPattern &&
+            tracks_[static_cast<std::size_t>(t)].hasActiveInstrument.load(std::memory_order_relaxed))
+        {
+            activeJobs[activeCount++] = jobs[i];
+        }
+    }
+
+    if (activeCount <= 0)
+        return;
+
+    if (activeCount == 1 || midiWorkers_.empty())
+    {
+        for (int i = 0; i < activeCount; ++i)
+            runMidiJob(activeJobs[i]);
+        return;
+    }
+
+    nextBatchJob_.store(0, std::memory_order_relaxed);
+    completedBatchJobs_.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(workerWakeMutex_);
+        activeBatchJobs_ = activeJobs;
+        activeBatchCount_ = activeCount;
+        ++workerGeneration_;
+    }
+    workerWakeCv_.notify_all();
+
+    // Audio thread participates in executing jobs alongside worker threads
+    for (;;)
+    {
+        const int idx = nextBatchJob_.fetch_add(1, std::memory_order_acq_rel);
+        if (idx >= activeCount)
+            break;
+        runMidiJob(activeJobs[idx]);
+        completedBatchJobs_.fetch_add(1, std::memory_order_release);
+    }
+
+    // Wait for worker threads to finish remaining tracks in this block
+    while (completedBatchJobs_.load(std::memory_order_acquire) < activeCount)
+        std::this_thread::yield();
+
+    {
+        std::lock_guard<std::mutex> lk(workerWakeMutex_);
+        activeBatchJobs_ = nullptr;
+        activeBatchCount_ = 0;
+    }
 }
 
 void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, int numEvents,
                                   float* left, float* right, int numSamples) noexcept
 {
-    if (numSamples <= 0)
+    if (numSamples <= 0 || trackIndex < 0 || trackIndex >= kTracksPerPattern)
         return;
 
-    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
+    auto& ts = tracks_[static_cast<std::size_t>(trackIndex)];
+    if (!ts.hasActiveInstrument.load(std::memory_order_relaxed))
+        return;
+
+    const juce::SpinLock::ScopedTryLockType tryLock(ts.lock);
     if (!tryLock.isLocked())
         return;
 
-    auto instIt = trackInstruments_.find(trackIndex);
-    if (instIt == trackInstruments_.end() || instIt->second.bypassed || instIt->second.instance == nullptr)
+    if (ts.instrument.bypassed || ts.instrument.instance == nullptr)
         return;
 
-    auto& instSlot = instIt->second;
-    const int n = std::min(numSamples, scratchBuffer_.getNumSamples());
-    if (n <= 0 || scratchBuffer_.getNumChannels() < 2)
+    auto& instSlot = ts.instrument;
+    if (ts.scratchBuffer.getNumChannels() < 2)
         return;
 
     const int inCh = instSlot.instance->getTotalNumInputChannels();
     const int outCh = instSlot.instance->getTotalNumOutputChannels();
     const int reqCh = std::max({2, inCh, outCh});
-    if (reqCh > scratchBuffer_.getNumChannels())
+    if (reqCh > ts.scratchBuffer.getNumChannels())
         return;
 
-    for (int ch = 0; ch < reqCh; ++ch)
-        std::memset(scratchBuffer_.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
-
-    liveMidi_.clear();
-    if (events != nullptr && numEvents > 0)
+    // Process in sub-blocks of at most maxBlockSize_ so VST3/AU instruments never receive blocks larger than prepareToPlay
+    const int maxChunk = std::max(64, std::min(maxBlockSize_, ts.scratchBuffer.getNumSamples()));
+    int processed = 0;
+    while (processed < numSamples)
     {
-        for (int i = 0; i < numEvents; ++i)
+        const int n = std::min(numSamples - processed, maxChunk);
+        const int chunkEnd = processed + n;
+
+        for (int ch = 0; ch < reqCh; ++ch)
+            std::memset(ts.scratchBuffer.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
+
+        ts.liveMidi.clear();
+        if (events != nullptr && numEvents > 0)
         {
-            const auto& e = events[i];
-            const int offset = std::clamp(e.sampleOffset, 0, n - 1);
-            const std::uint8_t msgType = e.status & 0xF0;
-            const int numBytes = (msgType == 0xC0 || msgType == 0xD0) ? 2 : 3;
-            const std::uint8_t raw[3] = {e.status, e.data1, e.data2};
-            liveMidi_.addEvent(raw, numBytes, offset);
+            for (int i = 0; i < numEvents; ++i)
+            {
+                const auto& e = events[i];
+                const int clampedPos = std::clamp(e.sampleOffset, 0, numSamples - 1);
+                if (clampedPos < processed || clampedPos >= chunkEnd)
+                    continue;
+                const int localOffset = clampedPos - processed;
+                const std::uint8_t msgType = e.status & 0xF0;
+                const int numBytes = (msgType == 0xC0 || msgType == 0xD0) ? 2 : 3;
+                const std::uint8_t raw[3] = {e.status, e.data1, e.data2};
+                ts.liveMidi.addEvent(raw, numBytes, localOffset);
+            }
         }
+
+        juce::AudioBuffer<float> view(ts.scratchBuffer.getArrayOfWritePointers(), reqCh, n);
+        instSlot.instance->processBlock(view, ts.liveMidi);
+        instSlot.latencySamples = std::max(0, instSlot.instance->getLatencySamples());
+
+        if (outCh == 1)
+            std::memcpy(ts.scratchBuffer.getWritePointer(1), ts.scratchBuffer.getReadPointer(0),
+                        static_cast<std::size_t>(n) * sizeof(float));
+
+        const float* outL = ts.scratchBuffer.getReadPointer(0);
+        const float* outR = ts.scratchBuffer.getReadPointer(1);
+        for (int i = 0; i < n; ++i)
+        {
+            const float sL = outL[i];
+            const float sR = outR[i];
+            left[processed + i] = std::isfinite(sL) ? sL : 0.0f;
+            right[processed + i] = std::isfinite(sR) ? sR : 0.0f;
+        }
+
+        processed += n;
     }
 
-    juce::AudioBuffer<float> view(scratchBuffer_.getArrayOfWritePointers(), reqCh, n);
-    instSlot.instance->processBlock(view, liveMidi_);
-    instSlot.latencySamples = std::max(0, instSlot.instance->getLatencySamples());
+    if (!ts.fxChain.empty())
+        processChainWithScratch(ts.fxChain, ts.scratchBuffer, ts.emptyMidi, left, right, numSamples);
+    updateTrackCachedState(ts);
+}
 
-    if (outCh == 1)
-        std::memcpy(scratchBuffer_.getWritePointer(1), scratchBuffer_.getReadPointer(0),
-                    static_cast<std::size_t>(n) * sizeof(float));
-
-    std::memcpy(left, scratchBuffer_.getReadPointer(0), static_cast<std::size_t>(n) * sizeof(float));
-    std::memcpy(right, scratchBuffer_.getReadPointer(1), static_cast<std::size_t>(n) * sizeof(float));
-
-    auto fxIt = trackChains_.find(trackIndex);
-    if (fxIt != trackChains_.end() && !fxIt->second.empty())
-        processChain(fxIt->second, left, right, n);
+void PluginHost::updateTransport(bool isPlaying, double bpm, int timeSigNum, int timeSigDen,
+                                 std::int64_t samplePosition, double ppqPosition, double sampleRate) noexcept
+{
+    playHead_.update(isPlaying, bpm, timeSigNum, timeSigDen, samplePosition, ppqPosition, sampleRate);
 }
 
 void PluginHost::processBus(int busIndex, float* left, float* right, int numSamples) noexcept
@@ -1351,19 +1674,9 @@ int PluginHost::clipLatencySamples(std::uint32_t clipId) const noexcept
 
 int PluginHost::trackLatencySamples(int trackIndex) const noexcept
 {
-    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
-    if (!tryLock.isLocked())
+    if (trackIndex < 0 || trackIndex >= kTracksPerPattern)
         return 0;
-    int total = 0;
-    if (auto instIt = trackInstruments_.find(trackIndex); instIt != trackInstruments_.end() && !instIt->second.bypassed)
-    {
-        total += (instIt->second.instance != nullptr)
-            ? std::max(0, instIt->second.instance->getLatencySamples())
-            : std::max(0, instIt->second.latencySamples);
-    }
-    if (auto it = trackChains_.find(trackIndex); it != trackChains_.end())
-        total += computeChainLatency(it->second);
-    return total;
+    return tracks_[static_cast<std::size_t>(trackIndex)].cachedLatencySamples.load(std::memory_order_relaxed);
 }
 
 int PluginHost::busLatencySamples(int busIndex) const noexcept

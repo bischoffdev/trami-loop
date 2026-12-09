@@ -35,6 +35,7 @@ public:
     void refreshFromModel();
     void togglePreview();
     void stopPreview();
+    void restartPreviewIfActive();
 
     int currentTrackIndex() const noexcept { return trackIndex_; }
     Scope scope() const noexcept { return scope_; }

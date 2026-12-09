@@ -631,6 +631,14 @@ void PatternGrid::mouseMove(const juce::MouseEvent& e)
         const int my = e.getPosition().y;
 
         // Top 11px of ruler (the blue loop bar): Paint loop region (or fine-tune start/end handles)
+        // Playhead pentagon/shield cap at top of ruler (y = 4..24, x = px +/- 9)
+        if (playheadStep_ >= 0.0 && my >= 2 && my <= 26 && std::abs(static_cast<float>(mx) - playheadPx) <= 10.0f)
+        {
+            currentTooltip_ = "Drag to move playhead";
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+            return;
+        }
+
         if (my <= 11)
         {
             if (std::abs(mx - startX) <= 8 || std::abs(mx - endX) <= 8)
@@ -644,10 +652,15 @@ void PatternGrid::mouseMove(const juce::MouseEvent& e)
                 setMouseCursor(juce::MouseCursor::CrosshairCursor);
             }
         }
+        else if (playheadStep_ >= 0.0 && std::abs(static_cast<float>(mx) - playheadPx) <= 10.0f)
+        {
+            currentTooltip_ = "Drag to move playhead";
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        }
         else
         {
-            currentTooltip_ = "Click to seek playhead | Drag Up/Down to Zoom Horizontally";
-            setMouseCursor(isNearPlayhead ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::UpDownResizeCursor);
+            currentTooltip_ = "Click to place playhead | Drag Left/Right to Pan | Drag Up/Down to Zoom";
+            setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
         }
         return;
     }
@@ -2546,7 +2559,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             }
             m.addItem(601, "Split Clip Here / At Playhead (S)");
             m.addItem(602, "Join Selected Clips (J)", multi);
-            m.addItem(5, "Reverse (R)", true, clip->reversed);
+            m.addItem(5, "Reverse (Shift+R)", true, clip->reversed);
             m.addSeparator();
             if (multi)
             {
@@ -2928,6 +2941,16 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             }
         }
         selectedMarkerId_ = -1;
+
+        // Playhead pentagon/shield cap in the ruler (y = 4..24): drag directly to scrub/move the playhead
+        if (playheadStep_ >= 0.0 && my >= 2 && my <= 26 && std::abs(static_cast<float>(mx) - playheadPx) <= 10.0f)
+        {
+            rulerDragMode_ = RulerDragMode::SeekPlayhead;
+            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+            listener_.playheadSeekRequested(snapStep);
+            setPlayheadStep(static_cast<double>(snapStep));
+            return;
+        }
 
         // Top 11px of ruler (blue loop bar): Paint loop region directly (or drag start/end edge handles)
         if (my <= 11)
@@ -4637,7 +4660,8 @@ bool PatternGrid::keyPressed(const juce::KeyPress& key)
         }
     }
 
-    if (!selectedClips_.empty() && (key.isKeyCode('R') || key.getKeyCode() == 'r' || key.getKeyCode() == 'R'))
+    if (!selectedClips_.empty() && vkbMods.isShiftDown() && !isCmdOrCtrl && !vkbMods.isAltDown() &&
+        (key.isKeyCode('R') || key.getKeyCode() == 'r' || key.getKeyCode() == 'R'))
     {
         if (selectedClips_.size() == 1)
             listener_.clipReverseRequested(selectedClips_.front());

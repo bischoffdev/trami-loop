@@ -385,6 +385,8 @@ public:
         if (engine_ != nullptr && engine_->pluginHost().isScanning())
             engine_->pluginHost().finishPluginScan();
         splash_.reset();
+        if (mainWindow_ != nullptr)
+            mainWindow_->saveLastSessionLayout();
         mainWindow_.reset();
         stretchCache_.clear();
         engine_.reset();

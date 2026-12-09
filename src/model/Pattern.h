@@ -4,6 +4,8 @@
 #include "model/Sample.h"
 
 #include <array>
+#include <atomic>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -14,6 +16,15 @@ namespace trami
 
 inline constexpr int kTracksPerPattern = 32;
 inline constexpr int kMaxBuses = 16;
+
+/// Returns a monotonically increasing runtime-only track identity so live hosted
+/// plugin/instrument instances follow their owning track across deletions, insertions,
+/// duplications, and reorders without resetting plugin state.
+inline std::uint64_t nextTrackRuntimeId() noexcept
+{
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
 
 /// Segment interpolation curve for multi-point ACID-style breakpoint envelopes.
 enum class EnvelopeCurve
@@ -170,6 +181,7 @@ struct TrackMix
 
 struct PatternTrack
 {
+    std::uint64_t runtimeId = nextTrackRuntimeId(); ///< Runtime-only unique track identity (not serialized).
     std::string name;
     TrackType type = TrackType::Audio;
     TrackMix mix;

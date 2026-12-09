@@ -146,6 +146,11 @@ public:
     void toggleRecording();
     void onRecordFinished(AudioData recorded);
     void finishMidiRecording();
+    ClipId commitRecordedMidiToTrack(int targetTrack, double rangeStartStep, double rangeEndStep,
+                                     const std::vector<MidiNote>& notes, const std::vector<MidiCCEvent>& ccs,
+                                     bool& outOverdubbed);
+    void flushMidiLoopRecordingPass(double currentStep, double samplesPerStep,
+                                    double effectiveLoopStart, double effectiveLoopEnd, bool didWrap);
     void addTrack();
     void addMidiTrack();
     void openTrackInstrumentPicker(int track, bool forcePicker = false);
@@ -295,9 +300,15 @@ private:
 
     double recordStartStep_ = 0.0;
     double midiRecLastStep_ = 0.0;
+    double midiRecPrevStep_ = -1.0;
     int recordTargetTrack_ = -1;
     bool isRecordingMidi_ = false;
     bool midiRecHasPlayed_ = false;
+    bool midiRecPreWrapFlushed_ = false;
+    bool midiRecUndoPushed_ = false;
+    bool midiRecAnyCommitted_ = false;
+    bool punchedInWhilePlaying_ = false;
+    std::vector<RecordedMidiEvent> midiRecPendingEvents_;
     void setActiveTool(PatternGrid::EditTool tool);
 
     bool followPlayhead_ = true;

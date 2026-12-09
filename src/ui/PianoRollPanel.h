@@ -67,6 +67,7 @@ private:
         Velocity,
         PianoKey,
         RulerZoom,
+        ScrubPlayhead,
         MarqueeSelect,
         PaintDrum,
         ResizeKeyStrip
@@ -190,6 +191,7 @@ private:
     juce::Point<int> marqueeEndPt_;
     double lastPaintedDrumStep_ = -1.0;
     int lastPaintedDrumNote_ = -1;
+    std::int64_t lastPaintedPlayheadPos_ = -1;
     float dragStartPixelsPerStep_ = 20.0f;
     double dragAnchorStep_ = 0.0;
     bool rulerDragged_ = false;

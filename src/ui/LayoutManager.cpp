@@ -131,6 +131,8 @@ juce::var LayoutManager::toVar(const ViewLayout& layout)
     obj->setProperty("name", layout.name);
     if (!layout.mainWindowBounds.isEmpty())
         obj->setProperty("mainWindowBounds", rectToVar(layout.mainWindowBounds));
+    if (layout.mainWindowFullScreen)
+        obj->setProperty("mainWindowFullScreen", true);
     obj->setProperty("dockVisible", layout.dockVisible);
     obj->setProperty("leftDockVisible", layout.leftDockVisible);
     obj->setProperty("rightDockVisible", layout.rightDockVisible);
@@ -174,6 +176,7 @@ std::optional<ViewLayout> LayoutManager::fromVar(const juce::var& v)
     ViewLayout layout;
     layout.name = v.getProperty("name", "").toString();
     layout.mainWindowBounds = varToRect(v.getProperty("mainWindowBounds", {}));
+    layout.mainWindowFullScreen = static_cast<bool>(v.getProperty("mainWindowFullScreen", false));
     layout.dockVisible = static_cast<bool>(v.getProperty("dockVisible", true));
     layout.leftDockVisible = static_cast<bool>(v.getProperty("leftDockVisible", true));
     layout.rightDockVisible = static_cast<bool>(v.getProperty("rightDockVisible", true));

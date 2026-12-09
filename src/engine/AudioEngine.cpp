@@ -268,9 +268,17 @@ AudioEngine::PerformanceMetrics AudioEngine::performanceMetrics() const noexcept
 
 void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
 {
-    jassert(sampleRate_ == 0.0 || juce::approximatelyEqual(device->getCurrentSampleRate(), sampleRate_));
     if (device != nullptr)
-        pluginHost_.prepareToPlay(device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
+    {
+        const double sr = device->getCurrentSampleRate();
+        if (sr > 0.0)
+        {
+            sampleRate_ = sr;
+            if (sequencer_ != nullptr)
+                sequencer_->setSampleRate(sampleRate_);
+        }
+        pluginHost_.prepareToPlay(sampleRate_, device->getCurrentBufferSizeSamples());
+    }
 }
 
 void AudioEngine::audioDeviceStopped()
@@ -285,6 +293,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputs, i
                                                    int numOutputs, int numSamples,
                                                    const juce::AudioIODeviceCallbackContext&)
 {
+    juce::ScopedNoDenormals noDenormals;
     const auto startTicks = juce::Time::getHighResolutionTicks();
 
     // Advance recorder pre-count, trigger audible pre-count clicks, and start playback when pre-count completes

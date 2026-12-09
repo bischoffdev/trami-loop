@@ -1160,8 +1160,12 @@ void PianoRollPanel::timerCallback()
         }
     }
 
-    if (engine_.sequencer().isPlaying() && activeTrack() != nullptr)
+    const std::int64_t curPos = engine_.sequencer().position();
+    if (activeTrack() != nullptr && (engine_.sequencer().isPlaying() || curPos != lastPaintedPlayheadPos_))
+    {
+        lastPaintedPlayheadPos_ = curPos;
         repaint();
+    }
 }
 
 void PianoRollPanel::resized()
@@ -1263,6 +1267,22 @@ void PianoRollPanel::paint(juce::Graphics& g)
             if (isBar)
                 g.drawText(juce::String(s / stepsPerBar + 1), static_cast<int>(x) + 4, rArea.getY(), 36, kRulerH,
                            juce::Justification::centredLeft);
+        }
+
+        // Playhead triangle marker in ruler (visible both while playing and when stopped)
+        if (trk != nullptr)
+        {
+            const Timing timing(song_.bpm(), std::max(8000.0, engine_.sampleRate()), song_.swing());
+            const double curStep = static_cast<double>(engine_.sequencer().position()) / std::max(1.0, timing.samplesPerStep());
+            const float px = stepToX(curStep);
+            if (px >= static_cast<float>(rArea.getX()) - 6.0f && px <= static_cast<float>(rArea.getRight()) + 6.0f)
+            {
+                juce::Path tri;
+                const float bottomY = static_cast<float>(rArea.getBottom());
+                tri.addTriangle(px - 5.0f, bottomY - 8.0f, px + 5.0f, bottomY - 8.0f, px, bottomY);
+                g.setColour(Palette::accent);
+                g.fillPath(tri);
+            }
         }
     }
 
@@ -1476,15 +1496,15 @@ void PianoRollPanel::paint(juce::Graphics& g)
             g.drawRect(mr, 1.2f);
         }
 
-        // Live playhead across track timeline
-        if (trk != nullptr && engine_.sequencer().isPlaying())
+        // Playhead line across track timeline (visible both while playing and when stopped)
+        if (trk != nullptr)
         {
             const Timing timing(song_.bpm(), std::max(8000.0, engine_.sampleRate()), song_.swing());
             const double curStep = static_cast<double>(engine_.sequencer().position()) / std::max(1.0, timing.samplesPerStep());
             const float px = stepToX(curStep);
             if (px >= static_cast<float>(gArea.getX()) && px <= static_cast<float>(gArea.getRight()))
             {
-                g.setColour(Palette::accent);
+                g.setColour(engine_.sequencer().isPlaying() ? Palette::accent : Palette::accent.withAlpha(0.85f));
                 g.drawVerticalLine(static_cast<int>(px), static_cast<float>(gArea.getY()), static_cast<float>(gArea.getBottom()));
             }
         }
@@ -1686,6 +1706,16 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
 
     if (rulerArea().contains(pt))
     {
+        const Timing timing(song_.bpm(), std::max(8000.0, engine_.sampleRate()), song_.swing());
+        const double curStep = static_cast<double>(engine_.sequencer().position()) / std::max(1.0, timing.samplesPerStep());
+        const float playheadPx = stepToX(curStep);
+        if (std::abs(static_cast<float>(pt.x) - playheadPx) <= 10.0f)
+        {
+            dragMode_ = DragMode::ScrubPlayhead;
+            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+            return;
+        }
+
         dragMode_ = DragMode::RulerZoom;
         rulerDragged_ = false;
         dragStartPt_ = pt;
@@ -1878,6 +1908,24 @@ void PianoRollPanel::mouseDrag(const juce::MouseEvent& e)
                     selectedIndices_.insert(i);
             }
         }
+        repaint();
+        return;
+    }
+
+    if (dragMode_ == DragMode::ScrubPlayhead)
+    {
+        const double rawStep = std::max(0.0, xToStep(static_cast<float>(pt.x)));
+        const double targetStep = e.mods.isShiftDown() ? rawStep : std::max(0.0, snapStep(rawStep));
+        if (onSeekRequested)
+        {
+            onSeekRequested(juce::roundToInt(targetStep));
+        }
+        else
+        {
+            const Timing timing(song_.bpm(), engine_.sampleRate(), song_.swing());
+            engine_.sequencer().requestSeek(timing.stepToSample(targetStep));
+        }
+        lastPaintedPlayheadPos_ = -1;
         repaint();
         return;
     }
@@ -2094,7 +2142,11 @@ void PianoRollPanel::mouseUp(const juce::MouseEvent& e)
             const Timing timing(song_.bpm(), engine_.sampleRate(), song_.swing());
             engine_.sequencer().requestSeek(timing.stepToSample(targetStep));
         }
+        lastPaintedPlayheadPos_ = -1;
+        repaint();
     }
+    if (dragMode_ == DragMode::ScrubPlayhead)
+        setMouseCursor(juce::MouseCursor::NormalCursor);
     rulerDragged_ = false;
     auditionNoteOff();
     dragMode_ = DragMode::None;
@@ -2268,14 +2320,24 @@ void PianoRollPanel::pasteNotesAt(double targetStep)
     std::vector<MidiNote> pasted;
     pasted.reserve(noteClipboard_.size());
 
+    double maxEnd = 0.0;
     for (auto n : noteClipboard_)
     {
         n.startStep += baseStep;
+        maxEnd = std::max(maxEnd, n.startStep + n.lengthSteps);
         notes.push_back(n);
         pasted.push_back(n);
     }
     if (pasted.empty())
         return;
+
+    const double neededLen = maxEnd - c->offsetSteps;
+    if (neededLen > c->lengthSteps)
+    {
+        const int spb = std::max(1, song_.stepsPerBar());
+        const double grownLen = std::ceil(neededLen / static_cast<double>(spb)) * static_cast<double>(spb);
+        song_.resizeClip(patternId_, c->id, c->startStep, grownLen, c->offsetSteps);
+    }
 
     commitNotes(notes, true);
     selectMatchingNotes(pasted);
@@ -2443,6 +2505,23 @@ void PianoRollPanel::showContextMenu(juce::Point<int> pt, int hitNoteIdx)
 
 bool PianoRollPanel::keyPressed(const juce::KeyPress& key)
 {
+    const bool isCmdOrCtrl = key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown();
+
+    if (isCmdOrCtrl && key.isKeyCode('V') && !noteClipboard_.empty() && activeTrack() != nullptr)
+    {
+        const Timing timing(song_.bpm(), std::max(8000.0, engine_.sampleRate()), song_.swing());
+        const double playheadAbsStep =
+            static_cast<double>(engine_.sequencer().position()) / std::max(1.0, timing.samplesPerStep());
+        const double targetAbsStep =
+            std::max(0.0, snapToggle_.getToggleState() ? snapStep(playheadAbsStep) : playheadAbsStep);
+        if (Clip* targetClip = ensureClipForStep(targetAbsStep, false))
+        {
+            const double relStep = std::max(0.0, targetAbsStep - targetClip->startStep + targetClip->offsetSteps);
+            pasteNotesAt(relStep);
+            return true;
+        }
+    }
+
     Clip* c = activeClip();
     if (c == nullptr)
         return false;
@@ -2453,7 +2532,6 @@ bool PianoRollPanel::keyPressed(const juce::KeyPress& key)
         return true;
     }
 
-    const bool isCmdOrCtrl = key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown();
     if (isCmdOrCtrl && key.isKeyCode('A'))
     {
         selectedIndices_.clear();
@@ -2472,24 +2550,6 @@ bool PianoRollPanel::keyPressed(const juce::KeyPress& key)
     if (isCmdOrCtrl && key.isKeyCode('X'))
     {
         cutSelectedNotes();
-        return true;
-    }
-
-    if (isCmdOrCtrl && key.isKeyCode('V'))
-    {
-        double targetStep = std::max(0.0, snapStep(scrollXSteps_) - c->startStep);
-        if (!selectedIndices_.empty())
-        {
-            double maxEnd = 0.0;
-            for (int idx : selectedIndices_)
-                if (idx >= 0 && idx < static_cast<int>(c->midiNotes.size()))
-                    maxEnd = std::max(maxEnd, c->midiNotes[static_cast<std::size_t>(idx)].startStep +
-                                              c->midiNotes[static_cast<std::size_t>(idx)].lengthSteps);
-            targetStep = snapToggle_.getToggleState() && gridDivisionSteps_ > 0.0
-                ? std::ceil(maxEnd / gridDivisionSteps_ - 1e-6) * gridDivisionSteps_
-                : maxEnd;
-        }
-        pasteNotesAt(targetStep);
         return true;
     }
 

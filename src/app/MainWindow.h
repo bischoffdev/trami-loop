@@ -20,6 +20,7 @@ public:
 
     void openProjectFile(const std::filesystem::path& path);
     void restoreLastSessionLayout();
+    void saveLastSessionLayout();
     void requestQuitWithConfirmation();
     void closeButtonPressed() override;
 

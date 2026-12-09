@@ -1993,6 +1993,9 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         if (e.mods.isPopupMenu())
         {
             juce::PopupMenu m;
+            m.addItem(2, "Add Audio Track", static_cast<bool>(onAddTrack_));
+            m.addItem(3, "Add MIDI Track", static_cast<bool>(onAddMidiTrack_));
+            m.addSeparator();
             m.addItem(1, "Create Empty Folder...");
             const auto screenPt = localPointToGlobal(e.getPosition());
             m.showMenuAsync(
@@ -2000,6 +2003,10 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                 [this](int res) {
                     if (res == 1)
                         createEmptyFolder();
+                    else if (res == 2 && onAddTrack_)
+                        onAddTrack_();
+                    else if (res == 3 && onAddMidiTrack_)
+                        onAddMidiTrack_();
                 });
             return;
         }

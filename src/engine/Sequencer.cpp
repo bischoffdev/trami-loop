@@ -12,6 +12,7 @@ namespace trami
 
 Sequencer::Sequencer(SnapshotExchange& exchange, double sampleRate)
     : exchange_(exchange)
+    , sampleRate_(std::max(8000.0, sampleRate))
     , click_(synth::click(sampleRate, 1000.0))
     , accentClick_(synth::click(sampleRate, 1600.0))
     , scratch_(std::make_unique<ScratchBuffers>())
@@ -594,6 +595,23 @@ void Sequencer::process(float* left, float* right, int numSamples) noexcept
     handlePreviewRequests();
     drainLiveMidiInput();
 
+    if (AudioPluginProcessor* pluginProc = pluginProcessor_.load(std::memory_order_acquire))
+    {
+        const bool isPlay = playing_.load(std::memory_order_relaxed);
+        const double sr = std::max(8000.0, sampleRate_);
+        double bpm = 120.0;
+        int tsNum = 4;
+        int tsDen = 4;
+        double ppq = 0.0;
+        if (current_ != nullptr && current_->samplesPerBeat > 0.0)
+        {
+            bpm = (sr * 60.0) / current_->samplesPerBeat;
+            tsNum = std::max(1, current_->beatsPerBar);
+            ppq = static_cast<double>(position_) / current_->samplesPerBeat;
+        }
+        pluginProc->updateTransport(isPlay, bpm, tsNum, tsDen, position_, ppq, sr);
+    }
+
     if (playing_.load() && current_ != nullptr && current_->lengthSamples > 0)
     {
         const bool isLooping = loopingEnabled_.load();
@@ -748,7 +766,13 @@ std::pair<float, float> Sequencer::trackPeakLevels(int track) const noexcept
 void Sequencer::adoptPendingSnapshot() noexcept
 {
     if (!playing_.load(std::memory_order_relaxed) || stopVoicesRequested_.load(std::memory_order_relaxed))
-        stopAllVoices();
+    {
+        for (auto& voice : voices_)
+        {
+            voice.active = false;
+            voice.owner = nullptr;
+        }
+    }
 
     for (auto& s : retiringSnapshots_)
     {
@@ -944,7 +968,8 @@ void Sequencer::handleTransportRequests() noexcept
 
     if (stopRequested || !wanted)
     {
-        stopAllVoices(stopRequested || wasPlaying);
+        if (stopRequested || wasPlaying)
+            stopAllVoices(true);
         playing_.store(false);
     }
     else if (wanted && !wasPlaying)
@@ -1374,29 +1399,22 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
         std::fill_n(scratch_->busR(b), n, 0.0f);
     }
 
-    // Process per-track VST3/AU FX (and MIDI instruments), apply per-channel PDC delay line, measure live peak meters, and sum into master bus
-    for (int t = 0; t < kMaxTracks; ++t)
+    // Batch-render active MIDI instruments in parallel across CPU cores before track summing.
+    // Muted / solo-silenced MIDI tracks receive a one-shot All-Notes-Off on transition and are skipped thereafter.
+    std::array<bool, kMaxTracks> midiTrackActiveSilenced{};
+    if (pluginProc != nullptr)
     {
-        const auto idx = static_cast<std::size_t>(t);
-        const int compDelay = pdcOn ? std::clamp(maxTrackLat - effTrackLat[idx], 0, kPdcBufferSize - 1) : 0;
-        const bool isMidiTrack = trackMix_[idx].isMidi.load(std::memory_order_relaxed);
+        AudioPluginProcessor::MidiTrackJob midiJobs[kMaxTracks];
+        int numMidiJobs = 0;
 
-        if (isMidiTrack)
+        for (int t = 0; t < kMaxTracks; ++t)
         {
-            if (pluginProc == nullptr)
+            const auto idx = static_cast<std::size_t>(t);
+            if (!trackMix_[idx].isMidi.load(std::memory_order_relaxed))
             {
-                trackPeakL_[idx].store(0.0f, std::memory_order_relaxed);
-                trackPeakR_[idx].store(0.0f, std::memory_order_relaxed);
+                midiTrackSilenced_[idx] = false;
                 continue;
             }
-
-            float* tL = scratch_->trackL(t);
-            float* tR = scratch_->trackR(t);
-            std::fill_n(tL, n, 0.0f);
-            std::fill_n(tR, n, 0.0f);
-
-            const int midiCount = scratch_->trackMidiEventCount[idx];
-            pluginProc->processMidiTrack(t, scratch_->midiEvents(t), midiCount, tL, tR, n);
 
             const bool muted = trackMix_[idx].muted.load(std::memory_order_relaxed);
             const bool solo = trackMix_[idx].solo.load(std::memory_order_relaxed);
@@ -1415,10 +1433,64 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
                     }
                 }
             }
-            if (muted || (anySolo && !solo && !soloedChildTargetsMe))
+
+            const bool silenced = muted || (anySolo && !solo && !soloedChildTargetsMe);
+            midiTrackActiveSilenced[idx] = silenced;
+
+            float* tL = scratch_->trackL(t);
+            float* tR = scratch_->trackR(t);
+            std::fill_n(tL, n, 0.0f);
+            std::fill_n(tR, n, 0.0f);
+
+            if (silenced)
+            {
+                if (!midiTrackSilenced_[idx])
+                {
+                    // Send a one-shot All-Notes-Off on mute transition so voices release cleanly
+                    midiTrackSilenced_[idx] = true;
+                    auto* evs = scratch_->midiEvents(t);
+                    evs[0] = MidiBlockEvent{0, 0xB0, 123, 0};
+                    scratch_->trackMidiEventCount[idx] = 1;
+                    midiJobs[numMidiJobs++] = AudioPluginProcessor::MidiTrackJob{t, evs, 1, tL, tR, n};
+                }
+                continue;
+            }
+
+            midiTrackSilenced_[idx] = false;
+            const int midiCount = scratch_->trackMidiEventCount[idx];
+            midiJobs[numMidiJobs++] = AudioPluginProcessor::MidiTrackJob{t, scratch_->midiEvents(t), midiCount, tL, tR, n};
+        }
+
+        if (numMidiJobs > 0)
+            pluginProc->processMidiTracksBatch(midiJobs, numMidiJobs);
+    }
+
+    // Process per-track VST3/AU FX (and mix already-rendered MIDI instruments), apply per-channel PDC delay line, measure live peak meters, and sum into master bus
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto idx = static_cast<std::size_t>(t);
+        const int compDelay = pdcOn ? std::clamp(maxTrackLat - effTrackLat[idx], 0, kPdcBufferSize - 1) : 0;
+        const bool isMidiTrack = trackMix_[idx].isMidi.load(std::memory_order_relaxed);
+
+        if (isMidiTrack)
+        {
+            if (pluginProc == nullptr)
+            {
+                trackPeakL_[idx].store(0.0f, std::memory_order_relaxed);
+                trackPeakR_[idx].store(0.0f, std::memory_order_relaxed);
+                continue;
+            }
+
+            float* tL = scratch_->trackL(t);
+            float* tR = scratch_->trackR(t);
+
+            if (midiTrackActiveSilenced[idx])
             {
                 std::fill_n(tL, n, 0.0f);
                 std::fill_n(tR, n, 0.0f);
+                trackPeakL_[idx].store(0.0f, std::memory_order_relaxed);
+                trackPeakR_[idx].store(0.0f, std::memory_order_relaxed);
+                continue;
             }
             else
             {
@@ -1595,7 +1667,6 @@ void Sequencer::stopAllVoices(bool sendMidiPanic) noexcept
     {
         if (sendMidiPanic)
             sendMidiAllNotesOff(0);
-        scratch_->clearAllPdc();
     }
 }
 
@@ -1624,6 +1695,7 @@ void Sequencer::startMidiRecording(int targetTrack) noexcept
 {
     recordedMidiRead_.store(recordedMidiWrite_.load(std::memory_order_acquire), std::memory_order_release);
     midiRecordTargetTrack_.store(targetTrack, std::memory_order_relaxed);
+    wasMidiRecActive_ = false;
     midiRecordingActive_.store(true, std::memory_order_release);
 }
 
@@ -1637,6 +1709,20 @@ std::vector<RecordedMidiEvent> Sequencer::peekRecordedMidiEvents() const
         out.push_back(recordedMidiRing_[r]);
         r = (r + 1) & kRecordedMidiMask;
     }
+    return out;
+}
+
+std::vector<RecordedMidiEvent> Sequencer::drainRecordedMidiEvents()
+{
+    std::vector<RecordedMidiEvent> out;
+    std::size_t r = recordedMidiRead_.load(std::memory_order_relaxed);
+    const std::size_t w = recordedMidiWrite_.load(std::memory_order_acquire);
+    while (r != w)
+    {
+        out.push_back(recordedMidiRing_[r]);
+        r = (r + 1) & kRecordedMidiMask;
+    }
+    recordedMidiRead_.store(r, std::memory_order_release);
     return out;
 }
 
@@ -1673,8 +1759,44 @@ void Sequencer::drainLiveMidiInput() noexcept
     if (queue == nullptr || scratch_ == nullptr)
         return;
 
-    const bool recActive = midiRecordingActive_.load(std::memory_order_acquire) && playing_.load(std::memory_order_relaxed);
-    const int recTrack = recActive ? midiRecordTargetTrack_.load(std::memory_order_relaxed) : -1;
+    const bool recArmed = midiRecordingActive_.load(std::memory_order_acquire);
+    const bool recActive = recArmed && playing_.load(std::memory_order_relaxed);
+    const int recTrack = recArmed ? midiRecordTargetTrack_.load(std::memory_order_relaxed) : -1;
+
+    // When recording transitions from pre-count/stopped into active playback, flush any downbeat notes
+    // already held from the end of pre-count so early beat-1 hits are never dropped.
+    if (recActive && !wasMidiRecActive_ && recTrack >= 0 && recTrack < kMaxTracks)
+    {
+        for (int n = 0; n < 128; ++n)
+        {
+            const auto& held = recPreRollHeld_[static_cast<std::size_t>(n)];
+            if (held.velocity > 0)
+            {
+                pushRecordedMidiEvent({position_, recTrack, held.status, static_cast<std::uint8_t>(n), held.velocity});
+                recPreRollHeld_[static_cast<std::size_t>(n)] = {};
+            }
+        }
+    }
+    if (!recArmed)
+        recPreRollHeld_.fill({});
+    wasMidiRecActive_ = recActive;
+
+    auto captureForRecording = [&](int trackIdx, std::uint8_t status, std::uint8_t d1, std::uint8_t d2) noexcept
+    {
+        if (recActive)
+        {
+            pushRecordedMidiEvent({position_, trackIdx, status, d1, d2});
+        }
+        else if (recArmed)
+        {
+            const std::uint8_t type = status & 0xF0;
+            const std::size_t noteIdx = static_cast<std::size_t>(d1 & 0x7F);
+            if (type == 0x90 && d2 > 0)
+                recPreRollHeld_[noteIdx] = {status, d2};
+            else if (type == 0x80 || (type == 0x90 && d2 == 0))
+                recPreRollHeld_[noteIdx] = {};
+        }
+    };
 
     auto pushRoutedLiveMidi = [&](int sourceTrack, std::uint8_t status, std::uint8_t d1, std::uint8_t d2) noexcept
     {
@@ -1697,8 +1819,8 @@ void Sequencer::drainLiveMidiInput() noexcept
         if (msg.targetTrack >= 0 && msg.targetTrack < kMaxTracks)
         {
             pushRoutedLiveMidi(msg.targetTrack, msg.status, msg.data1, msg.data2);
-            if (recActive && msg.targetTrack == recTrack)
-                pushRecordedMidiEvent({position_, msg.targetTrack, msg.status, msg.data1, msg.data2});
+            if (recArmed && msg.targetTrack == recTrack)
+                captureForRecording(msg.targetTrack, msg.status, msg.data1, msg.data2);
             continue;
         }
 
@@ -1710,15 +1832,14 @@ void Sequencer::drainLiveMidiInput() noexcept
             if (!tm.isMidi.load(std::memory_order_relaxed) || !tm.midiArmed.load(std::memory_order_relaxed))
                 continue;
             anyArmedMidi = true;
-            if (!tm.midiMonitor.load(std::memory_order_relaxed))
-                continue;
             const int filterCh = tm.midiInputChannel.load(std::memory_order_relaxed);
             if (filterCh == 0 || filterCh == msgCh)
             {
-                pushRoutedLiveMidi(t, msg.status, msg.data1, msg.data2);
-                if (recActive && t == recTrack)
+                if (tm.midiMonitor.load(std::memory_order_relaxed))
+                    pushRoutedLiveMidi(t, msg.status, msg.data1, msg.data2);
+                if (recArmed && t == recTrack)
                 {
-                    pushRecordedMidiEvent({position_, t, msg.status, msg.data1, msg.data2});
+                    captureForRecording(t, msg.status, msg.data1, msg.data2);
                     recordedForTarget = true;
                 }
             }
@@ -1739,11 +1860,11 @@ void Sequencer::drainLiveMidiInput() noexcept
             }
         }
         // Fallback: if recording is active on recTrack even before snapshot arm sync, capture the event
-        if (recActive && !recordedForTarget && recTrack >= 0 && recTrack < kMaxTracks)
+        if (recArmed && !recordedForTarget && recTrack >= 0 && recTrack < kMaxTracks)
         {
             const int filterCh = trackMix_[static_cast<std::size_t>(recTrack)].midiInputChannel.load(std::memory_order_relaxed);
             if (filterCh == 0 || filterCh == msgCh)
-                pushRecordedMidiEvent({position_, recTrack, msg.status, msg.data1, msg.data2});
+                captureForRecording(recTrack, msg.status, msg.data1, msg.data2);
         }
     }
 }

@@ -222,6 +222,7 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
         if (onPushUndo)
             onPushUndo();
         song_.setClipReversed(patternId_, selectedClipId_, clipReverseBtn_.getToggleState());
+        restartPreviewIfActive();
         if (onChanged_)
             onChanged_();
         repaint();
@@ -257,6 +258,7 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
             const double db = clipGainSlider_.getValue();
             const float linear = (db <= -23.9) ? 0.0f : std::clamp(static_cast<float>(std::pow(10.0, db / 20.0)), 0.0f, 2.0f);
             song_.setClipEnvelope(patternId_, selectedClipId_, linear, c->fadeInSteps, c->fadeOutSteps);
+            restartPreviewIfActive();
             if (onChanged_)
                 onChanged_();
             repaint();
@@ -505,6 +507,14 @@ void WaveEditorPanel::startPreviewFrom(double startPosNorm)
     engine_.sequencer().triggerPreview(std::move(audioToPlay), 0, loopEnabled_, initialFrame);
     startTimerHz(30);
     repaint();
+}
+
+void WaveEditorPanel::restartPreviewIfActive()
+{
+    if (!isPreviewing_)
+        return;
+    const double resumeNorm = std::clamp(previewPlayheadNorm_, 0.0, 1.0);
+    startPreviewFrom(resumeNorm);
 }
 
 void WaveEditorPanel::timerCallback()
@@ -799,6 +809,7 @@ void WaveEditorPanel::applySampleTrim()
     selEndNorm_ = 0.0;
     setZoom(1.0);
     syncControlsFromModel();
+    restartPreviewIfActive();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -861,6 +872,7 @@ void WaveEditorPanel::applySampleDelete()
     selStartNorm_ = 0.0;
     selEndNorm_ = 0.0;
     syncControlsFromModel();
+    restartPreviewIfActive();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -892,6 +904,7 @@ void WaveEditorPanel::applySampleSilence()
     // Edited audio no longer matches the library file: the project now owns it.
     if (auto* editedSample = song_.findSample(sampleId_))
         editedSample->sourcePath.clear();
+    restartPreviewIfActive();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -938,6 +951,7 @@ void WaveEditorPanel::applySampleNormalize()
     // Edited audio no longer matches the library file: the project now owns it.
     if (auto* editedSample = song_.findSample(sampleId_))
         editedSample->sourcePath.clear();
+    restartPreviewIfActive();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -989,6 +1003,7 @@ void WaveEditorPanel::applySampleGainDb(double db)
     // Edited audio no longer matches the library file: the project now owns it.
     if (auto* editedSample = song_.findSample(sampleId_))
         editedSample->sourcePath.clear();
+    restartPreviewIfActive();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -1041,6 +1056,7 @@ void WaveEditorPanel::applySampleFade(bool fadeIn)
     // Edited audio no longer matches the library file: the project now owns it.
     if (auto* editedSample = song_.findSample(sampleId_))
         editedSample->sourcePath.clear();
+    restartPreviewIfActive();
     if (onChanged_)
         onChanged_();
     if (onShowToast)
@@ -1161,6 +1177,7 @@ void WaveEditorPanel::applyClipTrim()
     selStartNorm_ = 0.0;
     selEndNorm_ = 0.0;
     syncControlsFromModel();
+    restartPreviewIfActive();
     if (onChanged_)
         onChanged_();
     if (onShowToast)

@@ -218,7 +218,8 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
 
 MainContainer::~MainContainer()
 {
-    saveLastSessionLayout();
+    if (!lastSessionSaved_)
+        saveLastSessionLayout();
     if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
         patternView_->dockPanel()->closeAllFloatingWindowsForShutdown();
     virtualKeyboardWindow_.reset();
@@ -510,7 +511,10 @@ ViewLayout MainContainer::captureCurrentLayout(const juce::String& name) const
     layout.name = name;
 
     if (auto* topWin = findParentComponentOfClass<juce::DocumentWindow>())
+    {
+        layout.mainWindowFullScreen = topWin->isFullScreen();
         layout.mainWindowBounds = topWin->getBounds();
+    }
 
     if (patternView_ != nullptr)
     {
@@ -554,12 +558,22 @@ ViewLayout MainContainer::captureCurrentLayout(const juce::String& name) const
 
 void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBounds)
 {
-    if (applyMainWindowBounds && !layout.mainWindowBounds.isEmpty())
+    if (applyMainWindowBounds)
     {
         if (auto* topWin = findParentComponentOfClass<juce::DocumentWindow>())
         {
-            const auto clamped = BottomDockPanel::clampBoundsToDisplays(layout.mainWindowBounds, {1200, 720});
-            topWin->setBounds(clamped);
+            if (layout.mainWindowFullScreen)
+            {
+                if (!topWin->isFullScreen())
+                    topWin->setFullScreen(true);
+            }
+            else if (!layout.mainWindowBounds.isEmpty())
+            {
+                if (topWin->isFullScreen())
+                    topWin->setFullScreen(false);
+                const auto clamped = BottomDockPanel::clampBoundsToDisplays(layout.mainWindowBounds, {1200, 720});
+                topWin->setBounds(clamped);
+            }
         }
     }
 
@@ -725,11 +739,23 @@ void MainContainer::restoreLastSessionLayout()
     }
 
     if (const auto& last = layoutManager_.lastSession(); last.has_value())
-        applyLayout(*last, true);
+    {
+        ViewLayout toApply = *last;
+        if (toApply.mainWindowBounds.isEmpty() && !toApply.mainWindowFullScreen)
+        {
+            if (auto active = layoutManager_.findLayoutByName(layoutManager_.activeLayoutName()))
+            {
+                toApply.mainWindowBounds = active->mainWindowBounds;
+                toApply.mainWindowFullScreen = active->mainWindowFullScreen;
+            }
+        }
+        applyLayout(toApply, true);
+    }
 }
 
 void MainContainer::saveLastSessionLayout()
 {
+    lastSessionSaved_ = true;
     layoutManager_.saveLastSession(captureCurrentLayout("lastSession"));
 
     ToolPreferences prefs = LayoutManager::loadPreferences();
