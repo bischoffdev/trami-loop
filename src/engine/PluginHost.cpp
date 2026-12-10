@@ -3,8 +3,16 @@
 #include <algorithm>
 #include <cstring>
 
+#if JUCE_MAC
+#include <pthread/qos.h>
+#endif
+
 #if JUCE_WINDOWS
 #include <windows.h>
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
 #endif
 
 namespace trami
@@ -16,6 +24,24 @@ juce::Image captureNativeComponentSnapshotMac(juce::Component& comp);
 
 namespace
 {
+inline void cpuRelax() noexcept
+{
+#if defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    _mm_pause();
+#endif
+}
+
+inline void elevateCurrentThreadToRealtimeAudio() noexcept
+{
+#if JUCE_MAC
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif JUCE_WINDOWS
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+#endif
+}
+
 bool isImageNonBlank(const juce::Image& img)
 {
     if (!img.isValid() || img.getWidth() < 8 || img.getHeight() < 8)
@@ -202,7 +228,7 @@ void PluginHost::startMidiWorkers()
     if (numWorkers <= 0)
         return;
 
-    workersStop_ = false;
+    workersStop_.store(false, std::memory_order_relaxed);
     midiWorkers_.reserve(static_cast<std::size_t>(numWorkers));
     for (int i = 0; i < numWorkers; ++i)
         midiWorkers_.emplace_back([this]() { midiWorkerLoop(); });
@@ -212,11 +238,9 @@ void PluginHost::stopMidiWorkers()
 {
     if (midiWorkers_.empty())
         return;
-    {
-        std::lock_guard<std::mutex> lk(workerWakeMutex_);
-        workersStop_ = true;
-    }
-    workerWakeCv_.notify_all();
+    workersStop_.store(true, std::memory_order_release);
+    workerGeneration_.fetch_add(1, std::memory_order_acq_rel);
+    workerGeneration_.notify_all();
     for (auto& th : midiWorkers_)
     {
         if (th.joinable())
@@ -227,22 +251,18 @@ void PluginHost::stopMidiWorkers()
 
 void PluginHost::midiWorkerLoop()
 {
+    elevateCurrentThreadToRealtimeAudio();
     juce::ScopedNoDenormals noDenormals;
-    std::uint64_t seenGen = 0;
+    std::uint64_t seenGen = workerGeneration_.load(std::memory_order_acquire);
     for (;;)
     {
-        const MidiTrackJob* jobs = nullptr;
-        int count = 0;
-        {
-            std::unique_lock<std::mutex> lk(workerWakeMutex_);
-            workerWakeCv_.wait(lk, [&]() { return workersStop_ || workerGeneration_ != seenGen; });
-            if (workersStop_)
-                break;
-            seenGen = workerGeneration_;
-            jobs = activeBatchJobs_;
-            count = activeBatchCount_;
-        }
+        workerGeneration_.wait(seenGen, std::memory_order_acquire);
+        if (workersStop_.load(std::memory_order_acquire))
+            break;
+        seenGen = workerGeneration_.load(std::memory_order_acquire);
 
+        const int count = activeBatchCount_.load(std::memory_order_acquire);
+        const MidiTrackJob* jobs = activeBatchJobs_.load(std::memory_order_acquire);
         if (jobs == nullptr || count <= 0)
             continue;
 
@@ -291,9 +311,16 @@ void PluginHost::prepareToPlay(double sampleRate, int maxBlockSize)
 
     for (auto& [id, ch] : clipChains_)
         prepChain(ch);
+    for (int b = 0; b < Sequencer::kMaxBuses; ++b)
+        cachedBusLatencySamples_[static_cast<std::size_t>(b)].store(0, std::memory_order_relaxed);
     for (auto& [b, ch] : busChains_)
+    {
         prepChain(ch);
+        if (b >= 0 && b < Sequencer::kMaxBuses)
+            cachedBusLatencySamples_[static_cast<std::size_t>(b)].store(computeChainLatency(ch), std::memory_order_relaxed);
+    }
     prepChain(masterChain_);
+    cachedMasterLatencySamples_.store(computeChainLatency(masterChain_), std::memory_order_relaxed);
 
     for (auto& ts : tracks_)
     {
@@ -754,8 +781,54 @@ std::vector<PluginHost::HostedSlot> PluginHost::buildNextChain(
     return nextChain;
 }
 
+std::string PluginHost::slotIdentifierKey(const PluginSlot& mSlot)
+{
+    return !mSlot.identifierString.empty()
+               ? mSlot.identifierString
+               : (mSlot.format + ":" + mSlot.fileOrIdentifier + ":" + mSlot.name);
+}
+
+bool PluginHost::chainsMatchKeys(const std::vector<HostedSlot>& liveChain, const std::vector<PluginSlot>& modelChain) noexcept
+{
+    if (liveChain.size() != modelChain.size())
+        return false;
+    for (std::size_t i = 0; i < liveChain.size(); ++i)
+    {
+        if (liveChain[i].instance == nullptr || liveChain[i].identifierString != slotIdentifierKey(modelChain[i]))
+            return false;
+    }
+    return true;
+}
+
+bool PluginHost::chainsMatchExact(const std::vector<HostedSlot>& liveChain, const std::vector<PluginSlot>& modelChain) noexcept
+{
+    if (!chainsMatchKeys(liveChain, modelChain))
+        return false;
+    for (std::size_t i = 0; i < liveChain.size(); ++i)
+    {
+        if (liveChain[i].bypassed != modelChain[i].bypassed)
+            return false;
+    }
+    return true;
+}
+
 void PluginHost::syncMasterChain(const std::vector<PluginSlot>& modelChain)
 {
+    if (chainsMatchExact(masterChain_, modelChain))
+        return;
+
+    if (chainsMatchKeys(masterChain_, modelChain))
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        if (chainsMatchKeys(masterChain_, modelChain))
+        {
+            for (std::size_t i = 0; i < masterChain_.size(); ++i)
+                masterChain_[i].bypassed = modelChain[i].bypassed;
+            cachedMasterLatencySamples_.store(computeChainLatency(masterChain_), std::memory_order_relaxed);
+            return;
+        }
+    }
+
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> dummy;
     auto nextChain = buildNextChain(masterChain_, modelChain, dummy);
     std::vector<HostedSlot> retired;
@@ -778,6 +851,7 @@ void PluginHost::syncMasterChain(const std::vector<PluginSlot>& modelChain)
         }
         retired = std::move(masterChain_);
         masterChain_ = std::move(nextChain);
+        cachedMasterLatencySamples_.store(computeChainLatency(masterChain_), std::memory_order_relaxed);
     }
 
     // Close editors & destroy retired instances completely outside audioLock_
@@ -790,12 +864,30 @@ void PluginHost::syncBusChain(int busIndex, const std::vector<PluginSlot>& model
     const auto existingIt = busChains_.find(busIndex);
     const auto& currentRef = (existingIt != busChains_.end()) ? existingIt->second : emptyChain;
 
+    if (chainsMatchExact(currentRef, modelChain))
+        return;
+
+    if (!modelChain.empty() && existingIt != busChains_.end() && chainsMatchKeys(existingIt->second, modelChain))
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        auto it = busChains_.find(busIndex);
+        if (it != busChains_.end() && chainsMatchKeys(it->second, modelChain))
+        {
+            for (std::size_t i = 0; i < it->second.size(); ++i)
+                it->second[i].bypassed = modelChain[i].bypassed;
+            if (busIndex >= 0 && busIndex < Sequencer::kMaxBuses)
+                cachedBusLatencySamples_[static_cast<std::size_t>(busIndex)].store(computeChainLatency(it->second), std::memory_order_relaxed);
+            return;
+        }
+    }
+
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> dummy;
     auto nextChain = buildNextChain(currentRef, modelChain, dummy);
     std::vector<HostedSlot> retired;
 
     {
         const juce::SpinLock::ScopedLockType lock(audioLock_);
+        int newLat = 0;
         auto it = busChains_.find(busIndex);
         if (it != busChains_.end())
         {
@@ -817,12 +909,18 @@ void PluginHost::syncBusChain(int busIndex, const std::vector<PluginSlot>& model
             if (nextChain.empty())
                 busChains_.erase(it);
             else
+            {
                 it->second = std::move(nextChain);
+                newLat = computeChainLatency(it->second);
+            }
         }
         else if (!nextChain.empty())
         {
+            newLat = computeChainLatency(nextChain);
             busChains_.emplace(busIndex, std::move(nextChain));
         }
+        if (busIndex >= 0 && busIndex < Sequencer::kMaxBuses)
+            cachedBusLatencySamples_[static_cast<std::size_t>(busIndex)].store(newLat, std::memory_order_relaxed);
     }
 
     closeEditorsForChain(retired);
@@ -834,10 +932,26 @@ void PluginHost::syncTrackChain(int trackIndex, std::uint64_t trackRuntimeId, co
         return;
 
     auto& ts = tracks_[static_cast<std::size_t>(trackIndex)];
-    if (modelChain.empty() && ts.fxChain.empty())
+    if (chainsMatchExact(ts.fxChain, modelChain))
     {
         ts.runtimeId = trackRuntimeId;
         return;
+    }
+
+    if (chainsMatchKeys(ts.fxChain, modelChain))
+    {
+        const juce::SpinLock::ScopedLockType lock(ts.lock);
+        if (chainsMatchKeys(ts.fxChain, modelChain))
+        {
+            for (std::size_t i = 0; i < ts.fxChain.size(); ++i)
+            {
+                ts.fxChain[i].bypassed = modelChain[i].bypassed;
+                ts.fxChain[i].trackRuntimeId = trackRuntimeId;
+            }
+            ts.runtimeId = trackRuntimeId;
+            updateTrackCachedState(ts);
+            return;
+        }
     }
 
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> dummy;
@@ -884,6 +998,21 @@ void PluginHost::syncClipChain(std::uint32_t clipId, const std::vector<PluginSlo
     std::vector<HostedSlot> emptyChain;
     const auto existingIt = clipChains_.find(clipId);
     const auto& currentRef = (existingIt != clipChains_.end()) ? existingIt->second : emptyChain;
+
+    if (chainsMatchExact(currentRef, modelChain))
+        return;
+
+    if (!modelChain.empty() && existingIt != clipChains_.end() && chainsMatchKeys(existingIt->second, modelChain))
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        auto it = clipChains_.find(clipId);
+        if (it != clipChains_.end() && chainsMatchKeys(it->second, modelChain))
+        {
+            for (std::size_t i = 0; i < it->second.size(); ++i)
+                it->second[i].bypassed = modelChain[i].bypassed;
+            return;
+        }
+    }
 
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> dummy;
     auto nextChain = buildNextChain(currentRef, modelChain, dummy);
@@ -1378,6 +1507,9 @@ void PluginHost::clearAllChains()
         clipChains_.clear();
         busChains_.clear();
         masterChain_.clear();
+        cachedMasterLatencySamples_.store(0, std::memory_order_relaxed);
+        for (int b = 0; b < Sequencer::kMaxBuses; ++b)
+            cachedBusLatencySamples_[static_cast<std::size_t>(b)].store(0, std::memory_order_relaxed);
     }
     for (auto& ts : tracks_)
     {
@@ -1404,6 +1536,29 @@ void PluginHost::processChainWithScratch(std::vector<HostedSlot>& chain, juce::A
         return;
 
     const int maxChunk = std::max(64, std::min(maxBlockSize_, scratch.getNumSamples()));
+    const std::uint64_t blockStamp = audioBlockCounter_.load(std::memory_order_relaxed);
+    auto measureStereoPeak = [](const float* a, const float* b, int count) noexcept -> float
+    {
+        float pk = 0.0f;
+        for (int i = 0; i < count; ++i)
+        {
+            const float vL = std::isfinite(a[i]) ? std::abs(a[i]) : 0.0f;
+            const float vR = std::isfinite(b[i]) ? std::abs(b[i]) : 0.0f;
+            const float m = (vL > vR) ? vL : vR;
+            if (m > pk)
+                pk = m;
+        }
+        return pk;
+    };
+
+    // Reset per-block peaks before accumulating sub-chunks
+    for (auto& slot : chain)
+    {
+        slot.meter.peakIn.store(0.0f, std::memory_order_relaxed);
+        slot.meter.peakOut.store(0.0f, std::memory_order_relaxed);
+        slot.meter.lastBlock.store(blockStamp, std::memory_order_relaxed);
+    }
+
     int processed = 0;
     while (processed < numSamples)
     {
@@ -1413,30 +1568,40 @@ void PluginHost::processChainWithScratch(std::vector<HostedSlot>& chain, juce::A
 
         emptyMidi.clear();
 
+        float curStagePeak = measureStereoPeak(scratch.getReadPointer(0), scratch.getReadPointer(1), n);
         bool anyProcessed = false;
         for (auto& slot : chain)
         {
+            const float prevIn = slot.meter.peakIn.load(std::memory_order_relaxed);
+            if (curStagePeak > prevIn)
+                slot.meter.peakIn.store(curStagePeak, std::memory_order_relaxed);
+
             if (!slot.bypassed && slot.instance != nullptr)
             {
                 const int inCh = slot.instance->getTotalNumInputChannels();
                 const int outCh = slot.instance->getTotalNumOutputChannels();
                 const int reqCh = std::max({2, inCh, outCh});
-                if (reqCh > scratch.getNumChannels())
-                    continue;
+                if (reqCh <= scratch.getNumChannels())
+                {
+                    for (int ch = 2; ch < reqCh; ++ch)
+                        std::memset(scratch.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
 
-                for (int ch = 2; ch < reqCh; ++ch)
-                    std::memset(scratch.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
+                    juce::AudioBuffer<float> view(scratch.getArrayOfWritePointers(), reqCh, n);
+                    slot.instance->processBlock(view, emptyMidi);
+                    slot.latencySamples = std::max(0, slot.instance->getLatencySamples());
 
-                juce::AudioBuffer<float> view(scratch.getArrayOfWritePointers(), reqCh, n);
-                slot.instance->processBlock(view, emptyMidi);
-                slot.latencySamples = std::max(0, slot.instance->getLatencySamples());
+                    if (outCh == 1)
+                        std::memcpy(scratch.getWritePointer(1), scratch.getReadPointer(0),
+                                    static_cast<std::size_t>(n) * sizeof(float));
 
-                if (outCh == 1)
-                    std::memcpy(scratch.getWritePointer(1), scratch.getReadPointer(0),
-                                static_cast<std::size_t>(n) * sizeof(float));
-
-                anyProcessed = true;
+                    anyProcessed = true;
+                    curStagePeak = measureStereoPeak(scratch.getReadPointer(0), scratch.getReadPointer(1), n);
+                }
             }
+
+            const float prevOut = slot.meter.peakOut.load(std::memory_order_relaxed);
+            if (curStagePeak > prevOut)
+                slot.meter.peakOut.store(curStagePeak, std::memory_order_relaxed);
         }
 
         if (anyProcessed)
@@ -1504,22 +1669,20 @@ void PluginHost::processMidiTracksBatch(const MidiTrackJob* jobs, int numJobs) n
     if (activeCount <= 0)
         return;
 
-    if (activeCount == 1 || midiWorkers_.empty())
+    if (activeCount == 1 || midiWorkers_.empty() || !multiCoreEnabled_.load(std::memory_order_relaxed))
     {
         for (int i = 0; i < activeCount; ++i)
             runMidiJob(activeJobs[i]);
         return;
     }
 
+    // Lock-free batch handoff to real-time MIDI worker threads (zero std::mutex on audio thread)
     nextBatchJob_.store(0, std::memory_order_relaxed);
-    completedBatchJobs_.store(0, std::memory_order_release);
-    {
-        std::lock_guard<std::mutex> lk(workerWakeMutex_);
-        activeBatchJobs_ = activeJobs;
-        activeBatchCount_ = activeCount;
-        ++workerGeneration_;
-    }
-    workerWakeCv_.notify_all();
+    completedBatchJobs_.store(0, std::memory_order_relaxed);
+    activeBatchJobs_.store(activeJobs, std::memory_order_relaxed);
+    activeBatchCount_.store(activeCount, std::memory_order_release);
+    workerGeneration_.fetch_add(1, std::memory_order_acq_rel);
+    workerGeneration_.notify_all();
 
     // Audio thread participates in executing jobs alongside worker threads
     for (;;)
@@ -1531,15 +1694,12 @@ void PluginHost::processMidiTracksBatch(const MidiTrackJob* jobs, int numJobs) n
         completedBatchJobs_.fetch_add(1, std::memory_order_release);
     }
 
-    // Wait for worker threads to finish remaining tracks in this block
+    // Spin with CPU pause (never sched_yield!) until worker threads finish remaining tracks in this block
     while (completedBatchJobs_.load(std::memory_order_acquire) < activeCount)
-        std::this_thread::yield();
+        cpuRelax();
 
-    {
-        std::lock_guard<std::mutex> lk(workerWakeMutex_);
-        activeBatchJobs_ = nullptr;
-        activeBatchCount_ = 0;
-    }
+    activeBatchCount_.store(0, std::memory_order_release);
+    activeBatchJobs_.store(nullptr, std::memory_order_release);
 }
 
 void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, int numEvents,
@@ -1607,13 +1767,22 @@ void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, 
 
         const float* outL = ts.scratchBuffer.getReadPointer(0);
         const float* outR = ts.scratchBuffer.getReadPointer(1);
+        float chunkPeak = 0.0f;
         for (int i = 0; i < n; ++i)
         {
-            const float sL = outL[i];
-            const float sR = outR[i];
-            left[processed + i] = std::isfinite(sL) ? sL : 0.0f;
-            right[processed + i] = std::isfinite(sR) ? sR : 0.0f;
+            const float sL = std::isfinite(outL[i]) ? outL[i] : 0.0f;
+            const float sR = std::isfinite(outR[i]) ? outR[i] : 0.0f;
+            left[processed + i] = sL;
+            right[processed + i] = sR;
+            const float m = std::max(std::abs(sL), std::abs(sR));
+            if (m > chunkPeak)
+                chunkPeak = m;
         }
+        if (processed == 0)
+            instSlot.meter.peakOut.store(chunkPeak, std::memory_order_relaxed);
+        else if (chunkPeak > instSlot.meter.peakOut.load(std::memory_order_relaxed))
+            instSlot.meter.peakOut.store(chunkPeak, std::memory_order_relaxed);
+        instSlot.meter.lastBlock.store(audioBlockCounter_.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
         processed += n;
     }
@@ -1626,7 +1795,77 @@ void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, 
 void PluginHost::updateTransport(bool isPlaying, double bpm, int timeSigNum, int timeSigDen,
                                  std::int64_t samplePosition, double ppqPosition, double sampleRate) noexcept
 {
+    audioBlockCounter_.fetch_add(1, std::memory_order_relaxed);
     playHead_.update(isPlaying, bpm, timeSigNum, timeSigDen, samplePosition, ppqPosition, sampleRate);
+}
+
+PluginHost::ChainMeterSnapshot PluginHost::readChainMeters(TargetKind kind, std::uint32_t targetId) const noexcept
+{
+    ChainMeterSnapshot snap;
+    const std::uint64_t curBlock = audioBlockCounter_.load(std::memory_order_relaxed);
+    auto isFresh = [curBlock](std::uint64_t stamp) noexcept -> bool
+    {
+        return stamp != 0 && (curBlock >= stamp ? (curBlock - stamp <= 8) : true);
+    };
+
+    auto fillFromChain = [&](const std::vector<HostedSlot>& chain) noexcept
+    {
+        const int n = std::min(static_cast<int>(chain.size()), kMaxMeterSlots);
+        snap.numSlots = n;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& s = chain[static_cast<std::size_t>(i)];
+            const bool fresh = isFresh(s.meter.lastBlock.load(std::memory_order_relaxed));
+            snap.slotInPeak[static_cast<std::size_t>(i)] = fresh ? s.meter.peakIn.load(std::memory_order_relaxed) : 0.0f;
+            snap.slotOutPeak[static_cast<std::size_t>(i)] = fresh ? s.meter.peakOut.load(std::memory_order_relaxed) : 0.0f;
+            snap.slotBypassed[static_cast<std::size_t>(i)] = s.bypassed;
+        }
+        if (n > 0)
+        {
+            snap.inPeak = snap.slotInPeak[0];
+            snap.outPeak = snap.slotOutPeak[static_cast<std::size_t>(n - 1)];
+        }
+    };
+
+    if (kind == TargetKind::Track)
+    {
+        const int tid = static_cast<int>(targetId);
+        if (tid < 0 || tid >= kTracksPerPattern)
+            return snap;
+        const auto& ts = tracks_[static_cast<std::size_t>(tid)];
+        const juce::SpinLock::ScopedTryLockType tryLock(ts.lock);
+        if (!tryLock.isLocked())
+            return snap;
+        if (ts.instrument.instance != nullptr && !ts.instrument.bypassed &&
+            isFresh(ts.instrument.meter.lastBlock.load(std::memory_order_relaxed)))
+        {
+            snap.instrumentPeak = ts.instrument.meter.peakOut.load(std::memory_order_relaxed);
+        }
+        fillFromChain(ts.fxChain);
+        return snap;
+    }
+
+    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
+    if (!tryLock.isLocked())
+        return snap;
+
+    if (kind == TargetKind::Master)
+    {
+        fillFromChain(masterChain_);
+    }
+    else if (kind == TargetKind::Bus)
+    {
+        auto it = busChains_.find(static_cast<int>(targetId));
+        if (it != busChains_.end())
+            fillFromChain(it->second);
+    }
+    else if (kind == TargetKind::Clip)
+    {
+        auto it = clipChains_.find(targetId);
+        if (it != clipChains_.end())
+            fillFromChain(it->second);
+    }
+    return snap;
 }
 
 void PluginHost::processBus(int busIndex, float* left, float* right, int numSamples) noexcept
@@ -1636,7 +1875,11 @@ void PluginHost::processBus(int busIndex, float* left, float* right, int numSamp
         return;
     auto it = busChains_.find(busIndex);
     if (it != busChains_.end())
+    {
         processChain(it->second, left, right, numSamples);
+        if (busIndex >= 0 && busIndex < Sequencer::kMaxBuses)
+            cachedBusLatencySamples_[static_cast<std::size_t>(busIndex)].store(computeChainLatency(it->second), std::memory_order_relaxed);
+    }
 }
 
 void PluginHost::processMaster(float* left, float* right, int numSamples) noexcept
@@ -1644,7 +1887,11 @@ void PluginHost::processMaster(float* left, float* right, int numSamples) noexce
     const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
     if (!tryLock.isLocked())
         return;
-    processChain(masterChain_, left, right, numSamples);
+    if (!masterChain_.empty())
+    {
+        processChain(masterChain_, left, right, numSamples);
+        cachedMasterLatencySamples_.store(computeChainLatency(masterChain_), std::memory_order_relaxed);
+    }
 }
 
 int PluginHost::computeChainLatency(const std::vector<HostedSlot>& chain) noexcept
@@ -1681,19 +1928,14 @@ int PluginHost::trackLatencySamples(int trackIndex) const noexcept
 
 int PluginHost::busLatencySamples(int busIndex) const noexcept
 {
-    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
-    if (!tryLock.isLocked())
+    if (busIndex < 0 || busIndex >= Sequencer::kMaxBuses)
         return 0;
-    auto it = busChains_.find(busIndex);
-    return (it != busChains_.end()) ? computeChainLatency(it->second) : 0;
+    return cachedBusLatencySamples_[static_cast<std::size_t>(busIndex)].load(std::memory_order_relaxed);
 }
 
 int PluginHost::masterLatencySamples() const noexcept
 {
-    const juce::SpinLock::ScopedTryLockType tryLock(audioLock_);
-    if (!tryLock.isLocked())
-        return 0;
-    return computeChainLatency(masterChain_);
+    return cachedMasterLatencySamples_.load(std::memory_order_relaxed);
 }
 
 } // namespace trami

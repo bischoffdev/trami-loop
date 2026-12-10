@@ -45,6 +45,7 @@ public:
                            bool confirmOverwrite = false);
     void renameProjectDialog();
     void openProjectDialog();
+    void showRecentProjectsPopup(juce::Rectangle<int> anchorScreenBounds);
     void openProjectFile(const std::filesystem::path& chosen);
     void showExportDialog();
     void findMissingSamplesDialog();
@@ -82,6 +83,8 @@ public:
 private:
     void updateAllViews();
     void updateWindowTitle();
+    void handleMidiRemoteEvent(const MidiRemoteEvent& ev);
+    void saveMidiRemotePreferences();
     juce::String activeProjectDisplayName() const;
     void loadRecentProjects();
     void saveRecentProjects() const;

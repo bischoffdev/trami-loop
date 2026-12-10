@@ -232,6 +232,16 @@ public:
             onEdit_();
     }
 
+    void setSignalLevels(float inLevel, float outLevel) noexcept
+    {
+        if (std::abs(inLevel - inPeak_) > 0.004f || std::abs(outLevel - outPeak_) > 0.004f)
+        {
+            inPeak_ = inLevel;
+            outPeak_ = outLevel;
+            repaint();
+        }
+    }
+
     void mouseDoubleClick(const juce::MouseEvent&) override
     {
         if (onEdit_)
@@ -255,9 +265,23 @@ public:
         g.setColour(slot_.bypassed ? juce::Colour(0xffb45309).withAlpha(0.65f) : accent_);
         g.fillRoundedRectangle(b.getX() + 1.0f, b.getY() + 1.0f, b.getWidth() - 2.0f, 4.0f, 2.0f);
 
-        // Outer bezel border
-        g.setColour(slot_.bypassed ? Palette::gridLine : accent_.withAlpha(0.45f));
-        g.drawRoundedRectangle(b, 6.0f, 1.0f);
+        auto peakToNorm = [](float lin) noexcept -> float
+        {
+            if (lin <= 0.001f)
+                return 0.0f;
+            const float db = 20.0f * std::log10(lin);
+            return std::clamp((db + 54.0f) / 54.0f, 0.0f, 1.0f);
+        };
+        const float inNorm = peakToNorm(inPeak_);
+        const float outNorm = peakToNorm(outPeak_);
+        const float activeNorm = slot_.bypassed ? 0.0f : std::max(inNorm, outNorm);
+
+        // Outer bezel border (glows subtly when audio is flowing through this unit)
+        const juce::Colour borderCol = slot_.bypassed
+                                           ? Palette::gridLine
+                                           : accent_.withAlpha(0.42f + 0.45f * activeNorm);
+        g.setColour(borderCol);
+        g.drawRoundedRectangle(b, 6.0f, activeNorm > 0.05f ? 1.3f : 1.0f);
 
         // Subtle rack corner screws
         g.setColour(juce::Colours::black.withAlpha(0.45f));
@@ -265,17 +289,61 @@ public:
         g.fillEllipse(b.getX() + 5.0f, b.getBottom() - 9.0f, r * 2.0f, r * 2.0f);
         g.fillEllipse(b.getRight() - 9.0f, b.getBottom() - 9.0f, r * 2.0f, r * 2.0f);
 
+        // Live signal LED next to slot number badge
+        const float ledX = 7.0f;
+        const float ledY = 15.0f;
+        const juce::Colour ledCol = (outPeak_ > 1.0f)
+                                        ? juce::Colour(0xffef4444)
+                                        : (outNorm > 0.03f ? juce::Colour(0xff22c55e) : Palette::tone(0xff383c46));
+        if (outNorm > 0.05f)
+        {
+            g.setColour(ledCol.withAlpha(0.32f * outNorm));
+            g.fillEllipse(ledX - 1.8f, ledY - 1.8f, 8.6f, 8.6f);
+        }
+        g.setColour(ledCol.withAlpha(outNorm > 0.03f ? (0.45f + 0.55f * outNorm) : 0.7f));
+        g.fillEllipse(ledX, ledY, 5.0f, 5.0f);
+
         // Slot number badge
         g.setColour(Palette::textDim);
         g.setFont(Typography::small(true));
-        g.drawText("#" + juce::String(index_ + 1), 8, 9, 26, 18, juce::Justification::centredLeft, false);
+        g.drawText("#" + juce::String(index_ + 1), 15, 9, 22, 18, juce::Justification::centredLeft, false);
 
         // Header divider
         g.setColour(Palette::gridLine.withAlpha(0.8f));
         g.drawHorizontalLine(31, b.getX() + 4.0f, b.getRight() - 4.0f);
 
+        // Vertical IN (left rail) and OUT (right rail) live signal meters
+        auto drawSideMeter = [&](float x, float norm, float rawPeak)
+        {
+            const float topY = 36.0f;
+            const float botY = static_cast<float>(getHeight() - 35);
+            const float h = std::max(10.0f, botY - topY);
+            const juce::Rectangle<float> track(x, topY, 3.5f, h);
+            g.setColour(juce::Colours::black.withAlpha(0.45f));
+            g.fillRoundedRectangle(track, 1.5f);
+
+            if (norm > 0.01f)
+            {
+                const float fillH = std::max(2.0f, h * norm);
+                const juce::Rectangle<float> fill(x, botY - fillH, 3.5f, fillH);
+                juce::ColourGradient mGrad(juce::Colour(0xffef4444), x, topY,
+                                           juce::Colour(0xff22c55e), x, botY, false);
+                mGrad.addColour(0.28, juce::Colour(0xfff59e0b));
+                g.setGradientFill(mGrad);
+                g.fillRoundedRectangle(fill, 1.5f);
+
+                if (rawPeak > 1.0f)
+                {
+                    g.setColour(juce::Colour(0xffef4444));
+                    g.fillRoundedRectangle(x, topY, 3.5f, 3.5f, 1.2f);
+                }
+            }
+        };
+        drawSideMeter(4.0f, inNorm, inPeak_);
+        drawSideMeter(static_cast<float>(getWidth()) - 7.5f, outNorm, outPeak_);
+
         // Plugin preview image (if cached) or centered name + format badge
-        auto body = getLocalBounds().reduced(8, 0).withTop(35).withBottom(getHeight() - 34);
+        auto body = getLocalBounds().reduced(11, 0).withTop(35).withBottom(getHeight() - 34);
         previewRect_ = body.toFloat();
 
         const std::string key = !slot_.identifierString.empty()
@@ -345,7 +413,7 @@ public:
 
     void resized() override
     {
-        auto top = juce::Rectangle<int>(30, 8, getWidth() - 36, 19);
+        auto top = juce::Rectangle<int>(36, 8, getWidth() - 42, 19);
         removeBtn_.setBounds(top.removeFromRight(20));
         top.removeFromRight(2);
         rightBtn_.setBounds(top.removeFromRight(20));
@@ -364,6 +432,8 @@ private:
     const PluginHost& host_;
     juce::Rectangle<float> previewRect_;
     std::function<void()> onEdit_;
+    float inPeak_ = 0.0f;
+    float outPeak_ = 0.0f;
 
     juce::TextButton powerBtn_;
     juce::TextButton leftBtn_{"<"};
@@ -386,6 +456,12 @@ public:
         repaint();
     }
 
+    void setSignalChainLevels(const PluginHost::ChainMeterSnapshot& meters) noexcept
+    {
+        meters_ = meters;
+        repaint();
+    }
+
     void paint(juce::Graphics& g) override
     {
         g.fillAll(Palette::background);
@@ -399,40 +475,89 @@ public:
         }
 
         const float cy = static_cast<float>(getHeight()) * 0.5f;
-
-        auto drawBadge = [&](int x, const juce::String& text)
+        auto peakToNorm = [](float lin) noexcept -> float
         {
+            if (lin <= 0.001f)
+                return 0.0f;
+            const float db = 20.0f * std::log10(lin);
+            return std::clamp((db + 54.0f) / 54.0f, 0.0f, 1.0f);
+        };
+
+        auto signalColourFor = [&](float rawPeak, float norm) noexcept -> juce::Colour
+        {
+            if (rawPeak > 1.0f)
+                return juce::Colour(0xffef4444);
+            if (norm > 0.86f)
+                return juce::Colour(0xfff59e0b);
+            return juce::Colour(0xff22c55e).interpolatedWith(accent_, 0.35f);
+        };
+
+        auto drawBadge = [&](int x, const juce::String& text, float rawPeak)
+        {
+            const float norm = peakToNorm(rawPeak);
             const juce::Rectangle<float> r(static_cast<float>(x), cy - 11.0f, 30.0f, 22.0f);
             g.setColour(Palette::panelHeader);
             g.fillRoundedRectangle(r, 4.0f);
-            g.setColour(Palette::gridLine);
-            g.drawRoundedRectangle(r, 4.0f, 1.0f);
-            g.setColour(Palette::textDim);
+
+            if (norm > 0.02f)
+            {
+                const juce::Colour sigCol = signalColourFor(rawPeak, norm);
+                const float fillH = (r.getHeight() - 2.0f) * norm;
+                g.setColour(sigCol.withAlpha(0.26f));
+                g.fillRoundedRectangle(r.getX() + 1.0f, r.getBottom() - 1.0f - fillH, r.getWidth() - 2.0f, fillH, 3.0f);
+                g.setColour(sigCol.withAlpha(0.45f + 0.50f * norm));
+                g.drawRoundedRectangle(r, 4.0f, 1.2f);
+            }
+            else
+            {
+                g.setColour(Palette::gridLine);
+                g.drawRoundedRectangle(r, 4.0f, 1.0f);
+            }
+
+            g.setColour(norm > 0.15f ? Palette::ink() : Palette::textDim);
             g.setFont(Typography::bold(9.5f));
             g.drawText(text, r.toNearestInt(), juce::Justification::centred, false);
         };
 
-        auto drawArrow = [&](float x1, float x2)
+        auto drawArrow = [&](float x1, float x2, float rawPeak)
         {
-            g.setColour(accent_.withAlpha(0.55f));
-            g.drawLine(x1, cy, x2 - 4.0f, cy, 1.5f);
+            const float norm = peakToNorm(rawPeak);
+            const juce::Colour sigCol = (norm > 0.02f)
+                                            ? signalColourFor(rawPeak, norm).withAlpha(0.45f + 0.55f * norm)
+                                            : accent_.withAlpha(0.32f);
+
+            if (norm > 0.08f)
+            {
+                g.setColour(sigCol.withAlpha(0.24f * norm));
+                g.drawLine(x1, cy, x2 - 4.0f, cy, 4.2f);
+            }
+
+            g.setColour(sigCol);
+            g.drawLine(x1, cy, x2 - 4.0f, cy, norm > 0.04f ? 2.1f : 1.5f);
             juce::Path head;
-            head.startNewSubPath(x2 - 5.0f, cy - 3.5f);
+            head.startNewSubPath(x2 - 5.5f, cy - 3.8f);
             head.lineTo(x2, cy);
-            head.lineTo(x2 - 5.0f, cy + 3.5f);
+            head.lineTo(x2 - 5.5f, cy + 3.8f);
             head.closeSubPath();
             g.fillPath(head);
         };
 
-        drawBadge(kMarginX, "IN");
+        const float inLevel = meters_.inPeak;
+        drawBadge(kMarginX, "IN", inLevel);
         int curX = kMarginX + 30;
         for (int i = 0; i < numModules_; ++i)
         {
-            drawArrow(static_cast<float>(curX + 2), static_cast<float>(curX + kArrowW - 2));
+            const float linkPeak = (i == 0)
+                                       ? inLevel
+                                       : ((i - 1 < PluginHost::kMaxMeterSlots) ? meters_.slotOutPeak[static_cast<std::size_t>(i - 1)] : 0.0f);
+            drawArrow(static_cast<float>(curX + 2), static_cast<float>(curX + kArrowW - 2), linkPeak);
             curX += kArrowW + kCardW;
         }
-        drawArrow(static_cast<float>(curX + 2), static_cast<float>(curX + kArrowW - 2));
-        drawBadge(curX + kArrowW, "OUT");
+        const float outLevel = (numModules_ > 0 && numModules_ - 1 < PluginHost::kMaxMeterSlots)
+                                   ? meters_.slotOutPeak[static_cast<std::size_t>(numModules_ - 1)]
+                                   : meters_.outPeak;
+        drawArrow(static_cast<float>(curX + 2), static_cast<float>(curX + kArrowW - 2), outLevel);
+        drawBadge(curX + kArrowW, "OUT", outLevel);
     }
 
     static constexpr int kMarginX = 12;
@@ -444,6 +569,7 @@ private:
     int numModules_ = 0;
     juce::Colour accent_{Palette::accent};
     juce::String emptyMsg_;
+    PluginHost::ChainMeterSnapshot meters_{};
 };
 
 // ============================================================================
@@ -611,6 +737,8 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
             safeThis->repaint();
         }
     };
+
+    startTimer(33);
 }
 
 FxRackPanel::~FxRackPanel()
@@ -1083,11 +1211,11 @@ void FxRackPanel::toggleScanPlugins()
     auto& host = engine_.pluginHost();
     if (host.isScanning())
     {
-        stopTimer();
         const int count = host.finishPluginScan();
         scanButton_.setButtonText("Scan...");
         refreshAvailablePlugins();
         statusLabel_.setText("Scan stopped (" + juce::String(count) + " found)", juce::dontSendNotification);
+        startTimer(33);
         return;
     }
 
@@ -1101,30 +1229,64 @@ void FxRackPanel::toggleScanPlugins()
 void FxRackPanel::timerCallback()
 {
     auto& host = engine_.pluginHost();
-    if (!host.isScanning())
+    if (host.isScanning())
     {
-        stopTimer();
+        juce::String status;
+        int skipped = 0;
+        const bool more = host.scanNextPlugin(status, skipped);
+        scanSkipped_ = skipped;
+        if (status.isNotEmpty())
+            statusLabel_.setText(status, juce::dontSendNotification);
+
+        if (!more)
+        {
+            const int count = host.finishPluginScan();
+            scanButton_.setButtonText("Scan...");
+            refreshAvailablePlugins();
+            juce::String summary = juce::String(count) + " plugins found";
+            if (scanSkipped_ > 0)
+                summary += " (" + juce::String(scanSkipped_) + " skipped)";
+            statusLabel_.setText(summary, juce::dontSendNotification);
+            startTimer(33);
+        }
+    }
+
+    if (!isShowing() || moduleCards_.empty())
         return;
-    }
 
-    juce::String status;
-    int skipped = 0;
-    const bool more = host.scanNextPlugin(status, skipped);
-    scanSkipped_ = skipped;
-    if (status.isNotEmpty())
-        statusLabel_.setText(status, juce::dontSendNotification);
+    const auto live = hasValidTarget()
+                          ? host.readChainMeters(currentHostTargetKind(), currentHostTargetId())
+                          : PluginHost::ChainMeterSnapshot{};
 
-    if (!more)
+    constexpr float kDecay = 0.78f;
+    auto smooth = [](float& cur, float target) noexcept -> bool
     {
-        stopTimer();
-        const int count = host.finishPluginScan();
-        scanButton_.setButtonText("Scan...");
-        refreshAvailablePlugins();
-        juce::String summary = juce::String(count) + " plugins found";
-        if (scanSkipped_ > 0)
-            summary += " (" + juce::String(scanSkipped_) + " skipped)";
-        statusLabel_.setText(summary, juce::dontSendNotification);
+        float next = std::max(target, cur * kDecay);
+        if (next < 0.0008f)
+            next = 0.0f;
+        const bool changed = std::abs(next - cur) > 0.002f;
+        cur = next;
+        return changed;
+    };
+
+    bool anyChanged = false;
+    anyChanged |= smooth(smoothedMeters_.inPeak, live.inPeak);
+    anyChanged |= smooth(smoothedMeters_.outPeak, live.outPeak);
+    smoothedMeters_.numSlots = live.numSlots;
+
+    const int n = std::min(static_cast<int>(moduleCards_.size()), PluginHost::kMaxMeterSlots);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(i);
+        anyChanged |= smooth(smoothedMeters_.slotInPeak[idx], live.slotInPeak[idx]);
+        anyChanged |= smooth(smoothedMeters_.slotOutPeak[idx], live.slotOutPeak[idx]);
+        smoothedMeters_.slotBypassed[idx] = live.slotBypassed[idx];
+        if (moduleCards_[idx] != nullptr)
+            moduleCards_[idx]->setSignalLevels(smoothedMeters_.slotInPeak[idx], smoothedMeters_.slotOutPeak[idx]);
     }
+
+    if (anyChanged && rackCanvas_ != nullptr)
+        rackCanvas_->setSignalChainLevels(smoothedMeters_);
 }
 
 void FxRackPanel::addPluginFromDescription(const juce::PluginDescription& desc)

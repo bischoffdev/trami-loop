@@ -53,6 +53,10 @@ public:
 
     void setOnTrackSelected(TrackSelectedCallback cb) { onTrackSelected_ = std::move(cb); }
     void setOnTracksSelected(TracksSelectedCallback cb) { onTracksSelected_ = std::move(cb); }
+    void setOnSelectionVisualsChanged(std::function<void(const std::unordered_set<int>&)> cb)
+    {
+        onSelectionVisualsChanged_ = std::move(cb);
+    }
     void setOnFileDropped(FileDroppedCallback cb) { onFileDropped_ = std::move(cb); }
     void setOnAddTrack(AddTrackCallback cb) { onAddTrack_ = std::move(cb); }
     void setOnAddMidiTrack(AddTrackCallback cb) { onAddMidiTrack_ = std::move(cb); }
@@ -158,6 +162,7 @@ private:
     MixChangedCallback onMixChanged_;
     TrackSelectedCallback onTrackSelected_;
     TracksSelectedCallback onTracksSelected_;
+    std::function<void(const std::unordered_set<int>&)> onSelectionVisualsChanged_;
     FileDroppedCallback onFileDropped_;
     AddTrackCallback onAddTrack_;
     AddTrackCallback onAddMidiTrack_;

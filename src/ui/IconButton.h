@@ -2,6 +2,7 @@
 
 #include "ui/TramiLookAndFeel.h"
 
+#include <functional>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace trami
@@ -61,15 +62,28 @@ public:
     void setActiveColour(juce::Colour colour);
     void setFlat(bool flat) noexcept { flat_ = flat; repaint(); }
 
+    /// Optional split-button dropdown callback. When set, a right-hand chevron zone (16 px)
+    /// opens the dropdown menu (also triggered on right-click), while clicking the main body runs `onClick`.
+    void setOnDropdownClick(std::function<void(juce::Rectangle<int> screenBounds)> cb);
+
     void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override;
 
 private:
     void drawIcon(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour colour);
+
+    bool isInDropdownZone(int x) const noexcept;
 
     Icon icon_;
     juce::String label_;
     juce::Colour activeColour_{Palette::accent};
     bool flat_ = false;
+    bool hoverDropdown_ = false;
+    bool suppressNextClick_ = false;
+    std::function<void(juce::Rectangle<int>)> onDropdownClick_;
 };
 
 } // namespace trami

@@ -71,6 +71,7 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
     p.preCountEnabled = static_cast<bool>(v.getProperty("preCountEnabled", p.preCountEnabled));
     p.lightTheme = static_cast<bool>(v.getProperty("lightTheme", p.lightTheme));
     p.baseFontSize = std::clamp(static_cast<float>(static_cast<double>(v.getProperty("baseFontSize", static_cast<double>(p.baseFontSize)))), 10.0f, 16.0f);
+    p.multiCoreMidi = static_cast<bool>(v.getProperty("multiCoreMidi", p.multiCoreMidi));
 
     p.pianoSnap = static_cast<bool>(v.getProperty("pianoSnap", p.pianoSnap));
     p.pianoAudition = static_cast<bool>(v.getProperty("pianoAudition", p.pianoAudition));
@@ -85,6 +86,27 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
     p.explorerSyncPreview = static_cast<bool>(v.getProperty("explorerSyncPreview", p.explorerSyncPreview));
     p.explorerTreeWidth = std::clamp(static_cast<int>(v.getProperty("explorerTreeWidth", p.explorerTreeWidth)), 130, 600);
     p.skippedUpdateVersion = v.getProperty("skippedUpdateVersion", "").toString().trim();
+    p.mmcEnabled = static_cast<bool>(v.getProperty("mmcEnabled", p.mmcEnabled));
+
+    const auto bindingsVar = v.getProperty("midiRemoteBindings", {});
+    if (const auto* arr = bindingsVar.getArray())
+    {
+        for (const auto& item : *arr)
+        {
+            if (!item.isObject())
+                continue;
+            const auto actionStr = item.getProperty("action", "").toString().toStdString();
+            if (auto act = MidiRemoteMapper::actionFromId(actionStr))
+            {
+                MidiRemoteBinding b;
+                b.action = *act;
+                b.statusType = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("statusType", 0xB0)), 0x80, 0xEF));
+                b.channel = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("channel", 0)), 0, 16));
+                b.number = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("number", 0)), 0, 127));
+                p.midiRemoteBindings.push_back(b);
+            }
+        }
+    }
     return p;
 }
 
@@ -105,6 +127,7 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
     obj->setProperty("preCountEnabled", p.preCountEnabled);
     obj->setProperty("lightTheme", p.lightTheme);
     obj->setProperty("baseFontSize", static_cast<double>(p.baseFontSize));
+    obj->setProperty("multiCoreMidi", p.multiCoreMidi);
 
     obj->setProperty("pianoSnap", p.pianoSnap);
     obj->setProperty("pianoAudition", p.pianoAudition);
@@ -121,6 +144,19 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
     obj->setProperty("explorerTreeWidth", p.explorerTreeWidth);
     if (p.skippedUpdateVersion.isNotEmpty())
         obj->setProperty("skippedUpdateVersion", p.skippedUpdateVersion);
+    obj->setProperty("mmcEnabled", p.mmcEnabled);
+
+    juce::Array<juce::var> bindingsArr;
+    for (const auto& b : p.midiRemoteBindings)
+    {
+        auto* bObj = new juce::DynamicObject();
+        bObj->setProperty("action", juce::String(MidiRemoteMapper::actionId(b.action)));
+        bObj->setProperty("statusType", static_cast<int>(b.statusType));
+        bObj->setProperty("channel", static_cast<int>(b.channel));
+        bObj->setProperty("number", static_cast<int>(b.number));
+        bindingsArr.add(juce::var(bObj));
+    }
+    obj->setProperty("midiRemoteBindings", bindingsArr);
 
     return prefsFile.replaceWithText(juce::JSON::toString(juce::var(obj), false));
 }

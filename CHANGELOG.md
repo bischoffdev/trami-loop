@@ -3,17 +3,28 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.0] - 2026-12-09
+## [1.0.0] - 2026-12-10
 
 ### Added
-- **Startup Splash Screen & Incremental Plugin Scan**: Frameless studio splash screen showing the TramiLoop logo, version badge, animated waveform/progress bar, automatic scan for newly installed VST3/AU plugins (skipping already-cached ones), and smooth fade-out.
-- **Searchable MIDI Instrument & FX Picker**: Replaced the flat instrument menu with a floating searchable popover (`All` / `VST3` / `AU` filters, vendor labels, cached plugin thumbnails, shared-track shortcuts, and keyboard navigation).
-- **Console-Style Inline Mixer Inserts**: Track, Bus, and Master Mixer strips now display inline FX slots (plus the MIDI Instrument slot on MIDI tracks) with click-to-open UI, power-dot/`Alt+click` bypass, right-click reorder/remove, and `+ FX` searchable insert without leaving the Mixer.
-- **Piano Roll Ruler Seek & Solo (`S`)**: Single-clicking the Piano Roll ruler seeks the main playhead (dragging still zooms), and a toolbar `S` button solos the active MIDI track.
-- **Named Project Files & Rename Project**: Projects now save as `<ProjectName>/<ProjectName>.trami` (backwards-compatible with legacy `project.trami`), with **File → Rename Project...** to rename the folder, `.trami` file, song title, and Recent Projects entry together.
+- **MIDI Remote Control, MIDI Learn & MMC**: Out-of-the-box Universal MMC SysEx transport control plus wait-free **MIDI Learn** (**Settings → MIDI Settings...** or right-click any Transport button) to map hardware buttons, pads, knobs, and faders to Record, Play/Pause, Stop, Rewind, Loop, Metronome, Pre-Count, Undo/Redo, Track Navigation, Mute/Solo/Arm, Track Volume/Pan, and Master Volume.
+- **Startup Splash Screen & Incremental Plugin Scan**: Frameless studio splash screen with automatic startup scan for newly installed or modified VST3/AU plugins (fast-skipping cached plugins).
+- **Searchable MIDI Instrument & FX Picker**: Floating searchable popover (`All` / `VST3` / `AU` filters, vendor labels, cached plugin thumbnails, shared-track shortcuts, and keyboard navigation).
+- **Console-Style Inline Mixer Inserts**: Inline FX slots (and MIDI Instrument slot) directly on Track, Bus, and Master Mixer strips with click-to-open UI, power-dot/`Alt+click` bypass, right-click reorder/remove, and `+ FX` popover.
+- **Named Project Files & Rename Project**: Projects save as `<ProjectName>/<ProjectName>.trami` (backwards-compatible with legacy `project.trami`), with **File → Rename Project...** to rename folder, `.trami` file, song title, and Recent Projects entry together.
+- **Open Button Recent Projects Dropdown**: Split chevron dropdown (and right-click) on the toolbar **Open** button for one-click access to Recent Projects.
+- **Multi-Track Move & Delete**: Drag-and-drop (with `"N tracks"` badge), right-click **Move N Tracks Up/Down**, and **Delete N Tracks** operate on all selected tracks together in one undo step.
+- **Configurable Base Font Size & Unified UI Styling**: **Settings → Base Font Size** (`10–16 pt`) with live rescaling across all windows and unified Typography & bevel button tokens.
+- **Audio Settings DSP & Latency Panel**: Live Sample Rate / Buffer / Round-Trip Latency / PDC / DSP % readout plus **Multi-Core Instrument Processing** and **Automatic PDC** toggles.
+- **Piano Roll Ruler Seek & Solo (`S`)**: Single-click ruler to seek main playhead (drag zooms), plus toolbar `S` button to solo the active MIDI track.
 
 ### Changed
-- **Consistent `Space` Playback**: `Space` now plays the main timeline everywhere including the Wave Editor (`Shift+Space` or the local `▶` button auditions the sample/slice in isolation).
+- **Real-Time MIDI, Audio & Plugin Performance**: Lock-free multi-core MIDI synth worker pool with real-time `QOS_CLASS_USER_INTERACTIVE` / `TIME_CRITICAL` thread priority, zero-lock unchanged plugin chain fast-paths, wait-free atomic PDC latency caches, and intra-block sample-accurate live hardware MIDI timestamps.
+- **Consistent `Space` Playback**: `Space` plays the main timeline everywhere including the Wave Editor (`Shift+Space` or local `▶` auditions the sample/slice in isolation).
+- **Duplicate Track Placement**: Duplicating a track inserts directly below it and preserves its folder membership.
+- **Mute & Solo Excluded from Undo/Redo**: Muting and soloing no longer push undo history states and are preserved across Undo/Redo.
+
+### Fixed
+- **Wave Editor Selection**: Clicking and dragging horizontally inside an existing selection now starts a new selection (vertical drag still adjusts selection gain), and expanding a selection to the left updates the Wave Editor playback start point immediately.
 
 ## [0.8.0] - 2026-12-08
 

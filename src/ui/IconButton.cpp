@@ -39,6 +39,60 @@ void IconButton::setActiveColour(juce::Colour colour)
     repaint();
 }
 
+void IconButton::setOnDropdownClick(std::function<void(juce::Rectangle<int> screenBounds)> cb)
+{
+    onDropdownClick_ = std::move(cb);
+    repaint();
+}
+
+bool IconButton::isInDropdownZone(int x) const noexcept
+{
+    return onDropdownClick_ != nullptr && getWidth() >= 36 && x >= getWidth() - 17;
+}
+
+void IconButton::mouseMove(const juce::MouseEvent& e)
+{
+    const bool inDrop = isInDropdownZone(e.x);
+    if (inDrop != hoverDropdown_)
+    {
+        hoverDropdown_ = inDrop;
+        repaint();
+    }
+    juce::Button::mouseMove(e);
+}
+
+void IconButton::mouseExit(const juce::MouseEvent& e)
+{
+    if (hoverDropdown_)
+    {
+        hoverDropdown_ = false;
+        repaint();
+    }
+    juce::Button::mouseExit(e);
+}
+
+void IconButton::mouseDown(const juce::MouseEvent& e)
+{
+    if (onDropdownClick_ && isEnabled() && (e.mods.isPopupMenu() || isInDropdownZone(e.x)))
+    {
+        suppressNextClick_ = true;
+        onDropdownClick_(getScreenBounds());
+        return;
+    }
+    suppressNextClick_ = false;
+    juce::Button::mouseDown(e);
+}
+
+void IconButton::mouseUp(const juce::MouseEvent& e)
+{
+    if (suppressNextClick_)
+    {
+        suppressNextClick_ = false;
+        return;
+    }
+    juce::Button::mouseUp(e);
+}
+
 void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
     auto bounds = getLocalBounds().toFloat().reduced(0.5f);
@@ -128,22 +182,27 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
         }
     }
 
-    const float totalW = bounds.getWidth();
-    const float totalH = bounds.getHeight();
+    auto contentBounds = bounds;
+    juce::Rectangle<float> dropdownBounds;
+    if (onDropdownClick_ != nullptr && bounds.getWidth() >= 36.0f)
+        dropdownBounds = contentBounds.removeFromRight(16.0f);
+
+    const float totalW = contentBounds.getWidth();
+    const float totalH = contentBounds.getHeight();
     juce::Rectangle<float> iconArea;
     juce::Rectangle<float> labelArea;
 
     // Prefer clean horizontal icon + label layout on toolbar-height buttons
-    const bool useHorizontal = !label_.isEmpty() && (totalW >= 54.0f && totalW > totalH * 1.45f);
+    const bool useHorizontal = !label_.isEmpty() && (totalW >= 52.0f && totalW > totalH * 1.35f);
 
     if (label_.isEmpty())
     {
-        iconArea = bounds.reduced(2.0f);
+        iconArea = contentBounds.reduced(2.0f);
     }
     else if (useHorizontal)
     {
         const float iconW = std::min(20.0f, totalH - 6.0f);
-        auto inner = bounds.reduced(5.0f, 2.0f);
+        auto inner = contentBounds.reduced(5.0f, 2.0f);
         iconArea = inner.removeFromLeft(iconW);
         inner.removeFromLeft(3.0f);
         labelArea = inner;
@@ -151,8 +210,8 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
     else
     {
         const float iconH = std::round(totalH * 0.52f);
-        iconArea = bounds.removeFromTop(iconH);
-        labelArea = bounds;
+        iconArea = contentBounds.removeFromTop(iconH);
+        labelArea = contentBounds;
     }
 
     if (shouldDrawButtonAsDown)
@@ -181,6 +240,29 @@ void IconButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlight
         g.drawText(label_, labelArea,
                    useHorizontal ? juce::Justification::centredLeft : juce::Justification::centred,
                    false);
+    }
+
+    if (!dropdownBounds.isEmpty())
+    {
+        if (hoverDropdown_ && shouldDrawButtonAsHighlighted)
+        {
+            g.setColour(Palette::ink().withAlpha(0.08f));
+            g.fillRoundedRectangle(dropdownBounds.reduced(1.0f, 2.0f), 3.0f);
+        }
+
+        g.setColour(Palette::ink().withAlpha(0.16f));
+        g.drawVerticalLine(juce::roundToInt(dropdownBounds.getX()),
+                           dropdownBounds.getY() + 4.0f,
+                           dropdownBounds.getBottom() - 4.0f);
+
+        const float cx = dropdownBounds.getCentreX() + 0.5f;
+        const float cy = dropdownBounds.getCentreY() + 0.5f;
+        juce::Path chevron;
+        chevron.startNewSubPath(cx - 3.2f, cy - 1.5f);
+        chevron.lineTo(cx, cy + 2.0f);
+        chevron.lineTo(cx + 3.2f, cy - 1.5f);
+        g.setColour((hoverDropdown_ ? Palette::ink() : textCol).withMultipliedAlpha(enabled ? 0.9f : 0.35f));
+        g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 }
 

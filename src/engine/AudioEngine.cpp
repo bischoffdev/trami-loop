@@ -13,6 +13,7 @@ AudioEngine::AudioEngine()
 
 AudioEngine::~AudioEngine()
 {
+    cancelPendingUpdate();
     stopTimer();
     deviceManager_.removeChangeListener(this);
     saveDeviceSettings();
@@ -75,7 +76,33 @@ juce::String AudioEngine::start()
     if (device == nullptr)
         return "No audio device available.";
 
+    // On first launch (no saved preferences), avoid ultra-tiny default buffer sizes (< 256 samples)
+    // that can cause heavy VST3/AU instruments and effects to underrun out of the box.
+    if (!hasSavedState && device->getCurrentBufferSizeSamples() > 0 && device->getCurrentBufferSizeSamples() < 256)
+    {
+        const auto availSizes = device->getAvailableBufferSizes();
+        int preferred = 0;
+        for (int sz : availSizes)
+        {
+            if (sz >= 256 && sz <= 512)
+            {
+                preferred = sz;
+                break;
+            }
+        }
+        if (preferred >= 256)
+        {
+            auto setup = deviceManager_.getAudioDeviceSetup();
+            setup.bufferSize = preferred;
+            deviceManager_.setAudioDeviceSetup(setup, true);
+            device = deviceManager_.getCurrentAudioDevice();
+            if (device == nullptr)
+                return "No audio device available.";
+        }
+    }
+
     sampleRate_ = device->getCurrentSampleRate();
+    currentBlockSize_.store(std::max(1, device->getCurrentBufferSizeSamples()), std::memory_order_relaxed);
     sequencer_ = std::make_unique<Sequencer>(exchange_, sampleRate_);
     sequencer_->setPluginProcessor(&pluginHost_);
     sequencer_->setMidiInputQueue(&midiInputQueue_);
@@ -232,19 +259,71 @@ void AudioEngine::sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::
 
 void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const juce::MidiMessage& message)
 {
+    if (message.isSysEx())
+    {
+        if (midiRemote_.processSysEx(message.getSysExData(), message.getSysExDataSize()))
+        {
+            midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
+            triggerAsyncUpdate();
+        }
+        return;
+    }
+
     const int size = message.getRawDataSize();
-    if (size <= 0 || size > 3 || message.isSysEx())
+    if (size <= 0 || size > 3)
         return;
 
     const auto* raw = message.getRawData();
+    const std::uint8_t status = raw[0];
+    const std::uint8_t d1 = (size >= 2) ? raw[1] : 0;
+    const std::uint8_t d2 = (size >= 3) ? raw[2] : 0;
+
+    // Intercept MIDI Learn / mapped remote control actions before musical track routing
+    if (midiRemote_.processChannelMessage(status, d1, d2))
+    {
+        midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
+        triggerAsyncUpdate();
+        return;
+    }
+
     LiveMidiMessage msg;
-    msg.status = raw[0];
-    msg.data1 = (size >= 2) ? raw[1] : 0;
-    msg.data2 = (size >= 3) ? raw[2] : 0;
+    msg.status = status;
+    msg.data1 = d1;
+    msg.data2 = d2;
     msg.targetTrack = -1; // Route to armed MIDI tracks
+
+    // Compute intra-block sample offset relative to the start of the active audio callback
+    // so live MIDI notes are placed sample-accurately within the block instead of clumping at sample 0.
+    const std::int64_t cbStart = lastCallbackTicks_.load(std::memory_order_relaxed);
+    const int blkSize = std::max(1, currentBlockSize_.load(std::memory_order_relaxed));
+    if (cbStart > 0)
+    {
+        const std::int64_t nowTicks = juce::Time::getHighResolutionTicks();
+        const double elapsedSec = juce::Time::highResolutionTicksToSeconds(std::max<std::int64_t>(0, nowTicks - cbStart));
+        const int estSample = static_cast<int>(elapsedSec * std::max(8000.0, sampleRate_));
+        msg.sampleOffset = std::clamp(estSample, 0, blkSize - 1);
+    }
 
     midiInputQueue_.push(msg);
     midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void AudioEngine::handleAsyncUpdate()
+{
+    const std::uint64_t curRev = midiRemote_.bindingRevision();
+    if (curRev != lastNotifiedRemoteRev_)
+    {
+        lastNotifiedRemoteRev_ = curRev;
+        if (onRemoteMappingChanged)
+            onRemoteMappingChanged();
+    }
+
+    MidiRemoteEvent ev;
+    while (midiRemote_.popPendingEvent(ev))
+    {
+        if (onRemoteAction)
+            onRemoteAction(ev);
+    }
 }
 
 AudioEngine::PerformanceMetrics AudioEngine::performanceMetrics() const noexcept
@@ -277,7 +356,9 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
             if (sequencer_ != nullptr)
                 sequencer_->setSampleRate(sampleRate_);
         }
-        pluginHost_.prepareToPlay(sampleRate_, device->getCurrentBufferSizeSamples());
+        const int bufSz = device->getCurrentBufferSizeSamples();
+        currentBlockSize_.store(std::max(1, bufSz), std::memory_order_relaxed);
+        pluginHost_.prepareToPlay(sampleRate_, bufSz);
     }
 }
 
@@ -295,6 +376,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputs, i
 {
     juce::ScopedNoDenormals noDenormals;
     const auto startTicks = juce::Time::getHighResolutionTicks();
+    lastCallbackTicks_.store(startTicks, std::memory_order_relaxed);
+    currentBlockSize_.store(std::max(1, numSamples), std::memory_order_relaxed);
 
     // Advance recorder pre-count, trigger audible pre-count clicks, and start playback when pre-count completes
     const auto adv = recorder_.advanceSamples(numSamples);

@@ -7,10 +7,9 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
-#include <condition_variable>
+#include <atomic>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -88,6 +87,25 @@ public:
     /// Clears all hosted plugin chains (e.g. when loading a new project).
     void clearAllChains();
 
+    static constexpr int kMaxMeterSlots = 16;
+    struct ChainMeterSnapshot
+    {
+        float inPeak = 0.0f;
+        float outPeak = 0.0f;
+        float instrumentPeak = 0.0f;
+        int numSlots = 0;
+        std::array<float, kMaxMeterSlots> slotInPeak{};
+        std::array<float, kMaxMeterSlots> slotOutPeak{};
+        std::array<bool, kMaxMeterSlots> slotBypassed{};
+    };
+
+    /// Non-blocking UI-thread query returning live instantaneous signal peaks across an FX chain.
+    ChainMeterSnapshot readChainMeters(TargetKind kind, std::uint32_t targetId) const noexcept;
+
+    /// Enables or disables parallel multi-core rendering of independent MIDI instruments.
+    void setMultiCoreEnabled(bool enabled) noexcept { multiCoreEnabled_.store(enabled, std::memory_order_relaxed); }
+    bool isMultiCoreEnabled() const noexcept { return multiCoreEnabled_.load(std::memory_order_relaxed); }
+
     // --- AudioPluginProcessor (audio thread, non-blocking try-lock) ----------
     void processClip(std::uint32_t clipId, float* left, float* right, int numSamples) noexcept override;
     void processTrack(int trackIndex, float* left, float* right, int numSamples) noexcept override;
@@ -105,12 +123,38 @@ public:
     int masterLatencySamples() const noexcept override;
 
 private:
+    struct SlotMeterAtomics
+    {
+        std::atomic<float> peakIn{0.0f};
+        std::atomic<float> peakOut{0.0f};
+        std::atomic<std::uint64_t> lastBlock{0};
+
+        SlotMeterAtomics() noexcept = default;
+        SlotMeterAtomics(const SlotMeterAtomics& o) noexcept
+            : peakIn(o.peakIn.load(std::memory_order_relaxed)),
+              peakOut(o.peakOut.load(std::memory_order_relaxed)),
+              lastBlock(o.lastBlock.load(std::memory_order_relaxed))
+        {
+        }
+        SlotMeterAtomics& operator=(const SlotMeterAtomics& o) noexcept
+        {
+            if (this != &o)
+            {
+                peakIn.store(o.peakIn.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                peakOut.store(o.peakOut.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                lastBlock.store(o.lastBlock.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            }
+            return *this;
+        }
+    };
+
     struct HostedSlot
     {
         std::string identifierString;
         std::uint64_t trackRuntimeId = 0;
         bool bypassed = false;
         int latencySamples = 0;
+        SlotMeterAtomics meter;
         std::unique_ptr<juce::AudioPluginInstance> instance;
     };
 
@@ -187,6 +231,9 @@ private:
     void captureChainStates(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static void syncChainLatencies(const std::vector<HostedSlot>& liveChain, std::vector<PluginSlot>& modelChain);
     static int computeChainLatency(const std::vector<HostedSlot>& chain) noexcept;
+    static std::string slotIdentifierKey(const PluginSlot& slot);
+    static bool chainsMatchKeys(const std::vector<HostedSlot>& liveChain, const std::vector<PluginSlot>& modelChain) noexcept;
+    static bool chainsMatchExact(const std::vector<HostedSlot>& liveChain, const std::vector<PluginSlot>& modelChain) noexcept;
     void updateTrackCachedState(TrackDspSlot& ts) noexcept;
     void processChain(std::vector<HostedSlot>& chain, float* left, float* right, int numSamples) noexcept;
     void processChainWithScratch(std::vector<HostedSlot>& chain, juce::AudioBuffer<float>& scratch,
@@ -213,14 +260,18 @@ private:
     juce::MidiBuffer emptyMidi_;
     TramiPlayHead playHead_;
 
-    // Persistent worker pool for parallel multi-track MIDI instrument rendering
+    // Lock-free cached latencies for wait-free audio-thread PDC queries
+    std::atomic<int> cachedMasterLatencySamples_{0};
+    std::array<std::atomic<int>, Sequencer::kMaxBuses> cachedBusLatencySamples_{};
+    std::atomic<std::uint64_t> audioBlockCounter_{1};
+
+    // Persistent real-time worker pool for lock-free parallel multi-track MIDI instrument rendering
+    std::atomic<bool> multiCoreEnabled_{true};
     std::vector<std::thread> midiWorkers_;
-    std::mutex workerWakeMutex_;
-    std::condition_variable workerWakeCv_;
-    bool workersStop_ = false;
-    std::uint64_t workerGeneration_ = 0;
-    const MidiTrackJob* activeBatchJobs_ = nullptr;
-    int activeBatchCount_ = 0;
+    std::atomic<bool> workersStop_{false};
+    std::atomic<const MidiTrackJob*> activeBatchJobs_{nullptr};
+    std::atomic<int> activeBatchCount_{0};
+    std::atomic<std::uint64_t> workerGeneration_{0};
     std::atomic<int> nextBatchJob_{0};
     std::atomic<int> completedBatchJobs_{0};
 

@@ -31,6 +31,18 @@ public:
     void setOnShowToast(std::function<void(const juce::String&)> cb) { onShowToast_ = std::move(cb); }
     void setOnSwingChanged(std::function<void(double)> cb) { onSwingChanged_ = std::move(cb); }
     void setOnTimeSignatureChanged(std::function<void()> cb) { onTimeSignatureChanged_ = std::move(cb); }
+    void setOnOpenMidiSettings(std::function<void()> cb) { onOpenMidiSettings_ = std::move(cb); }
+    void setOnRemoteBindingsEdited(std::function<void()> cb) { onRemoteBindingsEdited_ = std::move(cb); }
+
+    // Programmatic / MIDI Remote triggers
+    void triggerRecordToggle();
+    void triggerPlayToggle();
+    void triggerPlay();
+    void triggerStop();
+    void triggerRewind();
+    void triggerLoopToggle();
+    void triggerMetronomeToggle();
+    void triggerCountInToggle();
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -58,14 +70,18 @@ private:
     public:
         TransportButton(TransportIcon icon, const juce::String& tooltipText = {});
         void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+        void mouseDown(const juce::MouseEvent& e) override;
 
         TransportIcon icon() const noexcept { return icon_; }
         void setBorderSides(bool left, bool right) { borderLeft_ = left; borderRight_ = right; }
+        void setLearningHighlight(bool active) noexcept { if (learning_ != active) { learning_ = active; repaint(); } }
+        std::function<void(juce::Point<int> screenPos)> onRightClick;
 
     private:
         TransportIcon icon_;
         bool borderLeft_ = false;
         bool borderRight_ = false;
+        bool learning_ = false;
     };
 
     class StepperButton : public juce::Button
@@ -104,10 +120,14 @@ private:
     int loopStart_ = 0;
     int loopEnd_ = 4;
     bool loopIsBars_ = true;
+    void showButtonMidiLearnMenu(MidiRemoteAction action, juce::Point<int> screenPos);
+
     std::function<void(int start, int end)> onLoopRangeChanged_;
     std::function<void(const juce::String&)> onShowToast_;
     std::function<void(double)> onSwingChanged_;
     std::function<void()> onTimeSignatureChanged_;
+    std::function<void()> onOpenMidiSettings_;
+    std::function<void()> onRemoteBindingsEdited_;
 
     // Transport buttons cluster
     TransportButton recordButton_{TransportIcon::Record, "Record (R)"};

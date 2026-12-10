@@ -301,7 +301,7 @@ private:
     void renderMetronome(float* left, float* right, int numSamples) noexcept;
     void stopAllVoices(bool sendMidiPanic = false) noexcept;
     void stopTrackVoicesAt(int offsetInBlock) noexcept;
-    void drainLiveMidiInput() noexcept;
+    void drainLiveMidiInput(int numSamples) noexcept;
     void sendMidiAllNotesOff(int offsetInBlock) noexcept;
     void pushRecordedMidiEvent(const RecordedMidiEvent& ev) noexcept;
     bool hasVoicesFrom(const PlaybackSnapshot* snapshot) const noexcept;

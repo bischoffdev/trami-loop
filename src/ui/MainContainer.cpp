@@ -116,6 +116,7 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     patternView_ = std::make_unique<PatternView>(song_, engine_, stretchCache_);
     patternView_->setOnPushUndo([this]() { pushUndoState(); });
     patternView_->setOnOpenProject([this]() { openProjectDialog(); });
+    patternView_->setOnOpenRecentMenu([this](juce::Rectangle<int> screenBounds) { showRecentProjectsPopup(screenBounds); });
     patternView_->setOnSaveProject([this]() { saveProjectDialog(false, {}, true); });
     patternView_->setOnSaveProjectAs([this]() { saveProjectDialog(true); });
     patternView_->setOnSongRenamed([this](const juce::String& newName)
@@ -175,6 +176,15 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
         if (patternView_ != nullptr)
             patternView_->onTimeSignatureChanged();
     });
+    transportBar_->setOnOpenMidiSettings([this]() { showMidiSettingsDialog(); });
+    transportBar_->setOnRemoteBindingsEdited([this]() { saveMidiRemotePreferences(); });
+
+    engine_.onRemoteAction = [this](const MidiRemoteEvent& ev) {
+        handleMidiRemoteEvent(ev);
+    };
+    engine_.onRemoteMappingChanged = [this]() {
+        saveMidiRemotePreferences();
+    };
 
     engine_.sequencer().setMasterVolume(song_.masterVolume());
 
@@ -218,6 +228,9 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
 
 MainContainer::~MainContainer()
 {
+    engine_.onRemoteAction = nullptr;
+    engine_.onRemoteMappingChanged = nullptr;
+    engine_.midiRemote().cancelLearn();
     if (!lastSessionSaved_)
         saveLastSessionLayout();
     if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
@@ -713,6 +726,9 @@ void MainContainer::saveCurrentLayoutAsDialog()
 void MainContainer::restoreLastSessionLayout()
 {
     const auto prefs = LayoutManager::loadPreferences();
+    engine_.pluginHost().setMultiCoreEnabled(prefs.multiCoreMidi);
+    engine_.midiRemote().setMmcEnabled(prefs.mmcEnabled);
+    engine_.midiRemote().setAllBindings(prefs.midiRemoteBindings);
     song_.setAutoCrossfadeEnabled(prefs.autoCrossfade);
     song_.setEnvelopeLockEnabled(prefs.envelopeLock);
     song_.setRippleEditEnabled(prefs.rippleEdit);
@@ -761,6 +777,9 @@ void MainContainer::saveLastSessionLayout()
     ToolPreferences prefs = LayoutManager::loadPreferences();
     prefs.lightTheme = Palette::isLight();
     prefs.baseFontSize = Typography::baseSize();
+    prefs.multiCoreMidi = engine_.pluginHost().isMultiCoreEnabled();
+    prefs.mmcEnabled = engine_.midiRemote().isMmcEnabled();
+    prefs.midiRemoteBindings = engine_.midiRemote().allBindings();
     prefs.autoCrossfade = song_.autoCrossfadeEnabled();
     prefs.envelopeLock = song_.envelopeLockEnabled();
     prefs.rippleEdit = song_.rippleEditEnabled();
@@ -1601,11 +1620,202 @@ void MainContainer::openProjectFile(const std::filesystem::path& chosen)
     }
 }
 
+void MainContainer::showRecentProjectsPopup(juce::Rectangle<int> anchorScreenBounds)
+{
+    loadRecentProjects();
+
+    juce::PopupMenu m;
+#if JUCE_MAC
+    const juce::String openLabel = "Open Project...\tCmd+O";
+#else
+    const juce::String openLabel = "Open Project...\tCtrl+O";
+#endif
+    m.addItem(1, openLabel);
+    m.addSeparator();
+
+    if (recentProjects_.empty())
+    {
+        m.addItem(-1, "(No Recent Projects)", false);
+    }
+    else
+    {
+        m.addSectionHeader("Recent Projects");
+        for (int i = 0; i < static_cast<int>(recentProjects_.size()) && i < 10; ++i)
+        {
+            const auto& p = recentProjects_[static_cast<std::size_t>(i)];
+            const std::string name = (p.filename() == "project.trami")
+                                         ? p.parent_path().filename().string()
+                                         : p.stem().string();
+            const std::string parentDir = p.parent_path().parent_path().filename().string();
+            juce::String label = juce::String::fromUTF8(name.c_str());
+            if (!parentDir.empty())
+                label += "  (" + juce::String::fromUTF8(parentDir.c_str()) + ")";
+            const bool isCurrent = currentProjectDir_.has_value() &&
+                                   (p == *currentProjectDir_ || p.parent_path() == *currentProjectDir_);
+            m.addItem(100 + i, label, true, isCurrent);
+        }
+        m.addSeparator();
+        m.addItem(99, "Clear Recent Projects");
+    }
+
+    juce::Component::SafePointer<MainContainer> safeThis(this);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchorScreenBounds),
+                    [safeThis](int res)
+                    {
+                        if (safeThis == nullptr || res <= 0)
+                            return;
+                        if (res == 1)
+                        {
+                            safeThis->openProjectDialog();
+                        }
+                        else if (res == 99)
+                        {
+                            safeThis->clearRecentProjects();
+                        }
+                        else if (res >= 100 && res < 100 + static_cast<int>(safeThis->recentProjects_.size()))
+                        {
+                            const auto pathToOpen = safeThis->recentProjects_[static_cast<std::size_t>(res - 100)];
+                            safeThis->confirmDiscardUnsavedChanges("Open Recent Project", [safeThis, pathToOpen]()
+                            {
+                                if (safeThis != nullptr)
+                                    safeThis->openProjectFile(pathToOpen);
+                            });
+                        }
+                    });
+}
+
 void MainContainer::showSettingsDialog()
 {
-    auto* comp =
-        new juce::AudioDeviceSelectorComponent(engine_.deviceManager(), 0, 32, 0, 2, false, false, true, false);
-    comp->setSize(500, 420);
+    class AudioSettingsPanel final : public juce::Component, private juce::Timer
+    {
+    public:
+        AudioSettingsPanel(AudioEngine& engine, Song& song, std::function<void()> onPdcChanged)
+            : engine_(engine),
+              song_(song),
+              onPdcChanged_(std::move(onPdcChanged)),
+              selector_(engine.deviceManager(), 0, 32, 0, 2, false, false, true, false)
+        {
+            addAndMakeVisible(selector_);
+
+            perfHeader_.setText("Real-Time DSP & Plugin Performance", juce::dontSendNotification);
+            perfHeader_.setFont(Typography::label(true));
+            perfHeader_.setColour(juce::Label::textColourId, Palette::text);
+            addAndMakeVisible(perfHeader_);
+
+            multiCoreToggle_.setButtonText("Multi-Core Instrument Processing (parallel VST3/AU synths across CPU cores)");
+            multiCoreToggle_.setToggleState(engine_.pluginHost().isMultiCoreEnabled(), juce::dontSendNotification);
+            multiCoreToggle_.setTooltip("Renders independent MIDI instrument tracks in parallel on real-time worker threads. "
+                                        "Disable if a specific legacy plugin glitches when called from multiple threads.");
+            multiCoreToggle_.onClick = [this]()
+            {
+                const bool on = multiCoreToggle_.getToggleState();
+                engine_.pluginHost().setMultiCoreEnabled(on);
+                auto prefs = LayoutManager::loadPreferences();
+                prefs.multiCoreMidi = on;
+                LayoutManager::savePreferences(prefs);
+            };
+            addAndMakeVisible(multiCoreToggle_);
+
+            pdcToggle_.setButtonText("Automatic Plugin Delay Compensation (PDC)");
+            pdcToggle_.setToggleState(song_.pdcEnabled(), juce::dontSendNotification);
+            pdcToggle_.setTooltip("Aligns all tracks and buses to the highest plugin latency. "
+                                  "Uncheck for zero-added-latency live MIDI keyboard playing through lookahead FX.");
+            pdcToggle_.onClick = [this]()
+            {
+                const bool on = pdcToggle_.getToggleState();
+                song_.setPdcEnabled(on);
+                engine_.sequencer().setPdcEnabled(on);
+                if (onPdcChanged_)
+                    onPdcChanged_();
+            };
+            addAndMakeVisible(pdcToggle_);
+
+            statusLabel_.setFont(Typography::small(true));
+            statusLabel_.setColour(juce::Label::textColourId, Palette::accent);
+            addAndMakeVisible(statusLabel_);
+
+            tipLabel_.setText("Tip: Use 256-512 samples if heavy instruments or FX sound scratchy; use 64-128 samples for low-latency live playing.",
+                              juce::dontSendNotification);
+            tipLabel_.setFont(Typography::small(false));
+            tipLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+            addAndMakeVisible(tipLabel_);
+
+            updateMetricsText();
+            setSize(540, 560);
+            startTimerHz(8);
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(Palette::surface);
+            const auto sepY = selector_.getBottom() + 6;
+            g.setColour(Palette::gridLine);
+            g.drawHorizontalLine(sepY, 14.0f, static_cast<float>(getWidth() - 14));
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds();
+            auto footer = area.removeFromBottom(142).reduced(16, 8);
+            selector_.setBounds(area);
+
+            footer.removeFromTop(4);
+            perfHeader_.setBounds(footer.removeFromTop(20));
+            footer.removeFromTop(4);
+            multiCoreToggle_.setBounds(footer.removeFromTop(22));
+            footer.removeFromTop(2);
+            pdcToggle_.setBounds(footer.removeFromTop(22));
+            footer.removeFromTop(6);
+            statusLabel_.setBounds(footer.removeFromTop(18));
+            footer.removeFromTop(2);
+            tipLabel_.setBounds(footer.removeFromTop(28));
+        }
+
+    private:
+        void timerCallback() override { updateMetricsText(); }
+
+        void updateMetricsText()
+        {
+            auto* dev = engine_.deviceManager().getCurrentAudioDevice();
+            const double sr = (dev != nullptr && dev->getCurrentSampleRate() > 0.0) ? dev->getCurrentSampleRate() : engine_.sampleRate();
+            const int buf = (dev != nullptr) ? dev->getCurrentBufferSizeSamples() : 0;
+            const double bufMs = (sr > 0.0) ? (static_cast<double>(buf) * 1000.0 / sr) : 0.0;
+            const int inLat = engine_.inputLatencySamples();
+            const int outLat = engine_.outputLatencySamples();
+            const auto perf = engine_.performanceMetrics();
+            const double rtMs = (sr > 0.0) ? (static_cast<double>(inLat + outLat + perf.pdcLatencySamples) * 1000.0 / sr) : 0.0;
+            const int cpuPct = juce::roundToInt(perf.cpuLoad * 100.0f);
+
+            juce::String text = juce::String(sr / 1000.0, 1) + " kHz   |   Buffer: " +
+                                juce::String(buf) + " (" + juce::String(bufMs, 1) + " ms)   |   Round-Trip: " +
+                                juce::String(rtMs, 1) + " ms";
+            if (perf.pdcLatencySamples > 0)
+                text += " (PDC " + juce::String(perf.pdcLatencySamples) + " smp)";
+            text += "   |   DSP: " + juce::String(cpuPct) + "%";
+            statusLabel_.setText(text, juce::dontSendNotification);
+        }
+
+        AudioEngine& engine_;
+        Song& song_;
+        std::function<void()> onPdcChanged_;
+        juce::AudioDeviceSelectorComponent selector_;
+        juce::Label perfHeader_;
+        juce::ToggleButton multiCoreToggle_;
+        juce::ToggleButton pdcToggle_;
+        juce::Label statusLabel_;
+        juce::Label tipLabel_;
+    };
+
+    auto* comp = new AudioSettingsPanel(engine_, song_, [this]()
+    {
+        if (patternView_ != nullptr)
+        {
+            patternView_->publishSnapshotQuick();
+            if (auto* dock = patternView_->dockPanel())
+                dock->refreshFromModel();
+        }
+        markDirty(true);
+    });
 
     juce::DialogWindow::LaunchOptions opt;
     opt.dialogTitle = "Audio Settings";
@@ -1617,19 +1827,77 @@ void MainContainer::showSettingsDialog()
     opt.launchAsync();
 }
 
+void MainContainer::saveMidiRemotePreferences()
+{
+    auto prefs = LayoutManager::loadPreferences();
+    prefs.mmcEnabled = engine_.midiRemote().isMmcEnabled();
+    prefs.midiRemoteBindings = engine_.midiRemote().allBindings();
+    LayoutManager::savePreferences(prefs);
+}
+
+void MainContainer::handleMidiRemoteEvent(const MidiRemoteEvent& ev)
+{
+    switch (ev.action)
+    {
+        case MidiRemoteAction::PlayToggle:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerPlayToggle();
+            break;
+        case MidiRemoteAction::Play:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerPlay();
+            break;
+        case MidiRemoteAction::Stop:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerStop();
+            break;
+        case MidiRemoteAction::RecordToggle:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerRecordToggle();
+            break;
+        case MidiRemoteAction::Rewind:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerRewind();
+            break;
+        case MidiRemoteAction::LoopToggle:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerLoopToggle();
+            break;
+        case MidiRemoteAction::MetronomeToggle:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerMetronomeToggle();
+            break;
+        case MidiRemoteAction::CountInToggle:
+            if (transportBar_ != nullptr)
+                transportBar_->triggerCountInToggle();
+            break;
+        case MidiRemoteAction::Undo:
+            performUndo();
+            break;
+        case MidiRemoteAction::Redo:
+            performRedo();
+            break;
+        default:
+            if (patternView_ != nullptr)
+                patternView_->handleMidiRemoteAction(ev.action, ev.value);
+            break;
+    }
+}
+
 void MainContainer::showMidiSettingsDialog()
 {
-    class MidiSettingsPanel : public juce::Component, private juce::Timer
+    class MidiSettingsPanel final : public juce::Component, private juce::Timer
     {
     public:
-        explicit MidiSettingsPanel(AudioEngine& engine) : engine_(engine)
+        MidiSettingsPanel(AudioEngine& engine, std::function<void()> onBindingsSaved)
+            : engine_(engine), onBindingsSaved_(std::move(onBindingsSaved))
         {
             titleLabel_.setText("MIDI Input Devices", juce::dontSendNotification);
             titleLabel_.setFont(Typography::heading(true));
             titleLabel_.setColour(juce::Label::textColourId, Palette::text);
             addAndMakeVisible(titleLabel_);
 
-            hintLabel_.setText("Enable MIDI controllers or virtual buses (e.g. IAC Driver) to play armed MIDI tracks.",
+            hintLabel_.setText("Enable MIDI keyboards/controllers to play armed MIDI tracks and trigger remote controls.",
                                juce::dontSendNotification);
             hintLabel_.setFont(Typography::small(false));
             hintLabel_.setColour(juce::Label::textColourId, Palette::textDim);
@@ -1639,14 +1907,59 @@ void MainContainer::showMidiSettingsDialog()
             refreshButton_.onClick = [this]() { rebuildDeviceList(); };
             addAndMakeVisible(refreshButton_);
 
-            viewport_.setViewedComponent(&listContainer_, false);
-            viewport_.setScrollBarsShown(true, false);
-            addAndMakeVisible(viewport_);
+            deviceViewport_.setViewedComponent(&deviceListContainer_, false);
+            deviceViewport_.setScrollBarsShown(true, false);
+            addAndMakeVisible(deviceViewport_);
+
+            mmcToggle_.setButtonText("Accept MMC Transport Controls (Universal MIDI Machine Control SysEx)");
+            mmcToggle_.setToggleState(engine_.midiRemote().isMmcEnabled(), juce::dontSendNotification);
+            mmcToggle_.onClick = [this]()
+            {
+                engine_.midiRemote().setMmcEnabled(mmcToggle_.getToggleState());
+                if (onBindingsSaved_)
+                    onBindingsSaved_();
+            };
+            addAndMakeVisible(mmcToggle_);
+
+            remoteHeaderLabel_.setText("MIDI Remote Control & Learn", juce::dontSendNotification);
+            remoteHeaderLabel_.setFont(Typography::heading(true));
+            remoteHeaderLabel_.setColour(juce::Label::textColourId, Palette::text);
+            addAndMakeVisible(remoteHeaderLabel_);
+
+            remoteHintLabel_.setText("Click Learn and press a button, pad, knob, or fader on your MIDI controller (you can also right-click Transport buttons).",
+                                     juce::dontSendNotification);
+            remoteHintLabel_.setFont(Typography::small(false));
+            remoteHintLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+            addAndMakeVisible(remoteHintLabel_);
+
+            clearAllBtn_.setButtonText("Clear All Mappings");
+            clearAllBtn_.onClick = [this]()
+            {
+                engine_.midiRemote().cancelLearn();
+                engine_.midiRemote().clearAllBindings();
+                if (onBindingsSaved_)
+                    onBindingsSaved_();
+                syncRemoteRows();
+            };
+            addAndMakeVisible(clearAllBtn_);
+
+            remoteViewport_.setViewedComponent(&remoteListContainer_, false);
+            remoteViewport_.setScrollBarsShown(true, false);
+            addAndMakeVisible(remoteViewport_);
 
             lastActivityCount_ = engine_.midiActivityCount();
+            lastBindingRev_ = engine_.midiRemote().bindingRevision();
             rebuildDeviceList();
-            setSize(460, 340);
+            buildRemoteRows();
+            syncRemoteRows();
+            setSize(560, 560);
             startTimerHz(20);
+        }
+
+        ~MidiSettingsPanel() override
+        {
+            stopTimer();
+            engine_.midiRemote().cancelLearn();
         }
 
         void paint(juce::Graphics& g) override
@@ -1667,31 +1980,60 @@ void MainContainer::showMidiSettingsDialog()
             g.setColour(active ? Palette::text : Palette::textDim);
             g.drawText("MIDI In", static_cast<int>(ledX + 10), 15, 96, 18, juce::Justification::centredLeft);
 
+            // Recessed frames around both viewports
+            g.setColour(Palette::panelBackground);
+            g.fillRoundedRectangle(deviceViewport_.getBounds().toFloat(), 4.0f);
+            g.fillRoundedRectangle(remoteViewport_.getBounds().toFloat(), 4.0f);
+            g.setColour(Palette::gridLine);
+            g.drawRoundedRectangle(deviceViewport_.getBounds().toFloat(), 4.0f, 1.0f);
+            g.drawRoundedRectangle(remoteViewport_.getBounds().toFloat(), 4.0f, 1.0f);
+
             if (deviceToggles_.empty())
             {
                 g.setColour(Palette::textDim);
                 g.setFont(Typography::body(false));
-                g.drawText("No MIDI input devices detected.\nConnect a MIDI controller and click Refresh Devices.",
-                           viewport_.getBounds().reduced(12), juce::Justification::centred);
+                g.drawText("No MIDI input devices detected. Connect a controller and click Refresh Devices.",
+                           deviceViewport_.getBounds().reduced(12), juce::Justification::centred);
             }
         }
 
         void resized() override
         {
             auto r = getLocalBounds().reduced(16);
-            titleLabel_.setBounds(r.removeFromTop(22));
-            hintLabel_.setBounds(r.removeFromTop(20));
-            r.removeFromTop(8);
+            auto topRow = r.removeFromTop(22);
+            titleLabel_.setBounds(topRow.withTrimmedRight(110));
+            hintLabel_.setBounds(r.removeFromTop(18));
+            r.removeFromTop(6);
 
-            auto footer = r.removeFromBottom(30);
-            refreshButton_.setBounds(footer.removeFromLeft(130));
+            deviceViewport_.setBounds(r.removeFromTop(104));
+            r.removeFromTop(6);
 
-            r.removeFromBottom(8);
-            viewport_.setBounds(r);
+            auto devFooter = r.removeFromTop(24);
+            refreshButton_.setBounds(devFooter.removeFromRight(124));
+            mmcToggle_.setBounds(devFooter);
+
+            r.removeFromTop(12);
+            auto remHeaderRow = r.removeFromTop(24);
+            clearAllBtn_.setBounds(remHeaderRow.removeFromRight(136));
+            remoteHeaderLabel_.setBounds(remHeaderRow);
+            remoteHintLabel_.setBounds(r.removeFromTop(18));
+            r.removeFromTop(6);
+
+            remoteViewport_.setBounds(r);
             layoutDeviceRows();
+            layoutRemoteRows();
         }
 
     private:
+        struct RemoteRow
+        {
+            MidiRemoteAction action = MidiRemoteAction::PlayToggle;
+            std::unique_ptr<juce::Label> nameLabel;
+            std::unique_ptr<juce::Label> bindingLabel;
+            std::unique_ptr<juce::TextButton> learnButton;
+            std::unique_ptr<juce::TextButton> clearButton;
+        };
+
         void timerCallback() override
         {
             const auto count = engine_.midiActivityCount();
@@ -1707,12 +2049,21 @@ void MainContainer::showMidiSettingsDialog()
                 if (activityHoldTicks_ == 0)
                     repaint();
             }
+
+            const auto rev = engine_.midiRemote().bindingRevision();
+            const auto learning = engine_.midiRemote().learningAction();
+            if (rev != lastBindingRev_ || learning != lastLearning_)
+            {
+                lastBindingRev_ = rev;
+                lastLearning_ = learning;
+                syncRemoteRows();
+            }
         }
 
         void rebuildDeviceList()
         {
             deviceToggles_.clear();
-            listContainer_.removeAllChildren();
+            deviceListContainer_.removeAllChildren();
 
             const auto devices = engine_.availableMidiInputs();
             for (const auto& info : devices)
@@ -1723,7 +2074,7 @@ void MainContainer::showMidiSettingsDialog()
                 toggle->onClick = [this, id, btn = toggle.get()]() {
                     engine_.setMidiInputEnabled(id, btn->getToggleState());
                 };
-                listContainer_.addAndMakeVisible(toggle.get());
+                deviceListContainer_.addAndMakeVisible(toggle.get());
                 deviceToggles_.push_back(std::move(toggle));
             }
             layoutDeviceRows();
@@ -1732,32 +2083,166 @@ void MainContainer::showMidiSettingsDialog()
 
         void layoutDeviceRows()
         {
-            constexpr int kRowH = 28;
-            const int w = std::max(200, viewport_.getWidth() - 16);
-            const int totalH = std::max(viewport_.getHeight(), static_cast<int>(deviceToggles_.size()) * kRowH + 8);
-            listContainer_.setSize(w, totalH);
+            constexpr int kRowH = 26;
+            const int w = std::max(200, deviceViewport_.getWidth() - 16);
+            const int totalH = std::max(deviceViewport_.getHeight(), static_cast<int>(deviceToggles_.size()) * kRowH + 8);
+            deviceListContainer_.setSize(w, totalH);
             int y = 4;
             for (auto& t : deviceToggles_)
             {
-                t->setBounds(4, y, w - 8, kRowH - 2);
+                t->setBounds(6, y, w - 12, kRowH - 2);
+                y += kRowH;
+            }
+        }
+
+        void buildRemoteRows()
+        {
+            remoteRows_.clear();
+            remoteListContainer_.removeAllChildren();
+
+            static constexpr MidiRemoteAction kShownActions[] = {
+                MidiRemoteAction::RecordToggle,
+                MidiRemoteAction::PlayToggle,
+                MidiRemoteAction::Stop,
+                MidiRemoteAction::Rewind,
+                MidiRemoteAction::LoopToggle,
+                MidiRemoteAction::MetronomeToggle,
+                MidiRemoteAction::CountInToggle,
+                MidiRemoteAction::Undo,
+                MidiRemoteAction::Redo,
+                MidiRemoteAction::PrevTrack,
+                MidiRemoteAction::NextTrack,
+                MidiRemoteAction::SelectedTrackMuteToggle,
+                MidiRemoteAction::SelectedTrackSoloToggle,
+                MidiRemoteAction::SelectedTrackArmToggle,
+                MidiRemoteAction::SelectedTrackVolume,
+                MidiRemoteAction::SelectedTrackPan,
+                MidiRemoteAction::MasterVolume,
+            };
+
+            for (MidiRemoteAction act : kShownActions)
+            {
+                RemoteRow row;
+                row.action = act;
+
+                row.nameLabel = std::make_unique<juce::Label>();
+                row.nameLabel->setText(juce::String::fromUTF8(MidiRemoteMapper::actionDisplayName(act)), juce::dontSendNotification);
+                row.nameLabel->setFont(Typography::body(true));
+                row.nameLabel->setColour(juce::Label::textColourId, Palette::text);
+                remoteListContainer_.addAndMakeVisible(row.nameLabel.get());
+
+                row.bindingLabel = std::make_unique<juce::Label>();
+                row.bindingLabel->setFont(Typography::small(true));
+                row.bindingLabel->setJustificationType(juce::Justification::centredRight);
+                remoteListContainer_.addAndMakeVisible(row.bindingLabel.get());
+
+                row.learnButton = std::make_unique<juce::TextButton>("Learn");
+                row.learnButton->onClick = [this, act]()
+                {
+                    auto& rem = engine_.midiRemote();
+                    if (rem.learningAction() == act)
+                        rem.cancelLearn();
+                    else
+                        rem.armLearn(act);
+                    syncRemoteRows();
+                };
+                remoteListContainer_.addAndMakeVisible(row.learnButton.get());
+
+                row.clearButton = std::make_unique<juce::TextButton>("x");
+                row.clearButton->setTooltip("Clear MIDI mapping");
+                row.clearButton->onClick = [this, act]()
+                {
+                    engine_.midiRemote().clearBinding(act);
+                    if (onBindingsSaved_)
+                        onBindingsSaved_();
+                    syncRemoteRows();
+                };
+                remoteListContainer_.addAndMakeVisible(row.clearButton.get());
+
+                remoteRows_.push_back(std::move(row));
+            }
+        }
+
+        void syncRemoteRows()
+        {
+            const auto learning = engine_.midiRemote().learningAction();
+            for (auto& row : remoteRows_)
+            {
+                const bool isLearning = (learning == row.action);
+                const auto binding = engine_.midiRemote().bindingFor(row.action);
+
+                if (isLearning)
+                {
+                    row.bindingLabel->setText("Press controller...", juce::dontSendNotification);
+                    row.bindingLabel->setColour(juce::Label::textColourId, Palette::accent);
+                }
+                else if (binding.has_value())
+                {
+                    row.bindingLabel->setText(juce::String::fromUTF8(MidiRemoteMapper::formatBindingLabel(*binding).c_str()),
+                                              juce::dontSendNotification);
+                    row.bindingLabel->setColour(juce::Label::textColourId, Palette::accent);
+                }
+                else
+                {
+                    row.bindingLabel->setText("Unassigned", juce::dontSendNotification);
+                    row.bindingLabel->setColour(juce::Label::textColourId, Palette::textDim);
+                }
+
+                row.learnButton->setButtonText(isLearning ? "Cancel" : "Learn");
+                row.learnButton->setToggleState(isLearning, juce::dontSendNotification);
+                row.clearButton->setEnabled(binding.has_value());
+            }
+            clearAllBtn_.setEnabled(!engine_.midiRemote().allBindings().empty());
+        }
+
+        void layoutRemoteRows()
+        {
+            constexpr int kRowH = 30;
+            const int w = std::max(280, remoteViewport_.getWidth() - 16);
+            const int totalH = std::max(remoteViewport_.getHeight(), static_cast<int>(remoteRows_.size()) * kRowH + 8);
+            remoteListContainer_.setSize(w, totalH);
+
+            int y = 4;
+            for (auto& row : remoteRows_)
+            {
+                auto r = juce::Rectangle<int>(8, y, w - 16, kRowH - 4);
+                row.clearButton->setBounds(r.removeFromRight(24));
+                r.removeFromRight(4);
+                row.learnButton->setBounds(r.removeFromRight(68));
+                r.removeFromRight(8);
+                row.bindingLabel->setBounds(r.removeFromRight(145));
+                r.removeFromRight(8);
+                row.nameLabel->setBounds(r);
                 y += kRowH;
             }
         }
 
         AudioEngine& engine_;
+        std::function<void()> onBindingsSaved_;
         juce::Label titleLabel_;
         juce::Label hintLabel_;
         juce::TextButton refreshButton_;
-        juce::Viewport viewport_;
-        juce::Component listContainer_;
+        juce::ToggleButton mmcToggle_;
+        juce::Viewport deviceViewport_;
+        juce::Component deviceListContainer_;
         std::vector<std::unique_ptr<juce::ToggleButton>> deviceToggles_;
+
+        juce::Label remoteHeaderLabel_;
+        juce::Label remoteHintLabel_;
+        juce::TextButton clearAllBtn_;
+        juce::Viewport remoteViewport_;
+        juce::Component remoteListContainer_;
+        std::vector<RemoteRow> remoteRows_;
+
         std::uint64_t lastActivityCount_ = 0;
+        std::uint64_t lastBindingRev_ = 0;
+        std::optional<MidiRemoteAction> lastLearning_;
         int activityHoldTicks_ = 0;
     };
 
-    auto* comp = new MidiSettingsPanel(engine_);
+    auto* comp = new MidiSettingsPanel(engine_, [this]() { saveMidiRemotePreferences(); });
     juce::DialogWindow::LaunchOptions opt;
-    opt.dialogTitle = "MIDI Settings";
+    opt.dialogTitle = "MIDI Settings & Remote Control";
     opt.content.setOwned(comp);
     opt.dialogBackgroundColour = Palette::surface;
     opt.escapeKeyTriggersCloseButton = true;

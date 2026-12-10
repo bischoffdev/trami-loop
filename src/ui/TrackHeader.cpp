@@ -657,6 +657,8 @@ void TrackHeaderList::showFolderContextMenu(int folderId, juce::Point<int> scree
                     safeThis->onPushUndo_();
                 safeThis->song_.deleteTrackFolderWithTracks(safeThis->patternId_, folderId);
                 safeThis->selectedTracks_.clear();
+                if (safeThis->onSelectionVisualsChanged_)
+                    safeThis->onSelectionVisualsChanged_(safeThis->selectedTracks_);
                 safeThis->updateFromModel();
                 if (safeThis->onFoldersChanged_)
                     safeThis->onFoldersChanged_();
@@ -1480,6 +1482,8 @@ void TrackHeaderList::setSelectedTrack(int track)
     {
         lastClickedTrack_ = -1;
     }
+    if (onSelectionVisualsChanged_)
+        onSelectionVisualsChanged_(selectedTracks_);
     repaint();
 }
 
@@ -1492,6 +1496,8 @@ void TrackHeaderList::setSelectedTracks(const std::unordered_set<int>& tracks, i
         lastClickedTrack_ = *selectedTracks_.begin();
     else
         lastClickedTrack_ = -1;
+    if (onSelectionVisualsChanged_)
+        onSelectionVisualsChanged_(selectedTracks_);
     repaint();
 }
 
@@ -2314,6 +2320,8 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
             selectedTracks_.clear();
             selectedTracks_.insert(t);
             lastClickedTrack_ = t;
+            if (onSelectionVisualsChanged_)
+                onSelectionVisualsChanged_(selectedTracks_);
             repaint();
         }
         showColorPickerForTrack(t, juce::Rectangle<int>(indent, y >= 0 ? y : PatternGrid::kRulerHeight, 16, trackHeight_));
@@ -2347,6 +2355,8 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         repaint();
     }
 
+    if (onSelectionVisualsChanged_)
+        onSelectionVisualsChanged_(selectedTracks_);
     if (onTracksSelected_)
         onTracksSelected_(selectedTracks_, t);
     if (onTrackSelected_)

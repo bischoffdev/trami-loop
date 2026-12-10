@@ -5,6 +5,7 @@
 #include "model/Song.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <unordered_set>
 
 namespace trami
 {
@@ -107,6 +108,7 @@ class PatternGrid : public juce::Component,
     void setPattern(PatternId patternId);
     void setSelectedClip(ClipId clipId);
     void setSelectedClips(const std::vector<ClipId>& clipIds);
+    void setSelectedTracks(const std::unordered_set<int>& tracks);
     bool isClipSelected(ClipId clipId) const noexcept;
     void deselectClip(ClipId clipId);
     void clearSelection();
@@ -366,6 +368,7 @@ class PatternGrid : public juce::Component,
     int hoveredOnboardingLink_ = 0; // 0 = none, 1 = Explorer, 2 = + Track
     LiveRecordingPreview liveRecording_;
     float waveformDisplayGain_ = 1.0f;
+    std::unordered_set<int> selectedTracks_;
 };
 
 } // namespace trami

@@ -186,6 +186,22 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
         break;
     }
     }
+
+    if (learning_)
+    {
+        g.setColour(Palette::accent.withAlpha(0.95f));
+        g.drawRoundedRectangle(r.reduced(1.0f), 3.0f, 1.8f);
+    }
+}
+
+void TransportBar::TransportButton::mouseDown(const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu() && onRightClick)
+    {
+        onRightClick(e.getScreenPosition());
+        return;
+    }
+    juce::Button::mouseDown(e);
 }
 
 // ==============================================================================
@@ -846,6 +862,9 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
         if (onRecordToggle_)
             onRecordToggle_();
     };
+    recordButton_.onRightClick = [this](juce::Point<int> pt) {
+        showButtonMidiLearnMenu(MidiRemoteAction::RecordToggle, pt);
+    };
     addAndMakeVisible(recordButton_);
 
     // Play
@@ -863,11 +882,17 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
             seq.requestPlaying(true);
         }
     };
+    playButton_.onRightClick = [this](juce::Point<int> pt) {
+        showButtonMidiLearnMenu(MidiRemoteAction::PlayToggle, pt);
+    };
     addAndMakeVisible(playButton_);
 
     // Rewind
     rewindButton_.onClick = [this]() {
         engine_.sequencer().requestRewind();
+    };
+    rewindButton_.onRightClick = [this](juce::Point<int> pt) {
+        showButtonMidiLearnMenu(MidiRemoteAction::Rewind, pt);
     };
     addAndMakeVisible(rewindButton_);
 
@@ -892,6 +917,9 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
             engine_.sequencer().requestRewind();
         }
     };
+    stopButton_.onRightClick = [this](juce::Point<int> pt) {
+        showButtonMidiLearnMenu(MidiRemoteAction::Stop, pt);
+    };
     addAndMakeVisible(stopButton_);
 
     // Loop
@@ -899,6 +927,9 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     setLooping(isLooping_);
     loopButton_.onClick = [this]() {
         setLooping(loopButton_.getToggleState());
+    };
+    loopButton_.onRightClick = [this](juce::Point<int> pt) {
+        showButtonMidiLearnMenu(MidiRemoteAction::LoopToggle, pt);
     };
     addAndMakeVisible(loopButton_);
 
@@ -909,6 +940,9 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     countInButton_.onClick = [this]() {
         isCountIn_ = countInButton_.getToggleState();
         engine_.recorder().setPreCountEnabled(isCountIn_);
+    };
+    countInButton_.onRightClick = [this](juce::Point<int> pt) {
+        showButtonMidiLearnMenu(MidiRemoteAction::CountInToggle, pt);
     };
     addAndMakeVisible(countInButton_);
 
@@ -935,6 +969,9 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     metroButton_.setToggleState(engine_.sequencer().isMetronomeEnabled(), juce::dontSendNotification);
     metroButton_.onClick = [this]() {
         engine_.sequencer().setMetronomeEnabled(metroButton_.getToggleState());
+    };
+    metroButton_.onRightClick = [this](juce::Point<int> pt) {
+        showButtonMidiLearnMenu(MidiRemoteAction::MetronomeToggle, pt);
     };
     addAndMakeVisible(metroButton_);
 
@@ -1107,6 +1144,112 @@ void TransportBar::setLoopRange(int start, int end, bool isBars)
     loopEnd_ = end;
     loopIsBars_ = isBars;
     repaint();
+}
+
+void TransportBar::triggerRecordToggle()
+{
+    if (recordButton_.onClick)
+        recordButton_.onClick();
+}
+
+void TransportBar::triggerPlayToggle()
+{
+    if (playButton_.onClick)
+        playButton_.onClick();
+}
+
+void TransportBar::triggerPlay()
+{
+    if (!engine_.sequencer().isPlaying())
+        engine_.sequencer().requestPlaying(true);
+}
+
+void TransportBar::triggerStop()
+{
+    if (stopButton_.onClick)
+        stopButton_.onClick();
+}
+
+void TransportBar::triggerRewind()
+{
+    if (rewindButton_.onClick)
+        rewindButton_.onClick();
+}
+
+void TransportBar::triggerLoopToggle()
+{
+    setLooping(!isLooping_);
+}
+
+void TransportBar::triggerMetronomeToggle()
+{
+    const bool next = !metroButton_.getToggleState();
+    metroButton_.setToggleState(next, juce::dontSendNotification);
+    engine_.sequencer().setMetronomeEnabled(next);
+}
+
+void TransportBar::triggerCountInToggle()
+{
+    setCountInEnabled(!isCountIn_);
+}
+
+void TransportBar::showButtonMidiLearnMenu(MidiRemoteAction action, juce::Point<int> screenPos)
+{
+    auto& remote = engine_.midiRemote();
+    const auto existing = remote.bindingFor(action);
+    const bool isLearningThis = (remote.learningAction() == action);
+    const juce::String actionName = juce::String::fromUTF8(MidiRemoteMapper::actionDisplayName(action));
+
+    juce::PopupMenu m;
+    m.addSectionHeader("MIDI Remote: " + actionName);
+    if (existing.has_value())
+    {
+        const auto lbl = juce::String::fromUTF8(MidiRemoteMapper::formatBindingLabel(*existing).c_str());
+        m.addItem(-1, "Assigned: " + lbl, false);
+    }
+    if (isLearningThis)
+        m.addItem(2, "Cancel MIDI Learn");
+    else
+        m.addItem(1, existing.has_value() ? "Re-Learn MIDI Control..." : "Learn MIDI Control...");
+
+    if (existing.has_value())
+        m.addItem(3, "Clear MIDI Mapping");
+
+    m.addSeparator();
+    m.addItem(4, "MIDI Settings & Remote Map...");
+
+    juce::Component::SafePointer<TransportBar> safeThis(this);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screenPos.x, screenPos.y, 1, 1}),
+                    [safeThis, action, actionName](int res)
+                    {
+                        if (safeThis == nullptr || res <= 0)
+                            return;
+                        auto& rem = safeThis->engine_.midiRemote();
+                        if (res == 1)
+                        {
+                            rem.armLearn(action);
+                            if (safeThis->onShowToast_)
+                                safeThis->onShowToast_("MIDI Learn: Press a button on your MIDI controller for " + actionName + "...");
+                        }
+                        else if (res == 2)
+                        {
+                            rem.cancelLearn();
+                            if (safeThis->onShowToast_)
+                                safeThis->onShowToast_("MIDI Learn cancelled");
+                        }
+                        else if (res == 3)
+                        {
+                            rem.clearBinding(action);
+                            if (safeThis->onRemoteBindingsEdited_)
+                                safeThis->onRemoteBindingsEdited_();
+                            if (safeThis->onShowToast_)
+                                safeThis->onShowToast_("Cleared MIDI mapping for " + actionName);
+                        }
+                        else if (res == 4 && safeThis->onOpenMidiSettings_)
+                        {
+                            safeThis->onOpenMidiSettings_();
+                        }
+                    });
 }
 
 void TransportBar::mouseDown(const juce::MouseEvent& e)
@@ -1436,6 +1579,15 @@ void TransportBar::timerCallback()
         performanceIndicator_->setMetrics(engine_.performanceMetrics());
         performanceIndicator_->updateMidiActivity(engine_.midiActivityCount());
     }
+
+    const auto learning = engine_.midiRemote().learningAction();
+    recordButton_.setLearningHighlight(learning == MidiRemoteAction::RecordToggle);
+    playButton_.setLearningHighlight(learning == MidiRemoteAction::PlayToggle || learning == MidiRemoteAction::Play);
+    stopButton_.setLearningHighlight(learning == MidiRemoteAction::Stop);
+    rewindButton_.setLearningHighlight(learning == MidiRemoteAction::Rewind);
+    loopButton_.setLearningHighlight(learning == MidiRemoteAction::LoopToggle);
+    countInButton_.setLearningHighlight(learning == MidiRemoteAction::CountInToggle);
+    metroButton_.setLearningHighlight(learning == MidiRemoteAction::MetronomeToggle);
 
     if (recState == RecordState::CountingIn)
     {

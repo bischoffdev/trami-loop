@@ -2,6 +2,7 @@
 
 #include "engine/AudioRecorder.h"
 #include "engine/MidiInputQueue.h"
+#include "engine/MidiRemoteMapper.h"
 #include "engine/PluginHost.h"
 #include "engine/Sequencer.h"
 #include "engine/SnapshotExchange.h"
@@ -17,7 +18,8 @@ namespace trami
 class AudioEngine : private juce::AudioIODeviceCallback,
                     private juce::MidiInputCallback,
                     private juce::ChangeListener,
-                    private juce::Timer
+                    private juce::Timer,
+                    private juce::AsyncUpdater
 {
 public:
     AudioEngine();
@@ -59,6 +61,13 @@ public:
     void sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::uint8_t data2, int targetTrack = -1) noexcept;
 
     MidiInputQueue& midiInputQueue() noexcept { return midiInputQueue_; }
+    MidiRemoteMapper& midiRemote() noexcept { return midiRemote_; }
+    const MidiRemoteMapper& midiRemote() const noexcept { return midiRemote_; }
+
+    /// Invoked on the message thread when a mapped MIDI remote control or MMC command fires.
+    std::function<void(const MidiRemoteEvent&)> onRemoteAction;
+    /// Invoked on the message thread whenever a MIDI Learn binding is captured or modified.
+    std::function<void()> onRemoteMappingChanged;
 
     struct PerformanceMetrics
     {
@@ -84,6 +93,7 @@ private:
     void audioDeviceStopped() override;
     void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
+    void handleAsyncUpdate() override;
     void timerCallback() override
     {
         exchange_.collectGarbage();
@@ -95,12 +105,16 @@ private:
     SnapshotExchange exchange_;
     PluginHost pluginHost_;
     MidiInputQueue midiInputQueue_;
+    MidiRemoteMapper midiRemote_;
+    std::uint64_t lastNotifiedRemoteRev_ = 1;
     double sampleRate_ = 0.0;
     std::unique_ptr<Sequencer> sequencer_;
     AudioRecorder recorder_;
     std::atomic<float> dspLoad_{0.0f};
     std::atomic<float> peakDspLoad_{0.0f};
     std::atomic<std::uint64_t> midiActivityCount_{0};
+    std::atomic<std::int64_t> lastCallbackTicks_{0};
+    std::atomic<int> currentBlockSize_{512};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEngine)
 };

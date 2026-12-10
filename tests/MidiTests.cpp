@@ -1,4 +1,5 @@
 #include "engine/MidiInputQueue.h"
+#include "engine/MidiRemoteMapper.h"
 #include "engine/Sequencer.h"
 #include "engine/SnapshotBuilder.h"
 #include "engine/SnapshotExchange.h"
@@ -584,5 +585,97 @@ TEST_CASE("Multi-track move and delete preserve relative order, folders, and sha
     {
         const auto* p = song.findPattern(pat);
         REQUIRE(p->tracks.size() == 1);
+    }
+}
+
+TEST_CASE("MidiRemoteMapper handles MMC SysEx, MIDI Learn, button releases, continuous CC, and 1-to-1 reassignment", "[midi][remote]")
+{
+    MidiRemoteMapper mapper;
+
+    // 1. Out-of-the-box Universal MMC SysEx (both raw F0..F7 and JUCE stripped payload)
+    const std::uint8_t mmcRecordRaw[] = {0xF0, 0x7F, 0x7F, 0x06, 0x06, 0xF7};
+    const std::uint8_t mmcPlayStripped[] = {0x7F, 0x00, 0x06, 0x02};
+    const std::uint8_t mmcStopRaw[] = {0xF0, 0x7F, 0x01, 0x06, 0x01, 0xF7};
+
+    REQUIRE(mapper.processSysEx(mmcRecordRaw, 6));
+    REQUIRE(mapper.processSysEx(mmcPlayStripped, 4));
+    REQUIRE(mapper.processSysEx(mmcStopRaw, 6));
+
+    MidiRemoteEvent ev{};
+    REQUIRE(mapper.popPendingEvent(ev));
+    REQUIRE(ev.action == MidiRemoteAction::RecordToggle);
+    REQUIRE(mapper.popPendingEvent(ev));
+    REQUIRE(ev.action == MidiRemoteAction::Play);
+    REQUIRE(mapper.popPendingEvent(ev));
+    REQUIRE(ev.action == MidiRemoteAction::Stop);
+    REQUIRE_FALSE(mapper.popPendingEvent(ev));
+
+    // Disabling MMC ignores MMC SysEx
+    mapper.setMmcEnabled(false);
+    REQUIRE_FALSE(mapper.processSysEx(mmcRecordRaw, 6));
+    mapper.setMmcEnabled(true);
+
+    // 2. MIDI Learn on momentary CC button (e.g. CC 119 on Channel 1 for Record)
+    mapper.armLearn(MidiRemoteAction::RecordToggle);
+    REQUIRE(mapper.learningAction() == MidiRemoteAction::RecordToggle);
+
+    // CC 119 = 127 on Ch 1 (status 0xB0) learns the binding without firing the action yet
+    REQUIRE(mapper.processChannelMessage(0xB0, 119, 127));
+    REQUIRE_FALSE(mapper.learningAction().has_value());
+    REQUIRE_FALSE(mapper.popPendingEvent(ev));
+
+    const auto recBinding = mapper.bindingFor(MidiRemoteAction::RecordToggle);
+    REQUIRE(recBinding.has_value());
+    REQUIRE(recBinding->statusType == 0xB0);
+    REQUIRE(recBinding->channel == 1);
+    REQUIRE(recBinding->number == 119);
+    REQUIRE(MidiRemoteMapper::formatBindingLabel(*recBinding) == "CC 119 (Ch 1)");
+
+    // Button release (CC 119 = 0) is consumed (doesn't leak to synths) and does NOT double-trigger
+    REQUIRE(mapper.processChannelMessage(0xB0, 119, 0));
+    REQUIRE_FALSE(mapper.popPendingEvent(ev));
+
+    // Next button press (CC 119 = 127) fires RecordToggle once!
+    REQUIRE(mapper.processChannelMessage(0xB0, 119, 127));
+    REQUIRE(mapper.popPendingEvent(ev));
+    REQUIRE(ev.action == MidiRemoteAction::RecordToggle);
+
+    // Unmapped notes/CCs pass straight through (returns false)
+    REQUIRE_FALSE(mapper.processChannelMessage(0x90, 60, 100));
+
+    // 3. MIDI Learn on Note pad (Note 36 on Ch 10 for PlayToggle) swallows both Note-On and Note-Off
+    mapper.armLearn(MidiRemoteAction::PlayToggle);
+    REQUIRE(mapper.processChannelMessage(0x99, 36, 110)); // Ch 10 Note-On 36
+    REQUIRE(mapper.processChannelMessage(0x89, 36, 0));   // Ch 10 Note-Off 36 consumed without firing
+    REQUIRE_FALSE(mapper.popPendingEvent(ev));
+
+    REQUIRE(mapper.processChannelMessage(0x99, 36, 100)); // Press triggers PlayToggle
+    REQUIRE(mapper.popPendingEvent(ev));
+    REQUIRE(ev.action == MidiRemoteAction::PlayToggle);
+    REQUIRE(mapper.processChannelMessage(0x99, 36, 0));   // Vel-0 Note-Off consumed without firing
+    REQUIRE_FALSE(mapper.popPendingEvent(ev));
+
+    // 4. Continuous fader (CC 7 on Ch 1 -> MasterVolume) emits normalized [0..1] on every CC value including 0
+    mapper.setBinding({MidiRemoteAction::MasterVolume, 0xB0, 1, 7});
+    REQUIRE(mapper.processChannelMessage(0xB0, 7, 0));
+    REQUIRE(mapper.popPendingEvent(ev));
+    REQUIRE(ev.action == MidiRemoteAction::MasterVolume);
+    REQUIRE(ev.value == Catch::Approx(0.0f));
+
+    REQUIRE(mapper.processChannelMessage(0xB0, 7, 127));
+    REQUIRE(mapper.popPendingEvent(ev));
+    REQUIRE(ev.value == Catch::Approx(1.0f));
+
+    // 5. Reassigning CC 119 (Ch 1) to Stop automatically unassigns RecordToggle (1-to-1 invariant)
+    mapper.setBinding({MidiRemoteAction::Stop, 0xB0, 1, 119});
+    REQUIRE_FALSE(mapper.bindingFor(MidiRemoteAction::RecordToggle).has_value());
+    REQUIRE(mapper.bindingFor(MidiRemoteAction::Stop).has_value());
+
+    // 6. Action ID serialization round-trip
+    for (int i = 0; i < MidiRemoteMapper::kNumActions; ++i)
+    {
+        const auto act = static_cast<MidiRemoteAction>(i);
+        const auto parsed = MidiRemoteMapper::actionFromId(MidiRemoteMapper::actionId(act));
+        REQUIRE(parsed == act);
     }
 }

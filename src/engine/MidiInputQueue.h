@@ -8,13 +8,14 @@
 namespace trami
 {
 
-/// Compact 3-byte MIDI message for lock-free transfer from MIDI/UI threads to the audio thread.
+/// Compact MIDI message for lock-free transfer from MIDI/UI threads to the audio thread.
 struct LiveMidiMessage
 {
     std::uint8_t status = 0;  ///< e.g. 0x90 NoteOn, 0x80 NoteOff, 0xB0 CC
     std::uint8_t data1 = 0;
     std::uint8_t data2 = 0;
     int targetTrack = -1;     ///< -1 = route to all armed MIDI tracks; >= 0 = audition specific track
+    int sampleOffset = 0;     ///< Intra-block sample offset for jitter-free hardware MIDI delivery
 };
 
 /// Lock-free ring buffer (single-consumer audio thread; producers guarded by lightweight atomic spin or single producer).

@@ -76,6 +76,15 @@ void PatternGrid::setSelectedClip(ClipId clipId)
     repaint();
 }
 
+void PatternGrid::setSelectedTracks(const std::unordered_set<int>& tracks)
+{
+    if (selectedTracks_ != tracks)
+    {
+        selectedTracks_ = tracks;
+        repaint();
+    }
+}
+
 void PatternGrid::setSelectedClips(const std::vector<ClipId>& clipIds)
 {
     selectedClips_ = clipIds;
@@ -948,8 +957,28 @@ void PatternGrid::paint(juce::Graphics& g)
         }
         else
         {
-            g.setColour(row.trackIndex % 2 == 0 ? Palette::gridFloor : Palette::gridLaneAlt);
-            g.fillRect(0, y, renderWidth, row.heightPx);
+            const bool isTrackSelected = (selectedTracks_.count(row.trackIndex) > 0);
+            if (isTrackSelected)
+            {
+                juce::Colour tintCol = Palette::accent;
+                if (pat != nullptr && row.trackIndex >= 0 && row.trackIndex < numTracks)
+                {
+                    const auto& trk = pat->tracks[static_cast<std::size_t>(row.trackIndex)];
+                    if (trk.colorArgb != 0)
+                        tintCol = juce::Colour(trk.colorArgb);
+                }
+                const juce::Colour topCol = Palette::tone(0xff363f4c).interpolatedWith(tintCol, 0.08f);
+                const juce::Colour botCol = Palette::tone(0xff2d3540).interpolatedWith(tintCol, 0.06f);
+                juce::ColourGradient laneGrad(topCol, 0.0f, static_cast<float>(y),
+                                              botCol, 0.0f, static_cast<float>(y + row.heightPx), false);
+                g.setGradientFill(laneGrad);
+                g.fillRect(0, y, renderWidth, row.heightPx);
+            }
+            else
+            {
+                g.setColour(row.trackIndex % 2 == 0 ? Palette::gridFloor : Palette::gridLaneAlt);
+                g.fillRect(0, y, renderWidth, row.heightPx);
+            }
         }
     }
 
@@ -1017,9 +1046,10 @@ void PatternGrid::paint(juce::Graphics& g)
         }
     }
 
-    // Horizontal track/folder separator lines + Folder Clip Summary Bars
-    for (const auto& row : visualRows)
+    // Horizontal track/folder separator lines + Folder Clip Summary Bars + Selected Track Borders
+    for (std::size_t ri = 0; ri < visualRows.size(); ++ri)
     {
+        const auto& row = visualRows[ri];
         const int y = kRulerHeight + row.topY;
         if (row.isFolder && pat != nullptr)
         {
@@ -1070,6 +1100,24 @@ void PatternGrid::paint(juce::Graphics& g)
         g.drawHorizontalLine(sepY, 0.0f, static_cast<float>(renderWidth));
         g.setColour(Palette::ink().withAlpha(0.05f));
         g.drawHorizontalLine(sepY + 1, 0.0f, static_cast<float>(renderWidth));
+
+        if (!row.isFolder && selectedTracks_.count(row.trackIndex) > 0)
+        {
+            const bool prevSelected = (ri > 0 && !visualRows[ri - 1].isFolder &&
+                                       selectedTracks_.count(visualRows[ri - 1].trackIndex) > 0);
+            const bool nextSelected = (ri + 1 < visualRows.size() && !visualRows[ri + 1].isFolder &&
+                                       selectedTracks_.count(visualRows[ri + 1].trackIndex) > 0);
+            if (!prevSelected)
+            {
+                g.setColour(Palette::accent.withAlpha(0.50f));
+                g.drawHorizontalLine(y, 0.0f, static_cast<float>(renderWidth));
+            }
+            if (!nextSelected)
+            {
+                g.setColour(Palette::accent.withAlpha(0.38f));
+                g.drawHorizontalLine(sepY - 1, 0.0f, static_cast<float>(renderWidth));
+            }
+        }
     }
 
     // Timeline marker vertical guide lines down the grid

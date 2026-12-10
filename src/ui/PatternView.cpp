@@ -1399,12 +1399,17 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
 
     // Toolbar setup
     openProjectButton_.setFlat(true);
-    openProjectButton_.setTooltip("Open Project (Cmd+O)");
+    openProjectButton_.setTooltip("Open Project (Cmd+O) - click arrow for Recent Projects");
     openProjectButton_.onClick = [this]()
     {
         if (onOpenProject_)
             onOpenProject_();
     };
+    openProjectButton_.setOnDropdownClick([this](juce::Rectangle<int> screenBounds)
+    {
+        if (onOpenRecentMenu_)
+            onOpenRecentMenu_(screenBounds);
+    });
     addAndMakeVisible(openProjectButton_);
 
     saveButton_.setFlat(true);
@@ -2107,6 +2112,12 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             }
             return engine_.sequencer().trackPeakLevels(track);
         });
+    trackHeaders_->setOnSelectionVisualsChanged(
+        [this](const std::unordered_set<int>& tracks)
+        {
+            if (grid_ != nullptr)
+                grid_->setSelectedTracks(tracks);
+        });
     trackHeaders_->setOnTracksSelected(
         [this](const std::unordered_set<int>& tracks, int primary)
         {
@@ -2478,7 +2489,10 @@ void PatternView::setPattern(PatternId patternId, bool forceReload)
     trackHeaders_->setPattern(patternId);
     grid_->setPattern(patternId);
     if (grid_ != nullptr)
+    {
         grid_->setLoopRegion(loopStartStep_, loopEndStep_);
+        grid_->setSelectedTracks(trackHeaders_->selectedTracks());
+    }
     if (onLoopRegionChanged_)
         onLoopRegionChanged_(loopStartStep_, loopEndStep_);
     if (ruler_ != nullptr)
@@ -2595,6 +2609,106 @@ void PatternView::jumpToTrack(int track)
     if (auto* topWin = getTopLevelComponent())
         topWin->toFront(true);
     grid_->repaint();
+}
+
+void PatternView::handleMidiRemoteAction(MidiRemoteAction action, float value)
+{
+    auto* pat = song_.findPattern(currentPattern_);
+    if (pat == nullptr || pat->tracks.empty())
+        return;
+
+    const int numTracks = static_cast<int>(pat->tracks.size());
+    const int curTrack = (trackHeaders_ != nullptr && trackHeaders_->firstSelectedTrack() >= 0 &&
+                          trackHeaders_->firstSelectedTrack() < numTracks)
+                             ? trackHeaders_->firstSelectedTrack()
+                             : 0;
+
+    auto refreshMixUi = [&]()
+    {
+        syncAllTrackMixes();
+        if (trackHeaders_ != nullptr)
+            trackHeaders_->updateFromModel();
+        if (masterBusLane_ != nullptr)
+            masterBusLane_->updateButtonStates();
+        if (dockPanel_ != nullptr)
+            dockPanel_->refreshFromModel();
+    };
+
+    switch (action)
+    {
+        case MidiRemoteAction::PrevTrack:
+        case MidiRemoteAction::NextTrack:
+        {
+            const int next = std::clamp(curTrack + (action == MidiRemoteAction::NextTrack ? 1 : -1), 0, numTracks - 1);
+            if (trackHeaders_ != nullptr)
+                trackHeaders_->setSelectedTrack(next);
+            engine_.sequencer().setSelectedTrack(next);
+            if (dockPanel_ != nullptr && trackHeaders_ != nullptr)
+                dockPanel_->selectTracks(trackHeaders_->selectedTracks(), next);
+            jumpToTrack(next);
+            break;
+        }
+        case MidiRemoteAction::SelectedTrackMuteToggle:
+        {
+            auto& trk = pat->tracks[static_cast<std::size_t>(curTrack)];
+            trk.muted = !trk.muted;
+            refreshMixUi();
+            break;
+        }
+        case MidiRemoteAction::SelectedTrackSoloToggle:
+        {
+            auto& trk = pat->tracks[static_cast<std::size_t>(curTrack)];
+            trk.solo = !trk.solo;
+            refreshMixUi();
+            break;
+        }
+        case MidiRemoteAction::SelectedTrackArmToggle:
+        {
+            auto& trk = pat->tracks[static_cast<std::size_t>(curTrack)];
+            trk.armed = !trk.armed;
+            refreshMixUi();
+            publishSnapshotQuick();
+            break;
+        }
+        case MidiRemoteAction::SelectedTrackVolume:
+        {
+            auto& trk = pat->tracks[static_cast<std::size_t>(curTrack)];
+            trk.mix.volume = std::clamp(value, 0.0f, 1.0f);
+            engine_.sequencer().setTrackVolume(curTrack, trk.mix.volume);
+            if (trackHeaders_ != nullptr)
+                trackHeaders_->updateFromModel();
+            if (dockPanel_ != nullptr)
+                dockPanel_->refreshFromModel();
+            break;
+        }
+        case MidiRemoteAction::SelectedTrackPan:
+        {
+            auto& trk = pat->tracks[static_cast<std::size_t>(curTrack)];
+            float pan = std::clamp(value * 2.0f - 1.0f, -1.0f, 1.0f);
+            if (std::abs(pan) < 0.025f)
+                pan = 0.0f; // Snap center CC 64 cleanly to C
+            trk.mix.pan = pan;
+            engine_.sequencer().setTrackPan(curTrack, trk.mix.pan);
+            if (trackHeaders_ != nullptr)
+                trackHeaders_->updateFromModel();
+            if (dockPanel_ != nullptr)
+                dockPanel_->refreshFromModel();
+            break;
+        }
+        case MidiRemoteAction::MasterVolume:
+        {
+            const float mv = std::clamp(value, 0.0f, 1.0f);
+            song_.setMasterVolume(mv);
+            engine_.sequencer().setMasterVolume(mv);
+            if (masterBusLane_ != nullptr)
+                masterBusLane_->updateButtonStates();
+            if (dockPanel_ != nullptr)
+                dockPanel_->refreshFromModel();
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 void PatternView::clipFxBypassRequested(ClipId clipId)
@@ -2847,6 +2961,8 @@ void PatternView::updateTrackHeaders()
     {
         trackHeaders_->setPattern(currentPattern_);
         trackHeaders_->updateFromModel();
+        if (grid_ != nullptr)
+            grid_->setSelectedTracks(trackHeaders_->selectedTracks());
     }
     if (masterBusLane_ != nullptr)
     {
@@ -5676,6 +5792,13 @@ void PatternView::gridCellClicked(int track, int step)
 {
     pasteTargetTrack_ = track;
     pasteTargetStep_ = step;
+    if (track >= 0 && trackHeaders_ != nullptr)
+    {
+        trackHeaders_->setSelectedTrack(track);
+        syncActiveMidiTrack(track);
+        if (dockPanel_ != nullptr)
+            dockPanel_->selectTracks(trackHeaders_->selectedTracks(), track);
+    }
     if (grid_ != nullptr)
     {
         grid_->setSelectedClip({});
@@ -6523,7 +6646,7 @@ void PatternView::resized()
 
     // Group 0: Project File Actions (Open / Save / Save As)
     {
-        constexpr int kOpenW = 60;
+        constexpr int kOpenW = 76;
         constexpr int kSaveW = 58;
         constexpr int kSaveAsW = 74;
         auto g = makeTrough(kOpenW + 1 + kSaveW + 1 + kSaveAsW);

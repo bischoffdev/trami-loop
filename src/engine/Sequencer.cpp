@@ -593,7 +593,7 @@ void Sequencer::process(float* left, float* right, int numSamples) noexcept
     adoptPendingSnapshot();
     handleTransportRequests();
     handlePreviewRequests();
-    drainLiveMidiInput();
+    drainLiveMidiInput(numSamples);
 
     if (AudioPluginProcessor* pluginProc = pluginProcessor_.load(std::memory_order_acquire))
     {
@@ -1753,12 +1753,13 @@ void Sequencer::pushRecordedMidiEvent(const RecordedMidiEvent& ev) noexcept
     recordedMidiWrite_.store(next, std::memory_order_release);
 }
 
-void Sequencer::drainLiveMidiInput() noexcept
+void Sequencer::drainLiveMidiInput(int numSamples) noexcept
 {
     MidiInputQueue* queue = midiInputQueue_.load(std::memory_order_acquire);
     if (queue == nullptr || scratch_ == nullptr)
         return;
 
+    const int maxOffset = std::max(0, numSamples - 1);
     const bool recArmed = midiRecordingActive_.load(std::memory_order_acquire);
     const bool recActive = recArmed && playing_.load(std::memory_order_relaxed);
     const int recTrack = recArmed ? midiRecordTargetTrack_.load(std::memory_order_relaxed) : -1;
@@ -1781,11 +1782,11 @@ void Sequencer::drainLiveMidiInput() noexcept
         recPreRollHeld_.fill({});
     wasMidiRecActive_ = recActive;
 
-    auto captureForRecording = [&](int trackIdx, std::uint8_t status, std::uint8_t d1, std::uint8_t d2) noexcept
+    auto captureForRecording = [&](int trackIdx, std::uint8_t status, std::uint8_t d1, std::uint8_t d2, int sampleOffset) noexcept
     {
         if (recActive)
         {
-            pushRecordedMidiEvent({position_, trackIdx, status, d1, d2});
+            pushRecordedMidiEvent({position_ + sampleOffset, trackIdx, status, d1, d2});
         }
         else if (recArmed)
         {
@@ -1798,7 +1799,7 @@ void Sequencer::drainLiveMidiInput() noexcept
         }
     };
 
-    auto pushRoutedLiveMidi = [&](int sourceTrack, std::uint8_t status, std::uint8_t d1, std::uint8_t d2) noexcept
+    auto pushRoutedLiveMidi = [&](int sourceTrack, std::uint8_t status, std::uint8_t d1, std::uint8_t d2, int sampleOffset) noexcept
     {
         if (sourceTrack < 0 || sourceTrack >= kMaxTracks)
             return;
@@ -1809,18 +1810,19 @@ void Sequencer::drainLiveMidiInput() noexcept
         std::uint8_t outStatus = status;
         if (outCh >= 1 && outCh <= 16 && (status & 0x80) != 0 && (status & 0xF0) != 0xF0)
             outStatus = static_cast<std::uint8_t>((status & 0xF0) | ((outCh - 1) & 0x0F));
-        scratch_->pushMidiEvent(destTrack, {0, outStatus, d1, d2});
+        scratch_->pushMidiEvent(destTrack, {sampleOffset, outStatus, d1, d2});
     };
 
     LiveMidiMessage msg;
     while (queue->pop(msg))
     {
+        const int offset = std::clamp(msg.sampleOffset, 0, maxOffset);
         const int msgCh = (msg.status & 0x0F) + 1;
         if (msg.targetTrack >= 0 && msg.targetTrack < kMaxTracks)
         {
-            pushRoutedLiveMidi(msg.targetTrack, msg.status, msg.data1, msg.data2);
+            pushRoutedLiveMidi(msg.targetTrack, msg.status, msg.data1, msg.data2, offset);
             if (recArmed && msg.targetTrack == recTrack)
-                captureForRecording(msg.targetTrack, msg.status, msg.data1, msg.data2);
+                captureForRecording(msg.targetTrack, msg.status, msg.data1, msg.data2, offset);
             continue;
         }
 
@@ -1836,10 +1838,10 @@ void Sequencer::drainLiveMidiInput() noexcept
             if (filterCh == 0 || filterCh == msgCh)
             {
                 if (tm.midiMonitor.load(std::memory_order_relaxed))
-                    pushRoutedLiveMidi(t, msg.status, msg.data1, msg.data2);
+                    pushRoutedLiveMidi(t, msg.status, msg.data1, msg.data2, offset);
                 if (recArmed && t == recTrack)
                 {
-                    captureForRecording(t, msg.status, msg.data1, msg.data2);
+                    captureForRecording(t, msg.status, msg.data1, msg.data2, offset);
                     recordedForTarget = true;
                 }
             }
@@ -1855,7 +1857,7 @@ void Sequencer::drainLiveMidiInput() noexcept
                 {
                     const int filterCh = tm.midiInputChannel.load(std::memory_order_relaxed);
                     if (filterCh == 0 || filterCh == msgCh)
-                        pushRoutedLiveMidi(sel, msg.status, msg.data1, msg.data2);
+                        pushRoutedLiveMidi(sel, msg.status, msg.data1, msg.data2, offset);
                 }
             }
         }
@@ -1864,7 +1866,7 @@ void Sequencer::drainLiveMidiInput() noexcept
         {
             const int filterCh = trackMix_[static_cast<std::size_t>(recTrack)].midiInputChannel.load(std::memory_order_relaxed);
             if (filterCh == 0 || filterCh == msgCh)
-                captureForRecording(recTrack, msg.status, msg.data1, msg.data2);
+                captureForRecording(recTrack, msg.status, msg.data1, msg.data2, offset);
         }
     }
 }

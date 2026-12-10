@@ -115,6 +115,7 @@ private:
     std::unique_ptr<RackCanvas> rackCanvas_;
     juce::Viewport rackViewport_;
     std::vector<std::unique_ptr<RackModuleCard>> moduleCards_;
+    PluginHost::ChainMeterSnapshot smoothedMeters_{};
 
     // Clip entry list corresponding to targetSelector_ IDs in Clip scope
     std::vector<ClipId> clipChoices_;

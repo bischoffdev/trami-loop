@@ -10,6 +10,7 @@ add_library(trami_core STATIC
     engine/TimeStretcher.cpp
     engine/StretchCache.cpp
     engine/AudioRecorder.cpp
+    engine/MidiRemoteMapper.cpp
 )
 target_include_directories(trami_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(trami_core PUBLIC rubberband)

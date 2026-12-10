@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/MidiRemoteMapper.h"
+
 #include <juce_core/juce_core.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -50,6 +52,7 @@ struct ToolPreferences
     bool preCountEnabled = false;
     bool lightTheme = false;
     float baseFontSize = 12.0f;
+    bool multiCoreMidi = true;
 
     bool pianoSnap = true;
     bool pianoAudition = true;
@@ -65,6 +68,9 @@ struct ToolPreferences
     int explorerTreeWidth = 230;
 
     juce::String skippedUpdateVersion;
+
+    bool mmcEnabled = true;
+    std::vector<MidiRemoteBinding> midiRemoteBindings;
 };
 
 /// Stores and recalls named workspace view configurations (main window bounds,

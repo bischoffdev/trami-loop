@@ -97,6 +97,7 @@ public:
     using PushUndoCallback = std::function<void()>;
     void setOnPushUndo(PushUndoCallback cb) { onPushUndo_ = std::move(cb); }
     void setOnOpenProject(std::function<void()> cb) { onOpenProject_ = std::move(cb); }
+    void setOnOpenRecentMenu(std::function<void(juce::Rectangle<int>)> cb) { onOpenRecentMenu_ = std::move(cb); }
     void setOnSaveProject(std::function<void()> cb) { onSaveProject_ = std::move(cb); }
     void setOnSaveProjectAs(std::function<void()> cb) { onSaveProjectAs_ = std::move(cb); }
     bool isDockVisible() const noexcept { return showBrowser_; }
@@ -134,6 +135,7 @@ public:
     void toggleTrackFxBypass(int track);
     void jumpToClip(ClipId clipId);
     void jumpToTrack(int track);
+    void handleMidiRemoteAction(MidiRemoteAction action, float value);
     void openMasterFxDialog();
     void toggleMasterFxBypass();
     void republish();
@@ -295,6 +297,7 @@ private:
     std::vector<ToolbarGroupPill> toolbarGroupRects_;
     std::vector<int> toolbarSepXs_;
     std::function<void()> onOpenProject_;
+    std::function<void(juce::Rectangle<int>)> onOpenRecentMenu_;
     std::function<void()> onSaveProject_;
     std::function<void()> onSaveProjectAs_;
 
