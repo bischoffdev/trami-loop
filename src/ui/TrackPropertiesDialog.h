@@ -69,6 +69,7 @@ private:
 
     juce::Label origBpmLabel_{"bpm", "Original Tempo (BPM):"};
     juce::TextEditor origBpmEditor_;
+    juce::ToggleButton keepTempoPitchToggle_{"Keep Tempo on Pitch"};
 
     juce::Label fxSendLabel_{"fx", "Aux FX Send (Delay):"};
     juce::Slider fxSendSlider_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};

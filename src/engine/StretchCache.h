@@ -6,10 +6,12 @@
 #include "model/Song.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -22,7 +24,7 @@ namespace trami
 class StretchCache
 {
 public:
-    StretchCache() = default;
+    StretchCache();
     ~StretchCache();
 
     StretchCache(const StretchCache&) = delete;
@@ -66,7 +68,21 @@ private:
     using CacheKey = std::tuple<std::uint32_t, int, int, int, int>;
     std::map<CacheKey, std::shared_ptr<const AudioData>> cache_;
 
+    struct PendingJob
+    {
+        Song song;
+        double sampleRate = 44100.0;
+        CompletionCallback onComplete;
+        std::uint64_t jobId = 0;
+    };
+
+    void workerLoop();
+
     std::thread workerThread_;
+    std::mutex jobMutex_;
+    std::condition_variable jobCv_;
+    std::optional<PendingJob> pendingJob_;
+    bool stopWorker_ = false;
     std::atomic<bool> cancelRequested_{false};
     std::atomic<std::uint64_t> currentJobId_{0};
 };

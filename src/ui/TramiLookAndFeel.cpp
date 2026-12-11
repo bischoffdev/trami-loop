@@ -152,12 +152,17 @@ void TramiLookAndFeel::getIdealPopupMenuItemSize(const juce::String& text, bool 
 
 void TramiLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int height)
 {
-    const auto r = juce::Rectangle<float>(0.5f, 0.5f, static_cast<float>(width) - 1.0f, static_cast<float>(height) - 1.0f);
-    g.setColour(Palette::surface.darker(0.12f));
-    g.fillRoundedRectangle(r, 4.0f);
+    // Fill the entire opaque popup surface first so Win32 non-transparent popup windows never show white corners
+    const auto bg = Palette::surface.darker(0.12f);
+    g.fillAll(bg);
 
+    const auto r = juce::Rectangle<float>(0.5f, 0.5f, static_cast<float>(width) - 1.0f, static_cast<float>(height) - 1.0f);
     g.setColour(Palette::gridLine.brighter(0.18f));
+#if JUCE_WINDOWS
+    g.drawRect(r, 1.0f);
+#else
     g.drawRoundedRectangle(r, 4.0f, 1.0f);
+#endif
 }
 
 void TramiLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
@@ -227,7 +232,7 @@ void TramiLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangl
     }
 
     r.removeFromRight(3);
-    g.drawFittedText(text, r, juce::Justification::centredLeft, 1);
+    g.drawFittedText(text, r, juce::Justification::centredLeft, 1, 1.0f);
 
     if (shortcutKeyText.isNotEmpty())
     {
@@ -286,7 +291,7 @@ void TramiLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butto
     auto r = button.getLocalBounds().toFloat();
     if (shouldDrawButtonAsDown)
         r.translate(0.0f, 1.0f);
-    g.drawText(button.getButtonText(), r.toNearestInt(), juce::Justification::centred, false);
+    g.drawText(button.getButtonText(), r.toNearestInt(), juce::Justification::centred, true);
 }
 
 void TramiLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown,
@@ -448,7 +453,7 @@ void TramiLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text, 
 
     g.setColour(findColour(juce::TooltipWindow::textColourId));
     g.setFont(Typography::small(true));
-    g.drawFittedText(text, 8, 2, width - 16, height - 4, juce::Justification::centred, 1);
+    g.drawFittedText(text, 8, 2, width - 16, height - 4, juce::Justification::centred, 1, 1.0f);
 }
 
 juce::Rectangle<int> TramiLookAndFeel::getTooltipBounds(const juce::String& text, juce::Point<int> screenPos,

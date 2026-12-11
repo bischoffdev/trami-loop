@@ -55,6 +55,8 @@ public:
     void mouseUp(const juce::MouseEvent& e) override;
     void mouseDoubleClick(const juce::MouseEvent& e) override;
     void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
+    void focusLost(FocusChangeType cause) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     void mouseMagnify(const juce::MouseEvent& e, float scaleFactor) override;
 
@@ -198,6 +200,7 @@ private:
     std::vector<MidiNote> dragOriginalNotes_;
     bool dragUndoPushed_ = false;
     int auditioningNote_ = -1;
+    int auditionAutoOffTicks_ = 0;
 
     inline static std::vector<MidiNote> noteClipboard_;
     inline static double clipboardSpanSteps_ = 1.0;

@@ -30,6 +30,7 @@ struct Sample
     double loopBeats = 0.0;      ///< Musical beats in loop cycle (e.g. 2.0 for 2 beats; 0.0 = use loopBars * 4).
     int rootNote = -1;           ///< MIDI root note (0-127), or -1 if not set / unpitched ("Don't Transpose").
     double acidBpm = 0.0;        ///< Original tempo from ACID metadata, or 0.0 if not specified.
+    bool preserveTempoOnPitch = false; ///< For One-Shot / DiskStream: use RubberBand pitch-shift to preserve tempo/duration when pitching.
     bool missing = false;        ///< True if the audio file could not be found on disk.
     std::string sourcePath;      ///< Absolute path of the external library file this sample is referenced from (empty = audio is owned by the project's samples folder).
     std::vector<double> stretchMarkers; ///< Normalized positions [0.0 .. 1.0] of transient / stretch markers.

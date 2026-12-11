@@ -1133,6 +1133,7 @@ void WaveEditorPanel::extractSelectionToNewTrack()
     {
         song_.renamePatternTrack(patternId_, newTrackIdx, newSample.name);
         song_.setPatternTrackKind(patternId_, newTrackIdx, SampleKind::OneShot);
+        song_.placeClip(patternId_, newTrackIdx, newSampleId, 0);
     }
 
     rebuildTrackSelector();

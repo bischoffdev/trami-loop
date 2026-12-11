@@ -406,6 +406,7 @@ void TrackHeaderList::rebuildFolderControls()
 
             fc.nameLabel = std::make_unique<juce::Label>();
             fc.nameLabel->setFont(Typography::label(true));
+            fc.nameLabel->setMinimumHorizontalScale(1.0f);
             fc.nameLabel->setColour(juce::Label::textColourId, Palette::text);
             fc.nameLabel->setColour(juce::Label::backgroundWhenEditingColourId, Palette::surface);
             fc.nameLabel->setColour(juce::Label::textWhenEditingColourId, Palette::text);
@@ -882,6 +883,7 @@ void TrackHeaderList::updateFromModel()
 
             c.nameLabel = std::make_unique<TrackNameLabel>("lbl", "[empty]");
             c.nameLabel->setFont(Typography::bold(13.0f));
+            c.nameLabel->setMinimumHorizontalScale(1.0f);
             c.nameLabel->setColour(juce::Label::textColourId, Palette::textDim.withAlpha(0.7f));
             c.nameLabel->setJustificationType(juce::Justification::centredLeft);
             c.nameLabel->setEditable(false, true, false);
@@ -1048,6 +1050,7 @@ void TrackHeaderList::updateFromModel()
 
             c.volLabel = std::make_unique<juce::Label>("vol", "0.0dB");
             c.volLabel->setFont(Typography::bold(9.5f));
+            c.volLabel->setMinimumHorizontalScale(1.0f);
             c.volLabel->setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
             c.volLabel->setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
             c.volLabel->setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
@@ -1153,6 +1156,7 @@ void TrackHeaderList::updateFromModel()
 
             c.panLabel = std::make_unique<juce::Label>("pan", "C");
             c.panLabel->setFont(Typography::bold(9.5f));
+            c.panLabel->setMinimumHorizontalScale(1.0f);
             c.panLabel->setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
             c.panLabel->setColour(juce::Label::backgroundColourId, Palette::tone(0xff16161b));
             c.panLabel->setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));

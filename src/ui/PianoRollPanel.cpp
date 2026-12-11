@@ -942,12 +942,14 @@ void PianoRollPanel::auditionNoteOn(int note, int velocity)
         return;
     auditionNoteOff();
     auditioningNote_ = std::clamp(note, 0, 127);
+    auditionAutoOffTicks_ = 0;
     engine_.sendAuditionMidi(trackIndex_, 0x90, static_cast<std::uint8_t>(auditioningNote_),
                              static_cast<std::uint8_t>(std::clamp(velocity, 1, 127)));
 }
 
 void PianoRollPanel::auditionNoteOff()
 {
+    auditionAutoOffTicks_ = 0;
     if (auditioningNote_ >= 0 && trackIndex_ >= 0)
     {
         engine_.sendAuditionMidi(trackIndex_, 0x80, static_cast<std::uint8_t>(auditioningNote_), 0);
@@ -1102,6 +1104,12 @@ bool PianoRollPanel::hitTestAnyNote(juce::Point<int> pt, ClipId& outClipId, int&
 
 void PianoRollPanel::timerCallback()
 {
+    if (auditionAutoOffTicks_ > 0)
+    {
+        if (--auditionAutoOffTicks_ == 0)
+            auditionNoteOff();
+    }
+
     if (dragMode_ == DragMode::MoveNotes)
     {
         const auto gArea = gridArea();
@@ -1775,6 +1783,21 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
 
         if (e.mods.isPopupMenu())
         {
+            // Plain right-click on a note deletes it directly for fast editing;
+            // Shift+Right-click (or right-click on empty grid) opens the context menu.
+            if (hit >= 0 && c != nullptr && !e.mods.isShiftDown())
+            {
+                auto notes = c->midiNotes;
+                if (hit < static_cast<int>(notes.size()))
+                {
+                    notes.erase(notes.begin() + hit);
+                    selectedIndices_.clear();
+                    auditionNoteOff();
+                    commitNotes(notes, true);
+                    repaint();
+                }
+                return;
+            }
             if (hit >= 0 && selectedIndices_.count(hit) == 0)
             {
                 selectedIndices_.clear();
@@ -2197,6 +2220,18 @@ void PianoRollPanel::mouseDoubleClick(const juce::MouseEvent& e)
     notes.push_back(n);
     commitNotes(notes, true);
     auditionNoteOn(note, 100);
+    auditionAutoOffTicks_ = 6; // Auto-release after ~180 ms (mouseUp already fired before mouseDoubleClick)
+}
+
+void PianoRollPanel::mouseExit(const juce::MouseEvent&)
+{
+    if (dragMode_ == DragMode::None && auditioningNote_ >= 0)
+        auditionNoteOff();
+}
+
+void PianoRollPanel::focusLost(FocusChangeType)
+{
+    auditionNoteOff();
 }
 
 void PianoRollPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)

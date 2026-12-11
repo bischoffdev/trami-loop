@@ -372,7 +372,12 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
 {
     formatThread_.startThread(juce::Thread::Priority::normal);
 
-    auto root = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                    .getChildFile("TramiLoop")
+                    .getChildFile("Samples");
+    root.createDirectory();
+    if (!root.isDirectory())
+        root = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
     const juce::File demoRoot("/tmp/TramiLoop Samples");
     if (demoRoot.isDirectory())
         root = demoRoot;
@@ -737,6 +742,13 @@ void SampleBrowserPanel::onAudioFileDoubleClicked(juce::File file)
 
 void SampleBrowserPanel::startSampleDrag(const juce::File& file)
 {
+    if (engine_.sequencer().isPreviewActive())
+    {
+        engine_.sequencer().stopPreview();
+        currentPreviewPath_.clear();
+        previewButton_.setIcon(IconButton::Icon::Play);
+        previewButton_.setLabel("Preview");
+    }
     auto* ddc = juce::DragAndDropContainer::findParentDragContainerFor(this);
     if (ddc == nullptr || ddc->isDragAndDropActive())
         return;

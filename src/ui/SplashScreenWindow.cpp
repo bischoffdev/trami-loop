@@ -52,10 +52,16 @@ void SplashScreenWindow::beginFadeOut()
     fadingOut_ = true;
 }
 
-void SplashScreenWindow::mouseDown(const juce::MouseEvent&)
+void SplashScreenWindow::mouseDown(const juce::MouseEvent& e)
 {
+    dragger_.startDraggingComponent(this, e);
     if (finishRequested_ && !fadingOut_)
         beginFadeOut();
+}
+
+void SplashScreenWindow::mouseDrag(const juce::MouseEvent& e)
+{
+    dragger_.dragComponent(this, e, nullptr);
 }
 
 void SplashScreenWindow::timerCallback()

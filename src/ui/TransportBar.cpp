@@ -185,6 +185,25 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
         g.drawLine(clockX, clockY, clockX + 2.0f, clockY, 1.2f);
         break;
     }
+    case TransportIcon::Keyboard:
+    {
+        // Crisp 4-white-key + 3-black-key piano icon
+        const float kw = 16.0f;
+        const float kh = 11.0f;
+        const float kx = cx - kw * 0.5f;
+        const float ky = cy - kh * 0.5f;
+        g.setColour(isOn ? activeColour : inactiveColour);
+        g.drawRoundedRectangle(kx, ky, kw, kh, 1.5f, 1.3f);
+        // White key dividers
+        for (int i = 1; i <= 3; ++i)
+            g.drawLine(kx + (kw * 0.25f) * static_cast<float>(i), ky + 1.0f,
+                       kx + (kw * 0.25f) * static_cast<float>(i), ky + kh - 1.0f, 1.0f);
+        // Black keys
+        g.fillRect(kx + 2.8f, ky + 0.5f, 2.4f, 6.2f);
+        g.fillRect(kx + 6.8f, ky + 0.5f, 2.4f, 6.2f);
+        g.fillRect(kx + 10.8f, ky + 0.5f, 2.4f, 6.2f);
+        break;
+    }
     }
 
     if (learning_)
@@ -295,7 +314,7 @@ void TransportBar::TimeSigButton::paintButton(juce::Graphics& g, bool shouldDraw
 // ==============================================================================
 // TransportBar::TempoLabel (draggable / scrollable / editable BPM)
 // ==============================================================================
-class TransportBar::TempoLabel : public juce::Label
+class TransportBar::TempoLabel : public juce::Label, private juce::Timer
 {
 public:
     TempoLabel(Song& song, ActionCallback onModified, std::function<void()> onUpdate)
@@ -304,12 +323,13 @@ public:
         setFont(Typography::bold(13.0f));
         setColour(juce::Label::textColourId, Palette::tone(0xffe2e8f0));
         setJustificationType(juce::Justification::centred);
-        setEditable(true, true, false);
-        setTooltip("Tempo in BPM (20 - 300). Drag up/down, scroll, or click to type");
+        setEditable(false, true, false);
+        setTooltip("Tempo in BPM (20 - 300). Double-click to type, drag up/down, or scroll");
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
 
         onEditorShow = [this]()
         {
+            stopTimer();
             if (auto* ed = getCurrentTextEditor())
             {
                 ed->setFont(Typography::bold(13.0f));
@@ -333,11 +353,14 @@ public:
         };
     }
 
+    ~TempoLabel() override { stopTimer(); }
+
     void mouseDown(const juce::MouseEvent& e) override
     {
         dragStartBpm_ = song_.bpm();
         dragStartY_ = e.getScreenY();
         isDragging_ = false;
+        bpmChangedDuringDrag_ = false;
         juce::Label::mouseDown(e);
     }
 
@@ -352,8 +375,8 @@ public:
             if (std::abs(next - song_.bpm()) > 0.01)
             {
                 song_.setBpm(next);
-                if (onModified_)
-                    onModified_();
+                bpmChangedDuringDrag_ = true;
+                // Update display immediately at 60 fps; defer heavy time-stretch republish until mouseUp
                 if (onUpdate_)
                     onUpdate_();
             }
@@ -367,6 +390,14 @@ public:
         if (isDragging_)
         {
             isDragging_ = false;
+            if (bpmChangedDuringDrag_)
+            {
+                bpmChangedDuringDrag_ = false;
+                if (onModified_)
+                    onModified_();
+                if (onUpdate_)
+                    onUpdate_();
+            }
             return;
         }
         juce::Label::mouseUp(e);
@@ -379,19 +410,29 @@ public:
         const double delta = (wheel.deltaY > 0.0f ? 1.0 : -1.0) * (e.mods.isShiftDown() ? 0.5 : 1.0);
         const double next = std::clamp(song_.bpm() + delta, 20.0, 300.0);
         song_.setBpm(next);
+        if (onUpdate_)
+            onUpdate_();
+        // Debounce heavy RubberBand re-stretching while scrolling rapidly
+        startTimer(160);
+    }
+
+private:
+    void timerCallback() override
+    {
+        stopTimer();
         if (onModified_)
             onModified_();
         if (onUpdate_)
             onUpdate_();
     }
 
-private:
     Song& song_;
     ActionCallback onModified_;
     std::function<void()> onUpdate_;
     double dragStartBpm_ = 120.0;
     int dragStartY_ = 0;
     bool isDragging_ = false;
+    bool bpmChangedDuringDrag_ = false;
 };
 
 // ==============================================================================
@@ -1112,6 +1153,13 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     midiIndicator_ = std::make_unique<MidiIndicator>();
     addAndMakeVisible(midiIndicator_.get());
 
+    keyboardButton_.onClick = [this]()
+    {
+        if (onToggleVirtualKeyboard_)
+            onToggleVirtualKeyboard_();
+    };
+    addAndMakeVisible(keyboardButton_);
+
     updateDisplay();
     startTimerHz(30);
 }
@@ -1499,10 +1547,10 @@ void TransportBar::resized()
     if (swingLabel_ != nullptr)
         swingLabel_->setBounds(mx, barY + 12, kSwingW, barH - 13);
 
-    // Zone 3 (Right): Click Capsule (Metronome | Pre-count) + Compact Status LCD
+    // Zone 3 (Right): Utility Capsule (Metronome | Pre-count | Virtual Keyboard) + Compact Status LCD
     constexpr int kPerfW = 96;
     constexpr int kClickBtnW = 36;
-    constexpr int kClickPillW = kClickBtnW * 2 + 2;
+    constexpr int kClickPillW = kClickBtnW * 3 + 2;
     constexpr int kRightGap = 8;
 
     const int perfX = std::max(kMargin, w - kMargin - kPerfW);
@@ -1514,7 +1562,9 @@ void TransportBar::resized()
     metroButton_.setBounds(clickX + 1, barY + 1, kClickBtnW, barH - 2);
     metroButton_.setBorderSides(false, true);
     countInButton_.setBounds(clickX + 1 + kClickBtnW, barY + 1, kClickBtnW, barH - 2);
-    countInButton_.setBorderSides(false, false);
+    countInButton_.setBorderSides(false, true);
+    keyboardButton_.setBounds(clickX + 1 + kClickBtnW * 2, barY + 1, kClickBtnW, barH - 2);
+    keyboardButton_.setBorderSides(false, false);
 
     // Zone 2 (Center): 5-Button Transport Capsule + Unified Position/Loop LCD
     constexpr int kTransBtnW = 36;

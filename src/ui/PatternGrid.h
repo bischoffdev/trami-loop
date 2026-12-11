@@ -282,6 +282,7 @@ class PatternGrid : public juce::Component,
     const Clip* findClipAt(juce::Point<int> pt) const;
     DragMode hitTestResize(juce::Point<int> pt) const;
     int hitTestMarkerInRuler(juce::Point<int> pt) const noexcept;
+    std::optional<double> findMagneticClipEdgeSnap(double targetStep, double thresholdPx = 8.0) const;
     juce::Colour sampleColour(SampleId id) const;
 
     const Song& song_;
@@ -369,6 +370,7 @@ class PatternGrid : public juce::Component,
     LiveRecordingPreview liveRecording_;
     float waveformDisplayGain_ = 1.0f;
     std::unordered_set<int> selectedTracks_;
+    std::optional<double> snapGuideStep_;
 };
 
 } // namespace trami

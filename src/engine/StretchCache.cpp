@@ -8,9 +8,23 @@
 namespace trami
 {
 
+StretchCache::StretchCache()
+{
+    workerThread_ = std::thread([this]() { workerLoop(); });
+}
+
 StretchCache::~StretchCache()
 {
-    cancelPending();
+    cancelRequested_.store(true, std::memory_order_release);
+    ++currentJobId_;
+    {
+        std::lock_guard<std::mutex> lk(jobMutex_);
+        pendingJob_.reset();
+        stopWorker_ = true;
+    }
+    jobCv_.notify_all();
+    if (workerThread_.joinable())
+        workerThread_.join();
 }
 
 void StretchCache::setRawAudio(SampleId id, std::shared_ptr<const AudioData> audio)
@@ -127,10 +141,13 @@ SampleBank StretchCache::getOrUpdateSync(const Song& song, double sampleRate)
 
 void StretchCache::cancelPending()
 {
-    cancelRequested_.store(true);
-    if (workerThread_.joinable())
-        workerThread_.join();
-    cancelRequested_.store(false);
+    // Non-blocking cancellation: invalidates any in-flight job immediately without blocking the UI thread.
+    cancelRequested_.store(true, std::memory_order_release);
+    ++currentJobId_;
+    {
+        std::lock_guard<std::mutex> lk(jobMutex_);
+        pendingJob_.reset();
+    }
 }
 
 std::shared_ptr<const AudioData> StretchCache::getAudio(const Sample& sample, double targetBpm, double sampleRate, int semitones,
@@ -141,10 +158,36 @@ std::shared_ptr<const AudioData> StretchCache::getAudio(const Sample& sample, do
 
 void StretchCache::requestUpdateAsync(const Song& song, double sampleRate, CompletionCallback onComplete)
 {
-    cancelPending();
     const std::uint64_t jobId = ++currentJobId_;
+    cancelRequested_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(jobMutex_);
+        pendingJob_ = PendingJob{song, sampleRate, std::move(onComplete), jobId};
+    }
+    jobCv_.notify_one();
+}
 
-    workerThread_ = std::thread([this, song, sampleRate, onComplete = std::move(onComplete), jobId]() {
+void StretchCache::workerLoop()
+{
+    for (;;)
+    {
+        PendingJob job;
+        {
+            std::unique_lock<std::mutex> lk(jobMutex_);
+            jobCv_.wait(lk, [this]() { return stopWorker_ || pendingJob_.has_value(); });
+            if (stopWorker_)
+                return;
+            job = std::move(*pendingJob_);
+            pendingJob_.reset();
+        }
+
+        const auto& song = job.song;
+        const double sampleRate = job.sampleRate;
+        const std::uint64_t jobId = job.jobId;
+
+        if (cancelRequested_.load(std::memory_order_acquire) || jobId != currentJobId_.load(std::memory_order_acquire))
+            continue;
+
         std::unordered_map<std::uint32_t, SampleKind> effectiveKinds;
         std::unordered_map<std::uint32_t, int> effectiveBars;
         for (const auto& sample : song.samples())
@@ -175,11 +218,15 @@ void StretchCache::requestUpdateAsync(const Song& song, double sampleRate, Compl
             }
         }
 
+        bool aborted = false;
         SampleBank bank;
         for (const auto& sample : song.samples())
         {
-            if (cancelRequested_.load() || jobId != currentJobId_.load())
-                return;
+            if (cancelRequested_.load(std::memory_order_acquire) || jobId != currentJobId_.load(std::memory_order_acquire))
+            {
+                aborted = true;
+                break;
+            }
 
             const auto kind = effectiveKinds[sample.id.value];
             const int effSemi = song.effectiveClipTranspose(&sample, 0, kind);
@@ -192,8 +239,12 @@ void StretchCache::requestUpdateAsync(const Song& song, double sampleRate, Compl
         // Also pre-cache any transposed clips in the song
         for (const auto& pat : song.patterns())
         {
+            if (aborted)
+                break;
             for (std::size_t t = 0; t < pat.tracks.size(); ++t)
             {
+                if (aborted)
+                    break;
                 const auto kind = song.patternTrackKind(pat.id, static_cast<int>(t));
                 const auto& trk = pat.tracks[t];
                 for (const auto& c : trk.clips)
@@ -203,8 +254,11 @@ void StretchCache::requestUpdateAsync(const Song& song, double sampleRate, Compl
                         const int effSemi = song.effectiveClipTranspose(s, c.transposeSemitones, kind);
                         if (effSemi != 0)
                         {
-                            if (cancelRequested_.load() || jobId != currentJobId_.load())
-                                return;
+                            if (cancelRequested_.load(std::memory_order_acquire) || jobId != currentJobId_.load(std::memory_order_acquire))
+                            {
+                                aborted = true;
+                                break;
+                            }
                             getOrRender(*s, song.bpm(), sampleRate, effSemi, kind, effectiveBars[s->id.value]);
                         }
                     }
@@ -212,12 +266,12 @@ void StretchCache::requestUpdateAsync(const Song& song, double sampleRate, Compl
             }
         }
 
-        if (cancelRequested_.load() || jobId != currentJobId_.load())
-            return;
+        if (aborted || cancelRequested_.load(std::memory_order_acquire) || jobId != currentJobId_.load(std::memory_order_acquire))
+            continue;
 
-        if (onComplete)
-            onComplete(std::move(bank));
-    });
+        if (job.onComplete)
+            job.onComplete(std::move(bank));
+    }
 }
 
 std::shared_ptr<const AudioData> StretchCache::getOrRender(const Sample& sample, double targetBpm, double sampleRate, int semitones,
@@ -247,7 +301,9 @@ std::shared_ptr<const AudioData> StretchCache::getOrRender(const Sample& sample,
     std::shared_ptr<const AudioData> raw;
     const bool isUnstretched = (effectiveKind == SampleKind::OneShot || effectiveKind == SampleKind::DiskStream);
     const int bpmKey = isUnstretched ? 0 : static_cast<int>(std::round(targetBpm * 10.0));
-    const int cycleKey = (effectiveKind == SampleKind::Loop) ? static_cast<int>(std::round(sample.loopCycleBeats() * 100.0)) : 0;
+    const int cycleKey = (effectiveKind == SampleKind::Loop)
+                             ? static_cast<int>(std::round(sample.loopCycleBeats() * 100.0))
+                             : (sample.preserveTempoOnPitch ? -1 : 0);
     CacheKey key{sample.id.value, semitones, bpmKey, cycleKey, static_cast<int>(std::round(sampleRate))};
 
     {
@@ -288,9 +344,10 @@ std::shared_ptr<const AudioData> StretchCache::getOrRender(const Sample& sample,
             ratio = origBpm / targetBpm;
     }
     const double pitchScale = std::pow(2.0, static_cast<double>(semitones) / 12.0);
-    AudioData resultAudio = isUnstretched
-        ? TimeStretcher::resample(*raw, pitchScale)
-        : TimeStretcher::stretch(*raw, ratio, sampleRate, pitchScale);
+    const bool useTempoPreservingPitch = !isUnstretched || sample.preserveTempoOnPitch;
+    AudioData resultAudio = useTempoPreservingPitch
+        ? TimeStretcher::stretch(*raw, ratio, sampleRate, pitchScale)
+        : TimeStretcher::resample(*raw, pitchScale);
     auto rendered = std::make_shared<const AudioData>(std::move(resultAudio));
 
     {

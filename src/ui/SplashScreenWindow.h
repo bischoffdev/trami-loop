@@ -21,7 +21,8 @@ public:
     void finishAndFadeOut(int minDisplayMs = 1100, std::function<void()> onFinished = {});
 
     void paint(juce::Graphics& g) override;
-    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
 
 private:
     void timerCallback() override;
@@ -41,6 +42,7 @@ private:
     bool fadingOut_ = false;
     float alpha_ = 1.0f;
     std::function<void()> onFinished_;
+    juce::ComponentDragger dragger_;
 };
 
 } // namespace trami

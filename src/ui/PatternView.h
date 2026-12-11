@@ -114,7 +114,14 @@ public:
     void setRightDockWidth(int w);
     int trackHeaderWidth() const noexcept { return trackHeaderWidth_; }
     void setTrackHeaderWidth(int w);
-    int rasterSteps() const noexcept { return rasterCombo_.getSelectedId() > 0 ? rasterCombo_.getSelectedId() : 2; }
+    static constexpr int kRasterOffId = 100;
+    int rasterSteps() const noexcept
+    {
+        const int id = rasterCombo_.getSelectedId();
+        if (id == kRasterOffId)
+            return 0;
+        return id > 0 ? id : 2;
+    }
     void setRasterSteps(int steps);
     double waveformScale() const noexcept { return waveScaleSlider_.getValue(); }
     void setWaveformScale(double scale);

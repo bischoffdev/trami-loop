@@ -3,6 +3,28 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-11
+
+### Added
+- **No Grid (`Off`) & Zoom-Adaptive Grid**: Added `Off` to the Grid selector for freeform editing and dynamic zoom-scaled grid density across bars, beats, and subdivisions.
+- **Magnetic Clip-Edge Alignment Guides**: Dragging or resizing clips snaps magnetically to nearby clip edges across tracks with a vertical guide line.
+- **Virtual MIDI Keyboard Toolbar Button**: Added a piano-keys toggle button in the Transport Bar (`Cmd/Ctrl+K`) to play loaded synth plugins immediately.
+- **One-Shot Tempo-Preserving Pitch Shift**: Added **Keep Tempo on Pitch** in Track Properties (RubberBand time-stretching, persisted in `.trami` projects).
+- **Piano Roll Right-Click Delete**: Plain right-click on a note deletes it directly (`Shift+Right-click` or empty grid opens the context menu).
+
+### Changed
+- **Smooth Rail Playhead Follow**: Continuous viewport tracking anchored around 35% width instead of page jumps.
+- **Cross-Track Audio Clip Dragging**: Accurate vertical track targeting across custom track heights and folders, updating empty destination audio track headers automatically.
+- **Selected Track Highlighting & FX Signal Metering**: Highlighted selected track lanes in the timeline and added live signal flow indicators to FX chain cards.
+
+### Fixed
+- **Non-Blocking Time-Stretch Worker**: Replaced blocking thread joins in `StretchCache` with a persistent worker thread, eliminating UI freezes/whitescreens during rapid BPM drags, track deletions while playing, and multi-track playback.
+- **BPM Control UX**: Double-click to type BPM + Enter, smooth 60 fps drag with single commit on release, and no stuck resize cursor.
+- **Stuck Piano Roll Notes**: Auto-release double-click audition notes and clear held notes on `mouseExit` / `focusLost`.
+- **Wave Editor "Create Track from Selection"**: Extracted audio slices are now placed onto the newly created track immediately.
+- **Explorer Preview Clash & macOS Startup Permissions**: Stop Explorer preview when dragging/dropping onto the timeline; default Explorer to `TramiLoop/Samples` in Application Support and skip already-cached AudioUnits on startup to avoid repeated macOS folder prompts.
+- **UI Polish**: Movable startup splash screen, clean ellipsis truncation instead of squeezed track header text, and crisp opaque Windows popup menu corners.
+
 ## [1.0.0] - 2026-12-10
 
 ### Added

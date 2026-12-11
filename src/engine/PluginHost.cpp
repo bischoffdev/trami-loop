@@ -581,10 +581,29 @@ bool PluginHost::scanNextNewPlugin(juce::String& outStatus, int& outSkippedCount
                                   ? formatManager_.getFormat(scanFormatIndex_ - 1)
                                   : nullptr;
 
-        // Fast-skip plugins already up to date in cache or blacklisted
-        if (currentFormat != nullptr &&
-            (knownPlugins_.isListingUpToDate(nextFile, *currentFormat) ||
-             knownPlugins_.getBlacklistedFiles().contains(nextFile)))
+        // Fast-skip plugins already up to date in cache, already known by identifier (e.g. macOS AudioUnits), or blacklisted
+        bool alreadyKnown = false;
+        if (currentFormat != nullptr)
+        {
+            if (knownPlugins_.isListingUpToDate(nextFile, *currentFormat) ||
+                knownPlugins_.getBlacklistedFiles().contains(nextFile))
+            {
+                alreadyKnown = true;
+            }
+            else
+            {
+                for (const auto& known : knownPlugins_.getTypes())
+                {
+                    if (known.fileOrIdentifier == nextFile &&
+                        known.pluginFormatName == currentFormat->getName())
+                    {
+                        alreadyKnown = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (alreadyKnown)
         {
             if (!activeScanner_->skipNextFile())
                 activeScanner_.reset();

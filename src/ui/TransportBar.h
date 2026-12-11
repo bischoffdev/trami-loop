@@ -32,6 +32,12 @@ public:
     void setOnSwingChanged(std::function<void(double)> cb) { onSwingChanged_ = std::move(cb); }
     void setOnTimeSignatureChanged(std::function<void()> cb) { onTimeSignatureChanged_ = std::move(cb); }
     void setOnOpenMidiSettings(std::function<void()> cb) { onOpenMidiSettings_ = std::move(cb); }
+    void setOnToggleVirtualKeyboard(std::function<void()> cb) { onToggleVirtualKeyboard_ = std::move(cb); }
+    void setVirtualKeyboardActive(bool active)
+    {
+        keyboardButton_.setToggleState(active, juce::dontSendNotification);
+        repaint();
+    }
     void setOnRemoteBindingsEdited(std::function<void()> cb) { onRemoteBindingsEdited_ = std::move(cb); }
 
     // Programmatic / MIDI Remote triggers
@@ -62,7 +68,8 @@ private:
         Loop,
         CountIn,
         Metronome,
-        Groove
+        Groove,
+        Keyboard
     };
 
     class TransportButton : public juce::Button
@@ -127,6 +134,7 @@ private:
     std::function<void(double)> onSwingChanged_;
     std::function<void()> onTimeSignatureChanged_;
     std::function<void()> onOpenMidiSettings_;
+    std::function<void()> onToggleVirtualKeyboard_;
     std::function<void()> onRemoteBindingsEdited_;
 
     // Transport buttons cluster
@@ -149,8 +157,9 @@ private:
     StepperButton tempoUp_{true};
     StepperButton tempoDown_{false};
 
-    // Metronome
+    // Metronome & Virtual MIDI Keyboard
     TransportButton metroButton_{TransportIcon::Metronome, "Toggle Metronome Click (C)"};
+    TransportButton keyboardButton_{TransportIcon::Keyboard, "Virtual MIDI Keyboard (Cmd/Ctrl+K)"};
 
     // Time Signature button
     TimeSigButton timeSigButton_;

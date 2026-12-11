@@ -1477,6 +1477,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(rasterLabel_);
 
+    rasterCombo_.addItem("Off", kRasterOffId);
     rasterCombo_.addItem("1 Bar", 32);
     rasterCombo_.addItem("1/2", 16);
     rasterCombo_.addItem("1/4", 8);
@@ -1486,11 +1487,12 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterCombo_.setSelectedId(2, juce::dontSendNotification); // Default 1/16
     rasterCombo_.onChange = [this]()
     {
-        const int steps = rasterCombo_.getSelectedId();
-        if (steps > 0 && grid_ != nullptr)
+        const int id = rasterCombo_.getSelectedId();
+        const int steps = (id == kRasterOffId) ? 0 : id;
+        if (grid_ != nullptr)
             grid_->setRasterSteps(steps);
     };
-    rasterCombo_.setTooltip("Grid Snap Resolution (1 to 1/32)");
+    rasterCombo_.setTooltip("Grid Snap Resolution (Off / 1 Bar to 1/32)");
     addAndMakeVisible(rasterCombo_);
 
     // Add Track dropdown button (Audio Track / MIDI Track / Track Folder)
@@ -2903,8 +2905,10 @@ void PatternView::setTrackHeaderWidth(int w)
 
 void PatternView::setRasterSteps(int steps)
 {
-    const int valid = (steps == 32 || steps == 16 || steps == 8 || steps == 4 || steps == 2 || steps == 1) ? steps : 2;
-    rasterCombo_.setSelectedId(valid, juce::dontSendNotification);
+    const int valid = (steps == 0 || steps == 32 || steps == 16 || steps == 8 || steps == 4 || steps == 2 || steps == 1)
+                          ? steps
+                          : 2;
+    rasterCombo_.setSelectedId(valid == 0 ? kRasterOffId : valid, juce::dontSendNotification);
     if (grid_ != nullptr)
         grid_->setRasterSteps(valid);
 }
@@ -2946,12 +2950,18 @@ void PatternView::scrollToPlayheadIfNeeded(double phStep)
         return;
     }
 
-    // Page-scroll: when the playhead approaches the right edge, page forward;
-    // when it loops or jumps back to the left, page backward.
-    if (phX >= viewX + viewW - 10 || phX < viewX)
+    // Continuous "rail" follow: smoothly keep the playhead riding at ~35% of the viewport width.
+    const int maxViewX = std::max(0, grid_->getWidth() - viewW);
+    const int anchorOffset = juce::roundToInt(static_cast<double>(viewW) * 0.35);
+    const int desiredX = std::clamp(phX - anchorOffset, 0, maxViewX);
+    if (desiredX != viewX)
     {
-        const int targetX = std::max(0, phX - 40);
-        gridViewport_->setViewPosition(targetX, gridViewport_->getViewPositionY());
+        const int diff = desiredX - viewX;
+        int nextX = desiredX;
+        // Smooth ease-in when catching up to the rail; instant snap on large loop/seek jumps.
+        if (std::abs(diff) > 3 && std::abs(diff) <= viewW / 2)
+            nextX = viewX + juce::roundToInt(static_cast<double>(diff) * 0.35);
+        gridViewport_->setViewPosition(nextX, gridViewport_->getViewPositionY());
     }
 }
 
@@ -4241,8 +4251,35 @@ void PatternView::clipsMoved(const std::vector<PatternGrid::ClipMoveInfo>& moves
         }
     }
 
+    bool trackHeadersDirty = false;
     for (const auto& m : moves)
-        song_.moveClip(currentPattern_, m.clipId, m.newTrack, m.newStep);
+    {
+        SampleId movedSampleId;
+        if (const auto* c = song_.findClip(currentPattern_, m.clipId))
+            movedSampleId = c->sampleId;
+
+        if (song_.moveClip(currentPattern_, m.clipId, m.newTrack, m.newStep))
+        {
+            if (movedSampleId.isValid())
+            {
+                if (const auto* patAfter = song_.findPattern(currentPattern_))
+                {
+                    if (m.newTrack >= 0 && m.newTrack < static_cast<int>(patAfter->tracks.size()))
+                    {
+                        const auto& destTrack = patAfter->tracks[static_cast<std::size_t>(m.newTrack)];
+                        if (!destTrack.isMidi() && !destTrack.sampleId.isValid())
+                        {
+                            song_.setPatternTrackSample(currentPattern_, m.newTrack, movedSampleId);
+                            trackHeadersDirty = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (trackHeadersDirty)
+        updateTrackHeaders();
 
     // Apply Envelope Lock: shift track automation points that belonged to moved clips' time ranges
     if (!envSpans.empty())
@@ -5871,6 +5908,7 @@ void PatternView::fileDroppedOnTrack(const juce::String& filePath, int track)
 
 void PatternView::handleFileDrop(const juce::String& filePath, int targetTrack, int step, bool hasSpecificStep)
 {
+    engine_.sequencer().stopPreview();
     importAndAssignToTrack(filePath, targetTrack, step, hasSpecificStep);
 }
 

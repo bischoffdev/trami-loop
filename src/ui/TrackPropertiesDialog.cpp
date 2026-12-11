@@ -77,6 +77,11 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     origBpmEditor_.onFocusLost = [this]() { if (!isLoading_) applyGeneralChanges(); };
     addAndMakeVisible(origBpmEditor_);
 
+    keepTempoPitchToggle_.setColour(juce::ToggleButton::textColourId, Palette::text);
+    keepTempoPitchToggle_.setTooltip("Keep original tempo and duration when pitching One-Shot tracks (uses RubberBand time-stretching)");
+    keepTempoPitchToggle_.onClick = [this]() { if (!isLoading_) applyGeneralChanges(); };
+    addAndMakeVisible(keepTempoPitchToggle_);
+
     fxSendSlider_.setRange(0.0, 1.0, 0.01);
     fxSendSlider_.onValueChange = [this]()
     {
@@ -208,7 +213,7 @@ void TrackPropertiesComponent::updateVisibilityForTrackType()
 
     for (juce::Component* c : std::initializer_list<juce::Component*>{
              &trackTypeLabel_, &trackTypeCombo_, &beatsLabel_, &beatsCombo_,
-             &rootNoteLabel_, &rootNoteCombo_, &origBpmLabel_, &origBpmEditor_,
+             &rootNoteLabel_, &rootNoteCombo_, &origBpmLabel_, &origBpmEditor_, &keepTempoPitchToggle_,
              &recordInputLabel_, &recordInputCombo_,
              &authorLabel_, &authorEditor_, &copyrightLabel_, &copyrightEditor_,
              &commentsLabel_, &commentsEditor_})
@@ -298,7 +303,7 @@ void TrackPropertiesComponent::loadFromModel()
     updateVisibilityForTrackType();
 
     for (juce::Component* c : std::initializer_list<juce::Component*>{
-             &trackTypeCombo_, &beatsCombo_, &rootNoteCombo_, &origBpmEditor_, &fxSendSlider_,
+             &trackTypeCombo_, &beatsCombo_, &rootNoteCombo_, &origBpmEditor_, &keepTempoPitchToggle_, &fxSendSlider_,
              &recordInputCombo_, &midiChannelCombo_, &midiMonitorToggle_,
              &titleEditor_, &authorEditor_, &copyrightEditor_, &commentsEditor_})
     {
@@ -391,6 +396,7 @@ void TrackPropertiesComponent::loadFromModel()
 
         const double bpmVal = (s->acidBpm > 0.0) ? s->acidBpm : s->originalBpm();
         origBpmEditor_.setText(bpmVal > 0.0 ? juce::String(bpmVal, 2) : "120.00", juce::dontSendNotification);
+        keepTempoPitchToggle_.setToggleState(s->preserveTempoOnPitch, juce::dontSendNotification);
 
         auto raw = stretchCache_.getRawAudio(sampleId_);
         const int ch = raw != nullptr ? raw->numChannels() : 2;
@@ -467,6 +473,8 @@ void TrackPropertiesComponent::applyGeneralChanges()
         const double editedBpm = origBpmEditor_.getText().getDoubleValue();
         if (editedBpm >= 20.0 && editedBpm <= 300.0)
             s->acidBpm = editedBpm;
+
+        s->preserveTempoOnPitch = keepTempoPitchToggle_.getToggleState();
 
         stretchCache_.invalidateSample(sampleId_);
     }
@@ -622,7 +630,9 @@ void TrackPropertiesComponent::resized()
 
         auto r4 = leftCol.removeFromTop(rowH);
         origBpmLabel_.setBounds(r4.removeFromLeft(leftLabelW));
-        origBpmEditor_.setBounds(r4.removeFromLeft(110));
+        origBpmEditor_.setBounds(r4.removeFromLeft(90));
+        r4.removeFromLeft(8);
+        keepTempoPitchToggle_.setBounds(r4);
         leftCol.removeFromTop(gap);
 
         auto r5 = leftCol.removeFromTop(rowH);
@@ -673,7 +683,9 @@ void TrackPropertiesComponent::resized()
 
         auto row4 = area.removeFromTop(rowH);
         origBpmLabel_.setBounds(row4.removeFromLeft(labelW));
-        origBpmEditor_.setBounds(row4.removeFromLeft(120));
+        origBpmEditor_.setBounds(row4.removeFromLeft(90));
+        row4.removeFromLeft(8);
+        keepTempoPitchToggle_.setBounds(row4);
         area.removeFromTop(gap);
 
         auto row5 = area.removeFromTop(rowH);

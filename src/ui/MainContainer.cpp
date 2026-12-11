@@ -177,6 +177,7 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
             patternView_->onTimeSignatureChanged();
     });
     transportBar_->setOnOpenMidiSettings([this]() { showMidiSettingsDialog(); });
+    transportBar_->setOnToggleVirtualKeyboard([this]() { toggleVirtualMidiKeyboard(); });
     transportBar_->setOnRemoteBindingsEdited([this]() { saveMidiRemotePreferences(); });
 
     engine_.onRemoteAction = [this](const MidiRemoteEvent& ev) {
@@ -2256,6 +2257,8 @@ void MainContainer::toggleVirtualMidiKeyboard()
     if (virtualKeyboardWindow_ != nullptr)
     {
         virtualKeyboardWindow_.reset();
+        if (transportBar_ != nullptr)
+            transportBar_->setVirtualKeyboardActive(false);
         menuItemsChanged();
         return;
     }
@@ -2265,9 +2268,13 @@ void MainContainer::toggleVirtualMidiKeyboard()
         [this]() {
             juce::MessageManager::callAsync([this]() {
                 virtualKeyboardWindow_.reset();
+                if (transportBar_ != nullptr)
+                    transportBar_->setVirtualKeyboardActive(false);
                 menuItemsChanged();
             });
         });
+    if (transportBar_ != nullptr)
+        transportBar_->setVirtualKeyboardActive(true);
     if (patternView_ != nullptr)
         patternView_->syncVirtualKeyboardTarget();
     menuItemsChanged();

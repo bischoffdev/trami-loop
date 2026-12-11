@@ -359,6 +359,8 @@ bool ProjectSerializer::saveProject(const Song& song, const StretchCache& stretc
             obj->setProperty("rootNote", s.rootNote);
         if (s.acidBpm > 0.0)
             obj->setProperty("acidBpm", s.acidBpm);
+        if (s.preserveTempoOnPitch)
+            obj->setProperty("preserveTempoOnPitch", true);
         if (s.missing)
             obj->setProperty("missing", true);
         if (!s.sourcePath.empty())
@@ -772,6 +774,8 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
                 s.rootNote = static_cast<int>(sVar["rootNote"]);
             if (sVar.hasProperty("acidBpm"))
                 s.acidBpm = static_cast<double>(sVar["acidBpm"]);
+            if (sVar.hasProperty("preserveTempoOnPitch"))
+                s.preserveTempoOnPitch = static_cast<bool>(sVar["preserveTempoOnPitch"]);
             if (sVar.hasProperty("missing"))
                 s.missing = static_cast<bool>(sVar["missing"]);
             if (const auto* smArr = sVar["stretchMarkers"].getArray())
