@@ -198,7 +198,7 @@ void PatternGrid::setPlayheadStep(double step)
 
 void PatternGrid::setRasterSteps(int steps)
 {
-    rasterSteps_ = std::max(1, steps);
+    rasterSteps_ = std::max(0, steps);
     repaint();
 }
 
@@ -684,7 +684,7 @@ void PatternGrid::mouseMove(const juce::MouseEvent& e)
             const auto* pat = song_.findPattern(patternId_);
             const int totalSteps = pat != nullptr ? pat->lengthSteps() : kStepsPerBar;
             const double rawStep = xToStep(e.getPosition().x);
-            double cutStep = e.mods.isShiftDown()
+            double cutStep = (isGridDisabled() || e.mods.isShiftDown())
                                  ? rawStep
                                  : static_cast<double>(snapXToGridStep(e.getPosition().x, totalSteps));
             const double sp = clipSpan(*c, tIdx);
@@ -825,7 +825,7 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
         const int x = stepToX(step);
         const bool isBar = (step % spb == 0);
         const bool isBeat = (step % spBeat == 0);
-        const bool isRaster = (step % rasterSteps_ == 0);
+        const bool isRaster = (rasterSteps_ > 0) && (step % rasterSteps_ == 0);
 
         if (isBar)
         {
@@ -849,7 +849,7 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
             g.setColour(Palette::tone(0xff52525c));
             g.drawVerticalLine(x, 10.0f, static_cast<float>(kRulerHeight - 1));
         }
-        else if (isBeat && rasterSteps_ <= spBeat && (stepWidth_ * static_cast<double>(spBeat) >= 4.0))
+        else if (isBeat && (rasterSteps_ == 0 || rasterSteps_ <= spBeat) && (stepWidth_ * static_cast<double>(spBeat) >= 4.0))
         {
             g.setColour(Palette::tone(0xff42424a));
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight - 7), static_cast<float>(kRulerHeight - 1));
@@ -1018,31 +1018,34 @@ void PatternGrid::paint(juce::Graphics& g)
     g.drawVerticalLine(loopStartX, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
     g.drawVerticalLine(loopEndX, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
 
-    for (int step = 0; step <= totalSteps; ++step)
+    if (rasterSteps_ > 0)
     {
-        const int x = stepToX(step);
-        const bool isBar = (step % spb == 0);
-        const bool isBeat = (step % spBeat == 0);
-        const bool isRaster = (step % rasterSteps_ == 0);
+        for (int step = 0; step <= totalSteps; ++step)
+        {
+            const int x = stepToX(step);
+            const bool isBar = (step % spb == 0);
+            const bool isBeat = (step % spBeat == 0);
+            const bool isRaster = (step % rasterSteps_ == 0);
 
-        if (!isRaster && !isBeat && !isBar)
-            continue;
+            if (!isRaster && !isBeat && !isBar)
+                continue;
 
-        if (isBar)
-        {
-            g.setColour(Palette::gridBarLine.brighter(0.14f));
-            g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
-        }
-        else if (isBeat && rasterSteps_ <= spBeat && (stepWidth_ * static_cast<double>(spBeat) >= 4.0))
-        {
-            g.setColour(Palette::gridBeatLine);
-            g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
-        }
-        else if (isRaster && (stepWidth_ * static_cast<double>(rasterSteps_) >= 3.0))
-        {
-            const float densityAlpha = std::clamp(static_cast<float>((stepWidth_ * static_cast<double>(rasterSteps_) - 2.5) / 5.0), 0.35f, 1.0f);
-            g.setColour(Palette::gridLine.withMultipliedAlpha(densityAlpha));
-            g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
+            if (isBar)
+            {
+                g.setColour(Palette::gridBarLine.brighter(0.14f));
+                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
+            }
+            else if (isBeat && rasterSteps_ <= spBeat && (stepWidth_ * static_cast<double>(spBeat) >= 4.0))
+            {
+                g.setColour(Palette::gridBeatLine);
+                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
+            }
+            else if (isRaster && (stepWidth_ * static_cast<double>(rasterSteps_) >= 3.0))
+            {
+                const float densityAlpha = std::clamp(static_cast<float>((stepWidth_ * static_cast<double>(rasterSteps_) - 2.5) / 5.0), 0.35f, 1.0f);
+                g.setColour(Palette::gridLine.withMultipliedAlpha(densityAlpha));
+                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
+            }
         }
     }
 
@@ -3078,7 +3081,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
         if (const Clip* c = findClipAt(e.getPosition()))
         {
             const double rawStep = xToStep(e.getPosition().x);
-            double cutStep = e.mods.isShiftDown()
+            double cutStep = (isGridDisabled() || e.mods.isShiftDown())
                                  ? rawStep
                                  : static_cast<double>(snapXToGridStep(e.getPosition().x, totalSteps));
             const double sp = clipSpan(*c, track);
@@ -3105,7 +3108,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
     // Dedicated Paint / Draw Tool: paint clip across steps on drag
     if (editTool_ == EditTool::Paint && !e.mods.isPopupMenu() && track >= 0 && track < numTracks)
     {
-        const int snapUnit = e.mods.isShiftDown() ? 1 : effectiveGridSnapSteps();
+        const int snapUnit = (isGridDisabled() || e.mods.isShiftDown()) ? 1 : effectiveGridSnapSteps();
         paintTrack_ = track;
         paintAnchorStep_ = static_cast<double>(std::max(0, step));
         paintCurrentStart_ = paintAnchorStep_;
@@ -3428,7 +3431,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
 
         cursorTrack_ = -1;
         cursorStep_ = -1;
-        lastClickedStepOnClip_ = e.mods.isShiftDown()
+        lastClickedStepOnClip_ = (isGridDisabled() || e.mods.isShiftDown())
                                      ? xToStep(e.getPosition().x)
                                      : static_cast<double>(snapXToGridStep(e.getPosition().x, totalSteps));
         const auto mode = hitTestResize(e.getPosition());
@@ -3651,7 +3654,7 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
             return;
 
         const double deltaStepsRaw = xToStep(e.getPosition().x) - xToStep(drag_.startMousePos.x);
-        const bool disableSnap = e.mods.isShiftDown();
+        const bool disableSnap = isGridDisabled() || e.mods.isShiftDown();
         const int effectiveRasterSteps = effectiveGridSnapSteps();
         const double raster = static_cast<double>(effectiveRasterSteps);
 
@@ -3786,7 +3789,7 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
             return;
 
         const double deltaStepsRaw = xToStep(e.getPosition().x) - xToStep(drag_.startMousePos.x);
-        const bool disableSnap = e.mods.isShiftDown();
+        const bool disableSnap = isGridDisabled() || e.mods.isShiftDown();
         const int effectiveRasterSteps = effectiveGridSnapSteps();
         const double raster = static_cast<double>(effectiveRasterSteps);
 
@@ -3843,7 +3846,7 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
             return;
 
         const double deltaStepsRaw = xToStep(e.getPosition().x) - xToStep(drag_.startMousePos.x);
-        const bool disableSnap = e.mods.isShiftDown();
+        const bool disableSnap = isGridDisabled() || e.mods.isShiftDown();
         const int effectiveRasterSteps = effectiveGridSnapSteps();
         const double raster = static_cast<double>(effectiveRasterSteps);
 
@@ -3940,7 +3943,7 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
     else if (drag_.mode == DragMode::PaintClip)
     {
         const double rawStep = std::max(0.0, xToStep(e.getPosition().x));
-        const double snap = e.mods.isShiftDown() ? 0.25 : static_cast<double>(effectiveGridSnapSteps());
+        const double snap = (isGridDisabled() || e.mods.isShiftDown()) ? 0.25 : static_cast<double>(effectiveGridSnapSteps());
         const double snapped = std::round(rawStep / snap) * snap;
         if (snapped >= paintAnchorStep_)
         {
@@ -4007,7 +4010,7 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
                 return;
             const double maxSteps = static_cast<double>(pat->lengthSteps());
             double newStep = std::clamp(xToStep(e.getPosition().x), 0.0, maxSteps);
-            if (!e.mods.isShiftDown())
+            if (!isGridDisabled() && !e.mods.isShiftDown())
             {
                 const double snap = static_cast<double>(effectiveGridSnapSteps());
                 newStep = std::round(newStep / snap) * snap;
@@ -4523,16 +4526,17 @@ bool PatternGrid::keyPressed(const juce::KeyPress& key)
     // Arrow keys navigate grid cursor
     if (cursorTrack_ >= 0 && cursorStep_ >= 0 && selectedClips_.empty())
     {
+        const int stepDelta = std::max(1, rasterSteps_);
         if (key.getKeyCode() == juce::KeyPress::leftKey)
         {
-            cursorStep_ = std::max(0, cursorStep_ - rasterSteps_);
+            cursorStep_ = std::max(0, cursorStep_ - stepDelta);
             listener_.gridCellClicked(cursorTrack_, cursorStep_);
             repaint();
             return true;
         }
         if (key.getKeyCode() == juce::KeyPress::rightKey)
         {
-            cursorStep_ = std::min(std::max(0, totalSteps - rasterSteps_), cursorStep_ + rasterSteps_);
+            cursorStep_ = std::min(std::max(0, totalSteps - stepDelta), cursorStep_ + stepDelta);
             listener_.gridCellClicked(cursorTrack_, cursorStep_);
             repaint();
             return true;

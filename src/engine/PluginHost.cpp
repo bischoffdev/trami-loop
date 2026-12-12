@@ -2,9 +2,16 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 
 #if JUCE_MAC
 #include <pthread/qos.h>
+#endif
+
+#if !JUCE_WINDOWS
+#include <csignal>
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 #if JUCE_WINDOWS
@@ -217,6 +224,7 @@ PluginHost::PluginHost()
 
 PluginHost::~PluginHost()
 {
+    stopScanWorker();
     stopMidiWorkers();
     closeAllEditors();
     clearAllChains();
@@ -440,6 +448,7 @@ void PluginHost::savePluginCache() const
 
 void PluginHost::beginDefaultPluginScan()
 {
+    stopScanWorker();
     activeScanner_.reset();
     scanFormatIndex_ = 0;
     scanSkippedCount_ = 0;
@@ -466,19 +475,54 @@ void PluginHost::beginDefaultPluginScan()
     }
 }
 
-int PluginHost::runOutOfProcessScanWorker(const juce::String& formatName,
-                                          const juce::String& fileOrIdentifier,
-                                          const juce::String& outputXmlPath)
+namespace
 {
-#if JUCE_WINDOWS
-    // Suppress Windows crash/missing-DLL modal popups so a broken plugin exits cleanly without hanging the scanner.
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+
+#if !JUCE_WINDOWS
+void scanWorkerFatalSignalHandler(int) noexcept
+{
+    // Async-signal-safe immediate termination: exits with non-zero code so the parent
+    // blacklists the crashing plugin, while preventing macOS ReportCrash notifications.
+    _exit(99);
+}
+#else
+LONG WINAPI scanWorkerWinUnhandledExceptionFilter(EXCEPTION_POINTERS*) noexcept
+{
+    _exit(99);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 #endif
 
-    juce::AudioPluginFormatManager fm;
-    fm.addDefaultFormats();
+void installScanWorkerCrashHandlers() noexcept
+{
+    std::set_terminate([]() noexcept { _exit(98); });
+#if JUCE_WINDOWS
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    SetUnhandledExceptionFilter(&scanWorkerWinUnhandledExceptionFilter);
+#else
+    struct rlimit rl{0, 0};
+    setrlimit(RLIMIT_CORE, &rl);
 
+    struct sigaction sa{};
+    sa.sa_handler = &scanWorkerFatalSignalHandler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_NODEFER;
+
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGILL, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
+    sigaction(SIGTRAP, &sa, nullptr);
+#endif
+}
+
+int scanSingleFileWithFormatManager(juce::AudioPluginFormatManager& fm,
+                                    const juce::String& formatName,
+                                    const juce::String& fileOrIdentifier,
+                                    const juce::String& outputXmlPath)
+{
     juce::AudioPluginFormat* targetFormat = nullptr;
     for (int i = 0; i < fm.getNumFormats(); ++i)
     {
@@ -514,6 +558,183 @@ int PluginHost::runOutOfProcessScanWorker(const juce::String& formatName,
     const juce::File outFile(outputXmlPath);
     outFile.getParentDirectory().createDirectory();
     return root->writeTo(outFile) ? 0 : 4;
+}
+
+} // namespace
+
+int PluginHost::runOutOfProcessScanWorker(const juce::String& formatName,
+                                          const juce::String& fileOrIdentifier,
+                                          const juce::String& outputXmlPath)
+{
+    installScanWorkerCrashHandlers();
+
+    juce::AudioPluginFormatManager fm;
+    fm.addDefaultFormats();
+
+    return scanSingleFileWithFormatManager(fm, formatName, fileOrIdentifier, outputXmlPath);
+}
+
+int PluginHost::runPersistentScanWorker(const juce::String& workDirPath,
+                                        const juce::String& /*sessionId*/)
+{
+    installScanWorkerCrashHandlers();
+
+    const juce::File workDir(workDirPath);
+    if (!workDir.isDirectory())
+        return 1;
+
+    juce::AudioPluginFormatManager fm;
+    fm.addDefaultFormats();
+
+    const juce::File quitFile = workDir.getChildFile("quit.flag");
+    int nextJobId = 1;
+    double lastActivityMs = juce::Time::getMillisecondCounterHiRes();
+    constexpr double kIdleTimeoutMs = 60000.0;
+
+    while (!quitFile.existsAsFile())
+    {
+        const juce::File reqFile = workDir.getChildFile("job_" + juce::String(nextJobId) + ".req");
+        if (!reqFile.existsAsFile())
+        {
+            if (juce::Time::getMillisecondCounterHiRes() - lastActivityMs > kIdleTimeoutMs)
+                break;
+            juce::Thread::sleep(5);
+            continue;
+        }
+
+        juce::String formatName;
+        juce::String fileOrId;
+        juce::String outXmlPath;
+        bool parsed = false;
+        if (auto xml = juce::parseXML(reqFile))
+        {
+            formatName = xml->getStringAttribute("format");
+            fileOrId = xml->getStringAttribute("file");
+            outXmlPath = xml->getStringAttribute("out");
+            parsed = formatName.isNotEmpty() && fileOrId.isNotEmpty() && outXmlPath.isNotEmpty();
+        }
+        reqFile.deleteFile();
+
+        const int rc = parsed ? scanSingleFileWithFormatManager(fm, formatName, fileOrId, outXmlPath) : 5;
+
+        const juce::File doneTmp = workDir.getChildFile("job_" + juce::String(nextJobId) + ".done.tmp");
+        const juce::File doneFile = workDir.getChildFile("job_" + juce::String(nextJobId) + ".done");
+        doneTmp.replaceWithText(rc == 0 ? "OK" : "ERR");
+        doneTmp.moveFileTo(doneFile);
+
+        ++nextJobId;
+        lastActivityMs = juce::Time::getMillisecondCounterHiRes();
+    }
+
+    return 0;
+}
+
+bool PluginHost::ensureScanWorkerRunning()
+{
+    if (scanWorker_ != nullptr && scanWorker_->isRunning())
+        return true;
+
+    stopScanWorker();
+
+    const auto exeFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    if (!exeFile.existsAsFile())
+        return false;
+
+    const auto sessionId = juce::Uuid().toString();
+    scanWorkerDir_ = pluginCacheFile().getParentDirectory().getChildFile("scan_worker_" + sessionId);
+    if (!scanWorkerDir_.createDirectory())
+        return false;
+
+    scanWorkerJobId_ = 0;
+
+    juce::StringArray cmd;
+    cmd.add(exeFile.getFullPathName());
+    cmd.add("--scan-worker");
+    cmd.add(scanWorkerDir_.getFullPathName());
+    cmd.add(sessionId);
+
+    auto proc = std::make_unique<juce::ChildProcess>();
+    if (!proc->start(cmd, 0))
+    {
+        scanWorkerDir_.deleteRecursively();
+        scanWorkerDir_ = juce::File();
+        return false;
+    }
+
+    scanWorker_ = std::move(proc);
+    return true;
+}
+
+bool PluginHost::scanPluginWithPersistentWorker(const juce::String& formatName,
+                                                const juce::String& fileOrIdentifier,
+                                                const juce::File& resultFile,
+                                                bool& outTimedOut)
+{
+    outTimedOut = false;
+    if (!ensureScanWorkerRunning())
+        return false;
+
+    const int jobId = ++scanWorkerJobId_;
+    const juce::File reqTmp = scanWorkerDir_.getChildFile("job_" + juce::String(jobId) + ".req.tmp");
+    const juce::File reqFile = scanWorkerDir_.getChildFile("job_" + juce::String(jobId) + ".req");
+    const juce::File doneFile = scanWorkerDir_.getChildFile("job_" + juce::String(jobId) + ".done");
+
+    auto jobXml = std::make_unique<juce::XmlElement>("JOB");
+    jobXml->setAttribute("format", formatName);
+    jobXml->setAttribute("file", fileOrIdentifier);
+    jobXml->setAttribute("out", resultFile.getFullPathName());
+
+    if (!jobXml->writeTo(reqTmp) || !reqTmp.moveFileTo(reqFile))
+    {
+        reqTmp.deleteFile();
+        return false;
+    }
+
+    constexpr double kScanTimeoutMs = 15000.0;
+    const double startMs = juce::Time::getMillisecondCounterHiRes();
+
+    while (juce::Time::getMillisecondCounterHiRes() - startMs < kScanTimeoutMs)
+    {
+        if (doneFile.existsAsFile())
+        {
+            const auto status = doneFile.loadFileAsString().trim();
+            doneFile.deleteFile();
+            return status == "OK";
+        }
+
+        if (scanWorker_ == nullptr || !scanWorker_->isRunning())
+        {
+            // Worker terminated (plugin crashed); recycle worker for the next plugin.
+            stopScanWorker();
+            return false;
+        }
+
+        juce::Thread::sleep(8);
+    }
+
+    // Plugin hung beyond timeout; kill worker so the next plugin gets a clean process.
+    outTimedOut = true;
+    stopScanWorker();
+    return false;
+}
+
+void PluginHost::stopScanWorker()
+{
+    if (scanWorker_ != nullptr)
+    {
+        if (scanWorker_->isRunning() && scanWorkerDir_.isDirectory())
+        {
+            scanWorkerDir_.getChildFile("quit.flag").replaceWithText("1");
+            scanWorker_->waitForProcessToFinish(500);
+        }
+        if (scanWorker_->isRunning())
+            scanWorker_->kill();
+        scanWorker_.reset();
+    }
+    if (scanWorkerDir_.exists())
+        scanWorkerDir_.deleteRecursively();
+    scanWorkerDir_ = juce::File();
+    scanWorkerJobId_ = 0;
 }
 
 bool PluginHost::scanNextPlugin(juce::String& outStatus, int& outSkippedCount)
@@ -559,60 +780,44 @@ bool PluginHost::scanNextPlugin(juce::String& outStatus, int& outSkippedCount)
     bool ok = true;
     bool timedOut = false;
 
-    // Scan each plugin inside an isolated child process so crashes (segfaults, heap corruption,
-    // stack buffer overruns, abort(), background thread crashes) or hangs can never crash TramiLoop.
+    // Scan each plugin inside a single persistent headless worker process so crashes or hangs
+    // can never crash TramiLoop, without spawning a separate process or Dock icon per plugin.
     bool ranOutOfProcess = false;
-    const auto exeFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-    if (currentFormat != nullptr && exeFile.existsAsFile())
+    if (currentFormat != nullptr && ensureScanWorkerRunning())
     {
         const auto resultFile = cacheDir.getChildFile(
             "scan_result_" + juce::Uuid().toString() + ".xml");
         resultFile.deleteFile();
 
-        juce::StringArray cmd;
-        cmd.add(exeFile.getFullPathName());
-        cmd.add("--scan-plugin");
-        cmd.add(currentFormat->getName());
-        cmd.add(nextFile);
-        cmd.add(resultFile.getFullPathName());
+        ranOutOfProcess = true;
+        const bool workerOk = scanPluginWithPersistentWorker(
+            currentFormat->getName(), nextFile, resultFile, timedOut);
 
-        juce::ChildProcess child;
-        if (child.start(cmd, 0))
+        if (!workerOk || !resultFile.existsAsFile())
         {
-            ranOutOfProcess = true;
-            constexpr int kScanTimeoutMs = 15000;
-            if (!child.waitForProcessToFinish(kScanTimeoutMs))
+            ok = false;
+        }
+        else if (auto xml = juce::parseXML(resultFile))
+        {
+            for (auto* childEl : xml->getChildIterator())
             {
-                child.kill();
-                timedOut = true;
-                ok = false;
-            }
-            else if (child.getExitCode() != 0 || !resultFile.existsAsFile())
-            {
-                ok = false;
-            }
-            else if (auto xml = juce::parseXML(resultFile))
-            {
-                for (auto* childEl : xml->getChildIterator())
+                juce::PluginDescription desc;
+                if (desc.loadFromXml(*childEl))
                 {
-                    juce::PluginDescription desc;
-                    if (desc.loadFromXml(*childEl))
-                    {
-                        knownPlugins_.addType(desc);
-                        if (pluginBeingScanned.isEmpty())
-                            pluginBeingScanned = desc.name;
-                    }
+                    knownPlugins_.addType(desc);
+                    if (pluginBeingScanned.isEmpty())
+                        pluginBeingScanned = desc.name;
                 }
             }
-            else
-            {
-                ok = false;
-            }
-
-            resultFile.deleteFile();
-            if (ok)
-                hasMore = activeScanner_->skipNextFile();
         }
+        else
+        {
+            ok = false;
+        }
+
+        resultFile.deleteFile();
+        if (ok)
+            hasMore = activeScanner_->skipNextFile();
     }
 
     if (!ranOutOfProcess)
@@ -727,6 +932,7 @@ float PluginHost::scanProgress() const noexcept
 
 int PluginHost::finishPluginScan()
 {
+    stopScanWorker();
     activeScanner_.reset();
     scanActive_ = false;
     const auto deadMansPedal = pluginCacheFile().getParentDirectory().getChildFile("plugin_scan_crash.txt");

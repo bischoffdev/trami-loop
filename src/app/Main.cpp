@@ -9,11 +9,16 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 
 namespace trami
 {
+
+#if JUCE_MAC
+void setProcessHeadlessBackgroundMac();
+#endif
 
 namespace
 {
@@ -182,10 +187,10 @@ public:
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override
     {
-        // Allow isolated headless worker processes (--scan-plugin / --screenshot),
+        // Allow isolated headless worker processes (--scan-worker / --scan-plugin / --screenshot),
         // while restricting interactive TramiLoop sessions to a single instance.
         const auto argv = getCommandLineParameterArray();
-        return argv.contains("--scan-plugin") || argv.contains("--screenshot");
+        return argv.contains("--scan-worker") || argv.contains("--scan-plugin") || argv.contains("--screenshot");
     }
 
     void initialise(const juce::String& commandLine) override
@@ -415,6 +420,7 @@ public:
 
     void anotherInstanceStarted(const juce::String& commandLine) override
     {
+        juce::Process::makeForegroundProcess();
         if (auto projectPath = extractProjectPathFromCommandLine(commandLine))
         {
             if (mainWindow_ != nullptr)
@@ -422,11 +428,18 @@ public:
             else
                 pendingProjectPath_ = std::move(projectPath);
         }
-        else if (mainWindow_ != nullptr)
+        else
         {
-            if (mainWindow_->isMinimised())
-                mainWindow_->setMinimised(false);
-            mainWindow_->toFront(true);
+            if (mainWindow_ != nullptr)
+            {
+                if (mainWindow_->isMinimised())
+                    mainWindow_->setMinimised(false);
+                mainWindow_->toFront(true);
+            }
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::MessageBoxIconType::InfoIcon,
+                "TramiLoop is already running",
+                "Another instance of TramiLoop is already running.\nOnly one instance can be open at a time.");
         }
     }
 
@@ -451,4 +464,56 @@ private:
 
 } // namespace trami
 
-START_JUCE_APPLICATION(trami::TramiApplication)
+JUCE_CREATE_APPLICATION_DEFINE(trami::TramiApplication)
+
+JUCE_MAIN_FUNCTION
+{
+#if !(JUCE_WINDOWS && !defined(_CONSOLE))
+    // Intercept headless plugin scan workers BEFORE JUCE/Cocoa initializes NSApplication
+    // so macOS never shows a Dock icon or menu bar for background scan workers.
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--scan-worker") == 0 && i + 2 < argc)
+        {
+#if JUCE_MAC
+            trami::setProcessHeadlessBackgroundMac();
+#endif
+            juce::ScopedJuceInitialiser_GUI juceInit;
+            return trami::PluginHost::runPersistentScanWorker(
+                juce::String::fromUTF8(argv[i + 1]),
+                juce::String::fromUTF8(argv[i + 2]));
+        }
+        if (std::strcmp(argv[i], "--scan-plugin") == 0 && i + 3 < argc)
+        {
+#if JUCE_MAC
+            trami::setProcessHeadlessBackgroundMac();
+#endif
+            juce::ScopedJuceInitialiser_GUI juceInit;
+            return trami::PluginHost::runOutOfProcessScanWorker(
+                juce::String::fromUTF8(argv[i + 1]),
+                juce::String::fromUTF8(argv[i + 2]),
+                juce::String::fromUTF8(argv[i + 3]));
+        }
+    }
+#else
+    {
+        const auto args = juce::JUCEApplicationBase::getCommandLineParameterArray();
+        for (int i = 0; i < args.size(); ++i)
+        {
+            if (args[i] == "--scan-worker" && i + 2 < args.size())
+            {
+                juce::ScopedJuceInitialiser_GUI juceInit;
+                return trami::PluginHost::runPersistentScanWorker(args[i + 1], args[i + 2]);
+            }
+            if (args[i] == "--scan-plugin" && i + 3 < args.size())
+            {
+                juce::ScopedJuceInitialiser_GUI juceInit;
+                return trami::PluginHost::runOutOfProcessScanWorker(args[i + 1], args[i + 2], args[i + 3]);
+            }
+        }
+    }
+#endif
+
+    juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;
+    return juce::JUCEApplicationBase::main(JUCE_MAIN_FUNCTION_ARGS);
+}

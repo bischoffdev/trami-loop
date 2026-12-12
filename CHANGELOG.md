@@ -3,6 +3,16 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-12
+
+### Added
+- **Disable Timeline Grid (`Grid: Off`)**: Added an **Off** option to the track view **Grid** dropdown that hides vertical grid lines in the track area, disables grid snapping for moving, resizing, splitting, painting, and automation editing, and persists across sessions.
+- **Already-Running Instance Notice**: Launching TramiLoop while another instance is already running now brings the existing window to the foreground and displays a clear `"TramiLoop is already running"` notice (opening a `.trami` project file still loads it directly without a popup).
+
+### Fixed
+- **Headless Persistent Plugin Scan Worker**: Plugin scanning now reuses a single background worker process (`--scan-worker`) initialized with `NSApplicationActivationPolicyProhibited` on macOS before AppKit starts, eliminating Dock/taskbar icons and avoiding spawning a separate process per plugin.
+- **Silent Crash Handling During Plugin Scans**: Installed async-signal-safe fatal signal handlers (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGABRT`, `SIGFPE`, `SIGTRAP`) and Windows unhandled-exception suppression inside the scan worker so crashing third-party plugins are cleanly blacklisted and the worker respawns without triggering macOS `"TramiLoop quit unexpectedly"` crash notifications.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added

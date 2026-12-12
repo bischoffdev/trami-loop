@@ -63,7 +63,7 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
         return p;
 
     p.followPlayhead = static_cast<bool>(v.getProperty("followPlayhead", p.followPlayhead));
-    p.gridRasterSteps = std::clamp(static_cast<int>(v.getProperty("gridRasterSteps", p.gridRasterSteps)), 1, 32);
+    p.gridRasterSteps = std::clamp(static_cast<int>(v.getProperty("gridRasterSteps", p.gridRasterSteps)), 0, 32);
     p.waveformScale = std::clamp(static_cast<double>(v.getProperty("waveformScale", p.waveformScale)), 0.5, 4.0);
     p.autoCrossfade = static_cast<bool>(v.getProperty("autoCrossfade", p.autoCrossfade));
     p.envelopeLock = static_cast<bool>(v.getProperty("envelopeLock", p.envelopeLock));

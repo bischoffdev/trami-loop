@@ -180,6 +180,7 @@ class PatternGrid : public juce::Component,
 
     void setRasterSteps(int steps);
     int rasterSteps() const noexcept { return rasterSteps_; }
+    bool isGridDisabled() const noexcept { return rasterSteps_ == 0; }
 
     void setEditTool(EditTool tool) noexcept { editTool_ = tool; repaint(); }
     EditTool editTool() const noexcept { return editTool_; }

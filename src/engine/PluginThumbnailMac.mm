@@ -5,6 +5,15 @@
 namespace trami
 {
 
+void setProcessHeadlessBackgroundMac()
+{
+    @autoreleasepool
+    {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    }
+}
+
 juce::Image captureNativeComponentSnapshotMac(juce::Component& comp)
 {
     auto* peer = comp.getPeer();

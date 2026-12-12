@@ -1477,6 +1477,7 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(rasterLabel_);
 
+    rasterCombo_.addItem("Off", kRasterOffComboId);
     rasterCombo_.addItem("1 Bar", 32);
     rasterCombo_.addItem("1/2", 16);
     rasterCombo_.addItem("1/4", 8);
@@ -1486,11 +1487,12 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     rasterCombo_.setSelectedId(2, juce::dontSendNotification); // Default 1/16
     rasterCombo_.onChange = [this]()
     {
-        const int steps = rasterCombo_.getSelectedId();
-        if (steps > 0 && grid_ != nullptr)
+        const int id = rasterCombo_.getSelectedId();
+        const int steps = (id == kRasterOffComboId) ? 0 : id;
+        if ((steps == 0 || steps > 0) && id > 0 && grid_ != nullptr)
             grid_->setRasterSteps(steps);
     };
-    rasterCombo_.setTooltip("Grid Snap Resolution (1 to 1/32)");
+    rasterCombo_.setTooltip("Grid Snap Resolution (Off, or 1 Bar to 1/32)");
     addAndMakeVisible(rasterCombo_);
 
     // Add Track dropdown button (Audio Track / MIDI Track / Track Folder)
@@ -2903,8 +2905,8 @@ void PatternView::setTrackHeaderWidth(int w)
 
 void PatternView::setRasterSteps(int steps)
 {
-    const int valid = (steps == 32 || steps == 16 || steps == 8 || steps == 4 || steps == 2 || steps == 1) ? steps : 2;
-    rasterCombo_.setSelectedId(valid, juce::dontSendNotification);
+    const int valid = (steps == 0 || steps == 32 || steps == 16 || steps == 8 || steps == 4 || steps == 2 || steps == 1) ? steps : 2;
+    rasterCombo_.setSelectedId(valid == 0 ? kRasterOffComboId : valid, juce::dontSendNotification);
     if (grid_ != nullptr)
         grid_->setRasterSteps(valid);
 }
@@ -5434,7 +5436,7 @@ void PatternView::pasteClip(int targetTrack, int targetStep)
                 if (ph >= 0.0 && ph < static_cast<double>(patLength) && std::abs(ph - cb.minStartStep) > 0.001)
                 {
                     const int r = grid_->rasterSteps();
-                    baseStep = (static_cast<int>(ph) / r) * r;
+                    baseStep = (r > 0) ? ((static_cast<int>(ph) / r) * r) : juce::roundToInt(ph);
                 }
             }
         }

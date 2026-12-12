@@ -52,6 +52,10 @@ public:
                                          const juce::String& fileOrIdentifier,
                                          const juce::String& outputXmlPath);
 
+    /// Entry point for the persistent headless plugin scan worker (`--scan-worker`).
+    static int runPersistentScanWorker(const juce::String& workDirPath,
+                                       const juce::String& sessionId);
+
     /// Incremental, non-blocking scan API (safe to pump from a UI timer on the message thread).
     void beginDefaultPluginScan();
     bool scanNextPlugin(juce::String& outStatus, int& outSkippedCount);
@@ -284,11 +288,21 @@ private:
     mutable std::unordered_map<std::string, juce::Image> thumbnailCache_;
 
     // Incremental scan state
+    bool ensureScanWorkerRunning();
+    bool scanPluginWithPersistentWorker(const juce::String& formatName,
+                                        const juce::String& fileOrIdentifier,
+                                        const juce::File& resultFile,
+                                        bool& outTimedOut);
+    void stopScanWorker();
+
     bool scanActive_ = false;
     int scanFormatIndex_ = 0;
     int scanSkippedCount_ = 0;
     int scanScannedCount_ = 0;
     std::unique_ptr<juce::PluginDirectoryScanner> activeScanner_;
+    std::unique_ptr<juce::ChildProcess> scanWorker_;
+    juce::File scanWorkerDir_;
+    int scanWorkerJobId_ = 0;
 };
 
 } // namespace trami
