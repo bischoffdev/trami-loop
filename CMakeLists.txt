@@ -24,7 +24,8 @@ if(WIN32)
     # Link the MSVC C++ runtime statically (/MT in Release, /MTd in Debug) so trami-loop.exe
     # is 100% standalone with no external vcruntime140.dll / msvcp140.dll dependency.
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    add_compile_definitions(NOMINMAX _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+    # Explicitly target Windows 10 (0x0A00) so no Windows 11-only APIs can be accidentally referenced.
+    add_compile_definitions(NOMINMAX _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 endif()
 
 option(TRAMI_BUILD_TESTS "Build unit tests" ON)

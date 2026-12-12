@@ -180,10 +180,30 @@ class TramiApplication : public juce::JUCEApplication
 public:
     const juce::String getApplicationName() override { return JUCE_APPLICATION_NAME_STRING; }
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
-    bool moreThanOneInstanceAllowed() override { return true; }
+    bool moreThanOneInstanceAllowed() override
+    {
+        // Allow isolated headless worker processes (--scan-plugin / --screenshot),
+        // while restricting interactive TramiLoop sessions to a single instance.
+        const auto argv = getCommandLineParameterArray();
+        return argv.contains("--scan-plugin") || argv.contains("--screenshot");
+    }
 
     void initialise(const juce::String& commandLine) override
     {
+        // Isolated out-of-process plugin scan worker: runs headless with zero UI/audio init
+        // so crashing or hanging third-party VST3/AU plugins can never crash TramiLoop.
+        const auto argv = getCommandLineParameterArray();
+        for (int i = 0; i + 3 < argv.size(); ++i)
+        {
+            if (argv[i] == "--scan-plugin")
+            {
+                const int rc = PluginHost::runOutOfProcessScanWorker(argv[i + 1], argv[i + 2], argv[i + 3]);
+                setApplicationReturnValue(rc);
+                quit();
+                return;
+            }
+        }
+
         const auto args = juce::StringArray::fromTokens(commandLine, true);
         // `--light` / `--dark` override the saved theme for this run (handy for screenshots).
         const bool forceLight = args.contains("--light");
@@ -401,6 +421,12 @@ public:
                 mainWindow_->openProjectFile(*projectPath);
             else
                 pendingProjectPath_ = std::move(projectPath);
+        }
+        else if (mainWindow_ != nullptr)
+        {
+            if (mainWindow_->isMinimised())
+                mainWindow_->setMinimised(false);
+            mainWindow_->toFront(true);
         }
     }
 

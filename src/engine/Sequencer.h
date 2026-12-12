@@ -110,6 +110,12 @@ public:
     {
         requestPlaying(false);
     }
+    /// Sends Sustain Off (CC 64), All Notes Off (CC 123), and All Sound Off (CC 120) on all 16 channels
+    /// to every MIDI track on the next audio block to silence any stuck notes immediately.
+    void requestMidiPanic() noexcept
+    {
+        midiPanicRequested_.store(true, std::memory_order_release);
+    }
     void setMetronomeEnabled(bool enabled) noexcept { metronomeEnabled_.store(enabled); }
     void setLoopingEnabled(bool enabled) noexcept { loopingEnabled_.store(enabled); }
     /// Triggers a single pre-count click on the dedicated metronome voice pool (independent of metronome toggle and playback state).
@@ -484,6 +490,7 @@ private:
 
     std::atomic<bool> playRequested_{false};
     std::atomic<bool> stopVoicesRequested_{false};
+    std::atomic<bool> midiPanicRequested_{false};
     std::atomic<bool> rewindRequested_{false};
     std::atomic<bool> seekRequested_{false};
     std::atomic<std::int64_t> seekRequestedPosition_{0};

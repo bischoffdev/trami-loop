@@ -53,6 +53,7 @@ public:
     void showSettingsDialog();
     void showMidiSettingsDialog();
     void showKeyboardShortcutsDialog();
+    void showAboutDialog();
     void checkForUpdates(bool manualTrigger);
     void setLightTheme(bool light);
     void setBaseFontSize(float pt);
@@ -138,7 +139,8 @@ private:
         kMenuSettingsFontSizeInc = 4111,
         kMenuSettingsFontSizeReset = 4112,
         kMenuHelpShortcuts = 5001,
-        kMenuHelpCheckUpdates = 5002
+        kMenuHelpCheckUpdates = 5002,
+        kMenuHelpAbout = 5003
     };
 
     class UpdateBanner;

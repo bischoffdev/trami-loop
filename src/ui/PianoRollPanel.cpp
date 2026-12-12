@@ -135,6 +135,17 @@ PianoRollPanel::PianoRollPanel(Song& song, AudioEngine& engine, PatternId patter
     };
     addAndMakeVisible(soloBtn_);
 
+    panicBtn_.setClickingTogglesState(false);
+    panicBtn_.setTooltip("MIDI Panic — immediately silence all stuck notes on all MIDI instruments");
+    panicBtn_.setColour(juce::TextButton::buttonColourId, Palette::danger.withAlpha(0.22f));
+    panicBtn_.setColour(juce::TextButton::textColourOffId, Palette::danger);
+    panicBtn_.onClick = [this]()
+    {
+        auditionNoteOff();
+        engine_.sequencer().requestMidiPanic();
+    };
+    addAndMakeVisible(panicBtn_);
+
     zoomCorner_.onZoomXChanged = [this](float newZoomX)
     {
         const float logMinZ = std::log2(StudioOneZoomCorner::kMinZoomX);
@@ -1171,6 +1182,8 @@ void PianoRollPanel::timerCallback()
 void PianoRollPanel::resized()
 {
     auto top = getLocalBounds().removeFromTop(kToolbarH).reduced(8, 3);
+    panicBtn_.setBounds(top.removeFromRight(46));
+    top.removeFromRight(4);
     soloBtn_.setBounds(top.removeFromRight(26));
     top.removeFromRight(4);
     auditionBtn_.setBounds(top.removeFromRight(44));

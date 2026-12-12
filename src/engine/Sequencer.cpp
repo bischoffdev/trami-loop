@@ -942,6 +942,24 @@ void Sequencer::handleTransportRequests() noexcept
 {
     const bool stopRequested = stopVoicesRequested_.exchange(false);
 
+    if (midiPanicRequested_.exchange(false, std::memory_order_acq_rel) && scratch_ != nullptr)
+    {
+        for (int t = 0; t < kMaxTracks; ++t)
+        {
+            const auto idx = static_cast<std::size_t>(t);
+            if (!trackMix_[idx].isMidi.load(std::memory_order_relaxed))
+                continue;
+            for (std::uint8_t ch = 0; ch < 16; ++ch)
+            {
+                scratch_->pushMidiEvent(t, {0, static_cast<std::uint8_t>(0xB0 | ch), 64, 0});  // Sustain Off
+                scratch_->pushMidiEvent(t, {0, static_cast<std::uint8_t>(0xB0 | ch), 123, 0}); // All Notes Off
+                scratch_->pushMidiEvent(t, {0, static_cast<std::uint8_t>(0xB0 | ch), 120, 0}); // All Sound Off
+            }
+            scratch_->trackActiveChannelsMask[idx] = 0;
+        }
+        recPreRollHeld_.fill({});
+    }
+
     if (rewindRequested_.exchange(false))
     {
         position_ = 0;
@@ -1824,6 +1842,27 @@ void Sequencer::drainLiveMidiInput(int numSamples) noexcept
             if (recArmed && msg.targetTrack == recTrack)
                 captureForRecording(msg.targetTrack, msg.status, msg.data1, msg.data2, offset);
             continue;
+        }
+
+        // When not actively recording, selecting any unarmed MIDI track lets you play its instrument
+        // immediately without having to arm it (or disarm other previously armed tracks).
+        if (!recArmed)
+        {
+            const int sel = selectedTrack_.load(std::memory_order_relaxed);
+            if (sel >= 0 && sel < kMaxTracks)
+            {
+                const auto& tm = trackMix_[static_cast<std::size_t>(sel)];
+                if (tm.isMidi.load(std::memory_order_relaxed) && !tm.midiArmed.load(std::memory_order_relaxed))
+                {
+                    if (tm.midiMonitor.load(std::memory_order_relaxed))
+                    {
+                        const int filterCh = tm.midiInputChannel.load(std::memory_order_relaxed);
+                        if (filterCh == 0 || filterCh == msgCh)
+                            pushRoutedLiveMidi(sel, msg.status, msg.data1, msg.data2, offset);
+                    }
+                    continue;
+                }
+            }
         }
 
         bool anyArmedMidi = false;

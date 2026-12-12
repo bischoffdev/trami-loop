@@ -3,6 +3,32 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-11
+
+### Added
+- **Out-of-Process Crash-Safe Plugin Scanning**: Each VST3/AU plugin is now scanned inside an isolated headless worker process (`--scan-plugin`) with a 15-second hang timeout and Windows crash-dialog suppression, so crashing or unresponsive third-party plugins are cleanly blacklisted without crashing TramiLoop on startup.
+- **Piano Roll MIDI Panic Button**: Added a **Panic** button to the Piano Roll toolbar that sends Sustain Off (`CC 64`), All Notes Off (`CC 123`), and All Sound Off (`CC 120`) across all 16 channels on every MIDI track to immediately silence stuck notes.
+- **Live Loop MIDI Overdub**: Recording MIDI inside an active loop region now commits completed notes right before the loop wraps so pass 1 immediately plays back on pass 2 while layering additional passes into the same clip (in a single undo step).
+- **Punch-In / Punch-Out Recording**: Pressing Record (`R` or toolbar button) while playback is already running punches in immediately without pre-count interruption, and pressing Record again punches out while keeping playback running.
+- **Playhead Cap Dragging**: Grab and drag the playhead directly by its top cap in both the main timeline ruler and the Piano Roll ruler.
+- **Linked Volume & Pan for Shared MIDI Instruments**: Shared-instrument child tracks now live-link their Volume and Pan controls (in both the Track Header and Mixer) to the host instrument channel with teal linked readout indicators and tooltips.
+
+### Changed
+- **Split-Button MIDI Instrument Slot**: Added a dedicated **`▾`** dropdown chevron next to the loaded instrument name on both Track Headers and Mixer strips (click name to open GUI, click `▾` to change, share, or remove the instrument).
+- **Piano Roll Paste at Playhead**: `Cmd+V` / `Ctrl+V` in the Piano Roll now pastes notes at the current playhead position (snapped when Snap is enabled), creating or extending the clip at the playhead automatically.
+- **Clip Reverse Shortcut**: Moved clip reverse to `Shift+R` so bare `R` always toggles recording from the track view.
+- **Multi-Instrument Performance**: Per-track plugin locks, lock-free atomic PDC latencies, parallel multi-core MIDI instrument rendering, muted MIDI track DSP skip, and skipping redundant thumbnail re-capture when opening instrument windows.
+- **Windows 10 Build Hardening**: Explicitly pinned `_WIN32_WINNT=0x0A00` / `WINVER=0x0A00` in CMake and `MinVersion=10.0` in the Windows installer.
+- **Single-Instance Enforcement**: Only one interactive TramiLoop instance can run at a time; launching it again focuses the existing window (or opens the passed `.trami` project in it), while headless `--scan-plugin` workers remain allowed.
+
+### Fixed
+- **Preserved Live Instruments on Track Delete/Reorder**: Deleting, duplicating, or reordering tracks now remaps live hosted instruments and FX chains by stable track runtime ID instead of track index, preventing instrument sounds from resetting or misrouting.
+- **Smooth MIDI Release on Stop**: Stopped clearing PDC delay buffers on idle stopped audio blocks, eliminating scratchy/choppy release tails when stopping playback.
+- **First Recorded MIDI Note Capture**: Added pre-roll held-note capture so early beat-1 downbeat hits during pre-count or record start are never dropped.
+- **Piano Roll Playhead Visibility**: Always render the playhead line and ruler handle in the Piano Roll even when stopped, repainting immediately on seek.
+- **Live WAV Edits During Playback**: Editing WAV audio in the Wave Editor now immediately updates both active Wave Editor preview and live timeline playback.
+- **Main Window Layout Persistence**: Saved `lastSession` before window teardown on shutdown and added fullscreen state persistence so custom layouts and session restore always preserve main window position and size.
+
 ## [1.0.0] - 2026-12-10
 
 ### Added

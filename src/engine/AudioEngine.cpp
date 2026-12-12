@@ -106,7 +106,7 @@ juce::String AudioEngine::start()
     sequencer_ = std::make_unique<Sequencer>(exchange_, sampleRate_);
     sequencer_->setPluginProcessor(&pluginHost_);
     sequencer_->setMidiInputQueue(&midiInputQueue_);
-    pluginHost_.prepareToPlay(sampleRate_, device->getCurrentBufferSizeSamples());
+    pluginHost_.prepareToPlay(sampleRate_, std::max(device->getCurrentBufferSizeSamples(), 512));
     deviceManager_.addAudioCallback(this);
     deviceManager_.addMidiInputDeviceCallback({}, this);
     if (!hasSavedState)
@@ -275,6 +275,10 @@ void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const j
 
     const auto* raw = message.getRawData();
     const std::uint8_t status = raw[0];
+    // Ignore System Common / Real-Time messages (MIDI Clock 0xF8, Active Sensing 0xFE, etc.)
+    // from other open MIDI apps or virtual ports so they never flood live MIDI or glitch plugins.
+    if (status >= 0xF0)
+        return;
     const std::uint8_t d1 = (size >= 2) ? raw[1] : 0;
     const std::uint8_t d2 = (size >= 3) ? raw[2] : 0;
 
@@ -310,6 +314,12 @@ void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const j
 
 void AudioEngine::handleAsyncUpdate()
 {
+    if (deviceConfigChanged_.exchange(false, std::memory_order_acq_rel))
+    {
+        if (onAudioDeviceConfigChanged)
+            onAudioDeviceConfigChanged();
+    }
+
     const std::uint64_t curRev = midiRemote_.bindingRevision();
     if (curRev != lastNotifiedRemoteRev_)
     {
@@ -349,16 +359,27 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
 {
     if (device != nullptr)
     {
+        const double prevSr = sampleRate_;
         const double sr = device->getCurrentSampleRate();
+        bool srChanged = false;
         if (sr > 0.0)
         {
+            srChanged = (std::abs(sr - prevSr) > 1.0);
             sampleRate_ = sr;
             if (sequencer_ != nullptr)
                 sequencer_->setSampleRate(sampleRate_);
         }
         const int bufSz = device->getCurrentBufferSizeSamples();
         currentBlockSize_.store(std::max(1, bufSz), std::memory_order_relaxed);
-        pluginHost_.prepareToPlay(sampleRate_, bufSz);
+        // Always prepare plugins with at least 512 samples maxBlockSize so sharing a small
+        // hardware buffer (e.g. 64/128 samples set by another DAW) or variable CoreAudio blocks
+        // never forces tiny sub-block chunking or overflows.
+        pluginHost_.prepareToPlay(sampleRate_, std::max(bufSz, 512));
+        if (srChanged)
+        {
+            deviceConfigChanged_.store(true, std::memory_order_release);
+            triggerAsyncUpdate();
+        }
     }
 }
 

@@ -115,8 +115,7 @@ UpdateCheckResult UpdateChecker::parseGitHubReleaseJson(const juce::String& json
 
     res.latestTag = juce::String(normalizeVersionTag(tagName.toStdString()));
     res.releaseName = parsed.getProperty("name", "").toString().trim();
-    const juce::String htmlUrl = parsed.getProperty("html_url", "").toString().trim();
-    res.releaseUrl = htmlUrl.isNotEmpty() ? htmlUrl : juce::String(kDefaultReleasesPageUrl);
+    res.releaseUrl = juce::String(kDefaultReleasesPageUrl);
 
     if (isNewerVersion(currentVersion.toStdString(), tagName.toStdString()))
         res.status = UpdateCheckResult::Status::UpdateAvailable;

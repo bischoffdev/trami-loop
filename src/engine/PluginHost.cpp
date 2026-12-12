@@ -8,6 +8,7 @@
 #endif
 
 #if JUCE_WINDOWS
+#include <cstdlib>
 #include <windows.h>
 #endif
 
@@ -465,12 +466,63 @@ void PluginHost::beginDefaultPluginScan()
     }
 }
 
+int PluginHost::runOutOfProcessScanWorker(const juce::String& formatName,
+                                          const juce::String& fileOrIdentifier,
+                                          const juce::String& outputXmlPath)
+{
+#if JUCE_WINDOWS
+    // Suppress Windows crash/missing-DLL modal popups so a broken plugin exits cleanly without hanging the scanner.
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+
+    juce::AudioPluginFormatManager fm;
+    fm.addDefaultFormats();
+
+    juce::AudioPluginFormat* targetFormat = nullptr;
+    for (int i = 0; i < fm.getNumFormats(); ++i)
+    {
+        if (auto* f = fm.getFormat(i); f != nullptr && f->getName() == formatName)
+        {
+            targetFormat = f;
+            break;
+        }
+    }
+    if (targetFormat == nullptr)
+        return 2;
+
+    juce::OwnedArray<juce::PluginDescription> found;
+    try
+    {
+        targetFormat->findAllTypesForFile(found, fileOrIdentifier);
+    }
+    catch (...)
+    {
+        return 3;
+    }
+
+    auto root = std::make_unique<juce::XmlElement>("PLUGINS");
+    for (const auto* desc : found)
+    {
+        if (desc != nullptr)
+        {
+            if (auto xml = desc->createXml())
+                root->addChildElement(xml.release());
+        }
+    }
+
+    const juce::File outFile(outputXmlPath);
+    outFile.getParentDirectory().createDirectory();
+    return root->writeTo(outFile) ? 0 : 4;
+}
+
 bool PluginHost::scanNextPlugin(juce::String& outStatus, int& outSkippedCount)
 {
     if (!scanActive_)
         return false;
 
-    const auto deadMansPedal = pluginCacheFile().getParentDirectory().getChildFile("plugin_scan_crash.txt");
+    const auto cacheDir = pluginCacheFile().getParentDirectory();
+    const auto deadMansPedal = cacheDir.getChildFile("plugin_scan_crash.txt");
 
     // Advance to next format scanner if needed
     while (activeScanner_ == nullptr)
@@ -498,33 +550,99 @@ bool PluginHost::scanNextPlugin(juce::String& outStatus, int& outSkippedCount)
         return scanFormatIndex_ < formatManager_.getNumFormats();
     }
 
+    auto* currentFormat = (scanFormatIndex_ > 0 && scanFormatIndex_ <= formatManager_.getNumFormats())
+                              ? formatManager_.getFormat(scanFormatIndex_ - 1)
+                              : nullptr;
+
     juce::String pluginBeingScanned;
     bool hasMore = false;
     bool ok = true;
+    bool timedOut = false;
 
+    // Scan each plugin inside an isolated child process so crashes (segfaults, heap corruption,
+    // stack buffer overruns, abort(), background thread crashes) or hangs can never crash TramiLoop.
+    bool ranOutOfProcess = false;
+    const auto exeFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    if (currentFormat != nullptr && exeFile.existsAsFile())
+    {
+        const auto resultFile = cacheDir.getChildFile(
+            "scan_result_" + juce::Uuid().toString() + ".xml");
+        resultFile.deleteFile();
+
+        juce::StringArray cmd;
+        cmd.add(exeFile.getFullPathName());
+        cmd.add("--scan-plugin");
+        cmd.add(currentFormat->getName());
+        cmd.add(nextFile);
+        cmd.add(resultFile.getFullPathName());
+
+        juce::ChildProcess child;
+        if (child.start(cmd, 0))
+        {
+            ranOutOfProcess = true;
+            constexpr int kScanTimeoutMs = 15000;
+            if (!child.waitForProcessToFinish(kScanTimeoutMs))
+            {
+                child.kill();
+                timedOut = true;
+                ok = false;
+            }
+            else if (child.getExitCode() != 0 || !resultFile.existsAsFile())
+            {
+                ok = false;
+            }
+            else if (auto xml = juce::parseXML(resultFile))
+            {
+                for (auto* childEl : xml->getChildIterator())
+                {
+                    juce::PluginDescription desc;
+                    if (desc.loadFromXml(*childEl))
+                    {
+                        knownPlugins_.addType(desc);
+                        if (pluginBeingScanned.isEmpty())
+                            pluginBeingScanned = desc.name;
+                    }
+                }
+            }
+            else
+            {
+                ok = false;
+            }
+
+            resultFile.deleteFile();
+            if (ok)
+                hasMore = activeScanner_->skipNextFile();
+        }
+    }
+
+    if (!ranOutOfProcess)
+    {
 #if JUCE_WINDOWS
-    ok = scanNextFileProtectedSEH(activeScanner_.get(), &pluginBeingScanned, &hasMore);
+        ok = scanNextFileProtectedSEH(activeScanner_.get(), &pluginBeingScanned, &hasMore);
 #else
-    try
-    {
-        hasMore = activeScanner_->scanNextFile(true, pluginBeingScanned);
-    }
-    catch (...)
-    {
-        ok = false;
-    }
+        try
+        {
+            hasMore = activeScanner_->scanNextFile(true, pluginBeingScanned);
+        }
+        catch (...)
+        {
+            ok = false;
+        }
 #endif
+    }
 
     if (!ok)
     {
         ++scanSkippedCount_;
         if (nextFile.isNotEmpty())
             knownPlugins_.addToBlacklist(nextFile);
-        activeScanner_->skipNextFile();
-        outStatus = "Skipped crashing plugin: " + juce::File(nextFile).getFileName();
+        if (!activeScanner_->skipNextFile())
+            activeScanner_.reset();
+        outStatus = (timedOut ? "Skipped unresponsive plugin: " : "Skipped crashing plugin: ") +
+                    juce::File(nextFile).getFileName();
         savePluginCache();
         outSkippedCount = scanSkippedCount_;
-        return true;
+        return (activeScanner_ != nullptr) || (scanFormatIndex_ < formatManager_.getNumFormats());
     }
 
     ++scanScannedCount_;

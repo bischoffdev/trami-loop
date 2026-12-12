@@ -47,6 +47,11 @@ public:
     /// Scans system VST3 / AU directories for audio effect plugins and caches the list.
     int scanDefaultPluginPaths(std::function<void(const juce::String&)> onStatus = nullptr);
 
+    /// Entry point for the isolated out-of-process plugin scan worker (`--scan-plugin`).
+    static int runOutOfProcessScanWorker(const juce::String& formatName,
+                                         const juce::String& fileOrIdentifier,
+                                         const juce::String& outputXmlPath);
+
     /// Incremental, non-blocking scan API (safe to pump from a UI timer on the message thread).
     void beginDefaultPluginScan();
     bool scanNextPlugin(juce::String& outStatus, int& outSkippedCount);

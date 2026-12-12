@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.7.0"
+  #define MyAppVersion "1.1.0"
 #endif
 #ifndef MyAppExePath
   #define MyAppExePath "..\..\build\src\TramiLoop_artefacts\Release\TramiLoop.exe"
@@ -29,6 +29,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
 ChangesAssociations=yes
 
 [Languages]

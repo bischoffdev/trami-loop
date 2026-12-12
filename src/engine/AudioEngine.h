@@ -68,6 +68,9 @@ public:
     std::function<void(const MidiRemoteEvent&)> onRemoteAction;
     /// Invoked on the message thread whenever a MIDI Learn binding is captured or modified.
     std::function<void()> onRemoteMappingChanged;
+    /// Invoked on the message thread whenever the active audio device sample rate changes
+    /// (e.g. when sharing CoreAudio/WASAPI with another audio app) so snapshots/caches resync.
+    std::function<void()> onAudioDeviceConfigChanged;
 
     struct PerformanceMetrics
     {
@@ -107,6 +110,7 @@ private:
     MidiInputQueue midiInputQueue_;
     MidiRemoteMapper midiRemote_;
     std::uint64_t lastNotifiedRemoteRev_ = 1;
+    std::atomic<bool> deviceConfigChanged_{false};
     double sampleRate_ = 0.0;
     std::unique_ptr<Sequencer> sequencer_;
     AudioRecorder recorder_;

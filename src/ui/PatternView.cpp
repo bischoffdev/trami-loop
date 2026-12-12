@@ -3204,6 +3204,7 @@ void PatternView::deleteTracks(const std::vector<int>& tracks)
             const int maxIdx = std::max(0, static_cast<int>(pat->tracks.size()) - 1);
             const int fallback = std::clamp(*std::min_element(tracks.begin(), tracks.end()), 0, maxIdx);
             trackHeaders_->setSelectedTrack(fallback);
+            syncActiveMidiTrack(fallback);
             if (dockPanel_ != nullptr)
                 dockPanel_->selectTracks(trackHeaders_->selectedTracks(), fallback);
         }
@@ -3227,6 +3228,7 @@ void PatternView::moveTrack(int from, int to)
         if (const auto* pat = song_.findPattern(currentPattern_))
             engine_.pluginHost().syncFromPattern(*pat);
         trackHeaders_->setSelectedTrack(to);
+        syncActiveMidiTrack(to);
         if (dockPanel_ != nullptr)
             dockPanel_->selectTracks(trackHeaders_->selectedTracks(), to);
         trackHeaders_->updateFromModel();
@@ -3253,6 +3255,7 @@ void PatternView::moveTracks(const std::vector<int>& tracks, int targetFolderId,
             engine_.pluginHost().syncFromPattern(*pat);
         std::unordered_set<int> newSel(newIndices.begin(), newIndices.end());
         trackHeaders_->setSelectedTracks(newSel, newIndices.front());
+        syncActiveMidiTrack(newIndices.front());
         if (dockPanel_ != nullptr)
             dockPanel_->selectTracks(trackHeaders_->selectedTracks(), newIndices.front());
         trackHeaders_->updateFromModel();

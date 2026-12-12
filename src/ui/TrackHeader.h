@@ -133,6 +133,7 @@ private:
         std::unique_ptr<juce::TextButton> midiOutChButton;
         std::unique_ptr<juce::TextButton> propsButton;
         std::unique_ptr<juce::TextButton> typeButton;
+        std::unique_ptr<juce::TextButton> instrumentChangeButton;
         std::unique_ptr<juce::TextButton> deleteButton;
         std::unique_ptr<DAWMuteButton> muteButton;
         std::unique_ptr<DAWSoloButton> soloButton;
@@ -156,6 +157,7 @@ private:
     void showColorPickerForFolder(int folderId, juce::Rectangle<int> anchorRect);
     void showFolderContextMenu(int folderId, juce::Point<int> screenPos);
     void showInputMenuForTrack(int track, juce::Component* anchorComp);
+    void syncLinkedMixControls(const Pattern& pat, int hostIdx, int skipSliderTrack);
 
     Song& song_;
     PatternId patternId_;

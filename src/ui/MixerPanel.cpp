@@ -179,7 +179,20 @@ public:
 
             g.setFont(Typography::bold(9.5f));
             g.setColour(hasInst ? Palette::ink() : Palette::textDim);
-            g.drawText(instLabel, r.reduced(4, 0), juce::Justification::centredLeft, true);
+            if (hasInst)
+            {
+                g.drawText(instLabel, r.withTrimmedLeft(4).withTrimmedRight(15), juce::Justification::centredLeft, true);
+                const int sepX = r.getRight() - 14;
+                g.setColour(baseCol.withAlpha(0.40f));
+                g.drawVerticalLine(sepX, static_cast<float>(r.getY() + 2), static_cast<float>(r.getBottom() - 2));
+                g.setColour(Palette::ink().withAlpha(0.85f));
+                g.drawText(juce::String::fromUTF8("\xe2\x96\xbe"), sepX, r.getY(), 14, r.getHeight(),
+                           juce::Justification::centred, false);
+            }
+            else
+            {
+                g.drawText(instLabel, r.reduced(4, 0), juce::Justification::centredLeft, true);
+            }
 
             y += kRowH;
             ++rowIdx;
@@ -266,8 +279,11 @@ public:
         {
             if (row == cursor)
             {
+                const auto [instLabel, hasInst, isShared] = midiInstrumentInfo();
+                juce::ignoreUnused(instLabel, isShared);
+                const bool clickedChevron = hasInst && (e.x >= getWidth() - 16);
                 if (owner_.onTrackInstrumentClicked)
-                    owner_.onTrackInstrumentClicked(targetIndex_, e.mods.isPopupMenu() || e.mods.isShiftDown());
+                    owner_.onTrackInstrumentClicked(targetIndex_, clickedChevron || e.mods.isPopupMenu() || e.mods.isShiftDown());
                 return;
             }
             ++cursor;
@@ -391,7 +407,7 @@ private:
         {
             if (row == cursor)
             {
-                currentTooltip_ = "Left-click: Open Instrument UI (or pick) | Right-click / Shift+click: Change Instrument";
+                currentTooltip_ = "Click name: Open Instrument UI | Click " + juce::String::fromUTF8("\xe2\x96\xbe") + " or right-click: Change Instrument";
                 return;
             }
             ++cursor;
@@ -643,9 +659,13 @@ public:
             {
                 if (trackIndex_ >= 0 && trackIndex_ < static_cast<int>(pat->tracks.size()))
                 {
-                    dragAnchorPan_ = pat->tracks[static_cast<std::size_t>(trackIndex_)].mix.pan;
+                    const int anchorMixIdx = pat->resolveMixTrack(trackIndex_);
+                    dragAnchorPan_ = pat->tracks[static_cast<std::size_t>(anchorMixIdx)].mix.pan;
                     for (int idx : owner_.targetTracksFor(trackIndex_))
-                        dragStartPans_[idx] = pat->tracks[static_cast<std::size_t>(idx)].mix.pan;
+                    {
+                        const int mixIdx = pat->resolveMixTrack(idx);
+                        dragStartPans_[mixIdx] = pat->tracks[static_cast<std::size_t>(mixIdx)].mix.pan;
+                    }
                 }
             }
         };
@@ -655,27 +675,33 @@ public:
             const float pan = static_cast<float>(panSlider_.getValue());
             if (auto* pat = owner_.song_.findPattern(owner_.patternId_))
             {
-                const auto targets = owner_.targetTracksFor(trackIndex_);
-                if (targets.size() > 1 && !dragStartPans_.empty())
+                std::vector<int> mixTargets;
+                for (int idx : owner_.targetTracksFor(trackIndex_))
+                {
+                    const int mixIdx = pat->resolveMixTrack(idx);
+                    if (std::find(mixTargets.begin(), mixTargets.end(), mixIdx) == mixTargets.end())
+                        mixTargets.push_back(mixIdx);
+                }
+                if (mixTargets.size() > 1 && !dragStartPans_.empty())
                 {
                     const float delta = pan - dragAnchorPan_;
-                    for (int idx : targets)
+                    for (int mixIdx : mixTargets)
                     {
-                        const float base = dragStartPans_.count(idx)
-                            ? dragStartPans_[idx]
-                            : pat->tracks[static_cast<std::size_t>(idx)].mix.pan;
-                        pat->tracks[static_cast<std::size_t>(idx)].mix.pan = std::clamp(base + delta, -1.0f, 1.0f);
+                        const float base = dragStartPans_.count(mixIdx)
+                            ? dragStartPans_[mixIdx]
+                            : pat->tracks[static_cast<std::size_t>(mixIdx)].mix.pan;
+                        pat->tracks[static_cast<std::size_t>(mixIdx)].mix.pan = std::clamp(base + delta, -1.0f, 1.0f);
                         if (owner_.onTrackMixChanged)
-                            owner_.onTrackMixChanged(idx);
+                            owner_.onTrackMixChanged(mixIdx);
                     }
                     owner_.refreshFromModel();
                     return;
                 }
-                for (int idx : targets)
+                for (int mixIdx : mixTargets)
                 {
-                    pat->tracks[static_cast<std::size_t>(idx)].mix.pan = pan;
+                    pat->tracks[static_cast<std::size_t>(mixIdx)].mix.pan = pan;
                     if (owner_.onTrackMixChanged)
-                        owner_.onTrackMixChanged(idx);
+                        owner_.onTrackMixChanged(mixIdx);
                 }
             }
             panLabel_.setText(formatPan(pan), juce::dontSendNotification);
@@ -723,14 +749,16 @@ public:
                     v /= 100.0;
                 parsed = std::clamp(static_cast<float>(v), -1.0f, 1.0f);
             }
+            const int mixIdx = pat->resolveMixTrack(trackIndex_);
             if (parsed.has_value())
             {
-                pat->tracks[static_cast<std::size_t>(trackIndex_)].mix.pan = *parsed;
+                pat->tracks[static_cast<std::size_t>(mixIdx)].mix.pan = *parsed;
                 panSlider_.setValue(*parsed, juce::dontSendNotification);
                 if (owner_.onTrackMixChanged)
-                    owner_.onTrackMixChanged(trackIndex_);
+                    owner_.onTrackMixChanged(mixIdx);
+                owner_.refreshFromModel();
             }
-            panLabel_.setText(formatPan(pat->tracks[static_cast<std::size_t>(trackIndex_)].mix.pan),
+            panLabel_.setText(formatPan(pat->tracks[static_cast<std::size_t>(mixIdx)].mix.pan),
                               juce::dontSendNotification);
         };
         addAndMakeVisible(panLabel_);
@@ -748,9 +776,13 @@ public:
             {
                 if (trackIndex_ >= 0 && trackIndex_ < static_cast<int>(pat->tracks.size()))
                 {
-                    dragAnchorVol_ = pat->tracks[static_cast<std::size_t>(trackIndex_)].mix.volume;
+                    const int anchorMixIdx = pat->resolveMixTrack(trackIndex_);
+                    dragAnchorVol_ = pat->tracks[static_cast<std::size_t>(anchorMixIdx)].mix.volume;
                     for (int idx : owner_.targetTracksFor(trackIndex_))
-                        dragStartVols_[idx] = pat->tracks[static_cast<std::size_t>(idx)].mix.volume;
+                    {
+                        const int mixIdx = pat->resolveMixTrack(idx);
+                        dragStartVols_[mixIdx] = pat->tracks[static_cast<std::size_t>(mixIdx)].mix.volume;
+                    }
                 }
             }
         };
@@ -760,27 +792,33 @@ public:
             const float vol = static_cast<float>(fader_.getValue());
             if (auto* pat = owner_.song_.findPattern(owner_.patternId_))
             {
-                const auto targets = owner_.targetTracksFor(trackIndex_);
-                if (targets.size() > 1 && !dragStartVols_.empty())
+                std::vector<int> mixTargets;
+                for (int idx : owner_.targetTracksFor(trackIndex_))
+                {
+                    const int mixIdx = pat->resolveMixTrack(idx);
+                    if (std::find(mixTargets.begin(), mixTargets.end(), mixIdx) == mixTargets.end())
+                        mixTargets.push_back(mixIdx);
+                }
+                if (mixTargets.size() > 1 && !dragStartVols_.empty())
                 {
                     const float delta = vol - dragAnchorVol_;
-                    for (int idx : targets)
+                    for (int mixIdx : mixTargets)
                     {
-                        const float base = dragStartVols_.count(idx)
-                            ? dragStartVols_[idx]
-                            : pat->tracks[static_cast<std::size_t>(idx)].mix.volume;
-                        pat->tracks[static_cast<std::size_t>(idx)].mix.volume = std::clamp(base + delta, 0.0f, 2.0f);
+                        const float base = dragStartVols_.count(mixIdx)
+                            ? dragStartVols_[mixIdx]
+                            : pat->tracks[static_cast<std::size_t>(mixIdx)].mix.volume;
+                        pat->tracks[static_cast<std::size_t>(mixIdx)].mix.volume = std::clamp(base + delta, 0.0f, 2.0f);
                         if (owner_.onTrackMixChanged)
-                            owner_.onTrackMixChanged(idx);
+                            owner_.onTrackMixChanged(mixIdx);
                     }
                     owner_.refreshFromModel();
                     return;
                 }
-                for (int idx : targets)
+                for (int mixIdx : mixTargets)
                 {
-                    pat->tracks[static_cast<std::size_t>(idx)].mix.volume = vol;
+                    pat->tracks[static_cast<std::size_t>(mixIdx)].mix.volume = vol;
                     if (owner_.onTrackMixChanged)
-                        owner_.onTrackMixChanged(idx);
+                        owner_.onTrackMixChanged(mixIdx);
                 }
             }
             volLabel_.setText(formatDb(vol), juce::dontSendNotification);
@@ -801,13 +839,21 @@ public:
             auto* pat = owner_.song_.findPattern(owner_.patternId_);
             if (pat == nullptr || trackIndex_ < 0 || trackIndex_ >= static_cast<int>(pat->tracks.size()))
                 return;
-            auto& trk = pat->tracks[static_cast<std::size_t>(trackIndex_)];
+            const int primaryMixIdx = pat->resolveMixTrack(trackIndex_);
+            auto& trk = pat->tracks[static_cast<std::size_t>(primaryMixIdx)];
             const float vol = parseDbText(volLabel_.getText(), trk.mix.volume);
+            std::vector<int> mixTargets;
             for (int idx : owner_.targetTracksFor(trackIndex_))
             {
-                pat->tracks[static_cast<std::size_t>(idx)].mix.volume = vol;
+                const int mixIdx = pat->resolveMixTrack(idx);
+                if (std::find(mixTargets.begin(), mixTargets.end(), mixIdx) == mixTargets.end())
+                    mixTargets.push_back(mixIdx);
+            }
+            for (int mixIdx : mixTargets)
+            {
+                pat->tracks[static_cast<std::size_t>(mixIdx)].mix.volume = vol;
                 if (owner_.onTrackMixChanged)
-                    owner_.onTrackMixChanged(idx);
+                    owner_.onTrackMixChanged(mixIdx);
             }
             fader_.setValue(vol, juce::dontSendNotification);
             volLabel_.setText(formatDb(vol), juce::dontSendNotification);
@@ -887,14 +933,44 @@ public:
                  : ("Input " + juce::String(effCh + 1) + " (Mono)")) +
             " - click to choose a different source (does not arm the track)");
 
+        const int mixIdx = pat->resolveMixTrack(trackIndex_);
+        const bool isLinkedMix = (mixIdx != trackIndex_);
+        const auto& mixTrk = pat->tracks[static_cast<std::size_t>(mixIdx)];
+
         if (!panSlider_.isMouseButtonDown())
-            panSlider_.setValue(trk.mix.pan, juce::dontSendNotification);
-        panLabel_.setText(formatPan(trk.mix.pan), juce::dontSendNotification);
+            panSlider_.setValue(mixTrk.mix.pan, juce::dontSendNotification);
+        panLabel_.setText(formatPan(mixTrk.mix.pan), juce::dontSendNotification);
 
         if (!fader_.isMouseButtonDown())
-            fader_.setValue(trk.mix.volume, juce::dontSendNotification);
+            fader_.setValue(mixTrk.mix.volume, juce::dontSendNotification);
         if (!volLabel_.isBeingEdited())
-            volLabel_.setText(formatDb(trk.mix.volume), juce::dontSendNotification);
+            volLabel_.setText(formatDb(mixTrk.mix.volume), juce::dontSendNotification);
+
+        if (isLinkedMix)
+        {
+            const juce::Colour linkOutline = juce::Colour(0xff14b8a6).withAlpha(0.75f);
+            const juce::Colour linkText = juce::Colour(0xff5eead4);
+            volLabel_.setColour(juce::Label::outlineColourId, linkOutline);
+            volLabel_.setColour(juce::Label::textColourId, linkText);
+            panLabel_.setColour(juce::Label::outlineColourId, linkOutline);
+            panLabel_.setColour(juce::Label::textColourId, linkText);
+            const juce::String hostLabel = "Track " + juce::String(mixIdx + 1);
+            fader_.setTooltip("Volume linked to " + hostLabel + " (shared instrument main channel)");
+            volLabel_.setTooltip("Volume linked to " + hostLabel + " (click to type dB for " + hostLabel + ")");
+            panSlider_.setTooltip("Pan linked to " + hostLabel + " (shared instrument main channel)");
+            panLabel_.setTooltip("Pan linked to " + hostLabel + " (click to type pan for " + hostLabel + ")");
+        }
+        else
+        {
+            volLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+            volLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+            panLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+            panLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+            fader_.setTooltip("Track Volume (Double-click to reset to 0.0 dB; adjusts selected tracks relatively)");
+            volLabel_.setTooltip("Track Volume (Click to type dB)");
+            panSlider_.setTooltip("Track Pan (Drag left/right or up/down; double-click to center)");
+            panLabel_.setTooltip("Track Pan (Click to type C, L50, R100, -50, +50)");
+        }
 
         const bool hasFx = !trk.fxChain.empty();
         const bool allBypassed = hasFx && std::all_of(trk.fxChain.begin(), trk.fxChain.end(),

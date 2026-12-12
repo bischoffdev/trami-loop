@@ -263,6 +263,22 @@ struct Pattern
     int lengthSteps() const noexcept;
     const TrackFolder* findFolder(int folderId) const noexcept;
     TrackFolder* findFolder(int folderId) noexcept;
+    /// Returns the track index whose volume/pan controls this track's audio output
+    /// (for a MIDI track sharing another track's instrument, returns that host track index).
+    int resolveMixTrack(int trackIndex) const noexcept
+    {
+        if (trackIndex < 0 || trackIndex >= static_cast<int>(tracks.size()))
+            return trackIndex;
+        const auto& trk = tracks[static_cast<std::size_t>(trackIndex)];
+        if (trk.isMidi() && trk.instrumentTargetTrack >= 0 &&
+            trk.instrumentTargetTrack < static_cast<int>(tracks.size()) &&
+            trk.instrumentTargetTrack != trackIndex &&
+            tracks[static_cast<std::size_t>(trk.instrumentTargetTrack)].isMidi())
+        {
+            return trk.instrumentTargetTrack;
+        }
+        return trackIndex;
+    }
     PatternTrack& track() noexcept { return tracks.front(); }
     const PatternTrack& track() const noexcept { return tracks.front(); }
 };

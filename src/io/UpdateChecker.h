@@ -33,7 +33,7 @@ public:
     static constexpr const char* kDefaultLatestReleaseApiUrl =
         "https://api.github.com/repos/bischoffdev/trami-loop/releases/latest";
     static constexpr const char* kDefaultReleasesPageUrl =
-        "https://github.com/bischoffdev/trami-loop/releases/latest";
+        "https://tramiloop.com/#download";
 
     UpdateChecker();
     ~UpdateChecker();

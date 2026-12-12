@@ -960,6 +960,10 @@ void TrackHeaderList::updateFromModel()
             c.typeButton = std::make_unique<juce::TextButton>("type");
             addAndMakeVisible(c.typeButton.get());
 
+            c.instrumentChangeButton = std::make_unique<juce::TextButton>(juce::String::fromUTF8("\xe2\x96\xbe"));
+            c.instrumentChangeButton->setConnectedEdges(juce::Button::ConnectedOnLeft);
+            addChildComponent(c.instrumentChangeButton.get());
+
             c.deleteButton = std::make_unique<juce::TextButton>(juce::CharPointer_UTF8("\xc3\x97"));
             c.deleteButton->setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
             c.deleteButton->setColour(juce::TextButton::textColourOffId, Palette::textDim.withAlpha(0.5f));
@@ -1071,15 +1075,16 @@ void TrackHeaderList::updateFromModel()
                 {
                     if (t < static_cast<int>(p->tracks.size()) && t < static_cast<int>(controls_.size()))
                     {
+                        const int mixIdx = p->resolveMixTrack(t);
                         auto& ctrl = controls_[static_cast<std::size_t>(t)];
                         if (auto parsed = parseVolumeInput(ctrl.volLabel->getText()))
                         {
-                            p->tracks[static_cast<std::size_t>(t)].mix.volume = *parsed;
-                            ctrl.volumeSlider->setValue(*parsed, juce::dontSendNotification);
+                            p->tracks[static_cast<std::size_t>(mixIdx)].mix.volume = *parsed;
+                            syncLinkedMixControls(*p, mixIdx, -1);
                             if (onMixChanged_)
-                                onMixChanged_(t);
+                                onMixChanged_(mixIdx);
                         }
-                        ctrl.volLabel->setText(formatVolumeDb(p->tracks[static_cast<std::size_t>(t)].mix.volume),
+                        ctrl.volLabel->setText(formatVolumeDb(p->tracks[static_cast<std::size_t>(mixIdx)].mix.volume),
                                                juce::dontSendNotification);
                     }
                 }
@@ -1098,9 +1103,13 @@ void TrackHeaderList::updateFromModel()
                 {
                     if (t < static_cast<int>(p->tracks.size()))
                     {
-                        dragAnchorVol_ = p->tracks[static_cast<std::size_t>(t)].mix.volume;
+                        const int anchorMixIdx = p->resolveMixTrack(t);
+                        dragAnchorVol_ = p->tracks[static_cast<std::size_t>(anchorMixIdx)].mix.volume;
                         for (int idx : targetTracksFor(t))
-                            dragStartVols_[idx] = p->tracks[static_cast<std::size_t>(idx)].mix.volume;
+                        {
+                            const int mixIdx = p->resolveMixTrack(idx);
+                            dragStartVols_[mixIdx] = p->tracks[static_cast<std::size_t>(mixIdx)].mix.volume;
+                        }
                     }
                 }
             };
@@ -1111,39 +1120,35 @@ void TrackHeaderList::updateFromModel()
                     if (t < static_cast<int>(p->tracks.size()) && t < static_cast<int>(controls_.size()))
                     {
                         const float vol = static_cast<float>(controls_[static_cast<std::size_t>(t)].volumeSlider->getValue());
-                        const auto targets = targetTracksFor(t);
-                        if (targets.size() > 1 && !dragStartVols_.empty())
+                        std::vector<int> mixTargets;
+                        for (int idx : targetTracksFor(t))
+                        {
+                            const int mixIdx = p->resolveMixTrack(idx);
+                            if (std::find(mixTargets.begin(), mixTargets.end(), mixIdx) == mixTargets.end())
+                                mixTargets.push_back(mixIdx);
+                        }
+                        if (mixTargets.size() > 1 && !dragStartVols_.empty())
                         {
                             const float delta = vol - dragAnchorVol_;
-                            for (int idx : targets)
+                            for (int mixIdx : mixTargets)
                             {
-                                const float base = dragStartVols_.count(idx) ? dragStartVols_[idx]
-                                                                             : p->tracks[static_cast<std::size_t>(idx)].mix.volume;
+                                const float base = dragStartVols_.count(mixIdx) ? dragStartVols_[mixIdx]
+                                                                                : p->tracks[static_cast<std::size_t>(mixIdx)].mix.volume;
                                 const float nextV = std::clamp(base + delta, 0.0f, 2.0f);
-                                p->tracks[static_cast<std::size_t>(idx)].mix.volume = nextV;
-                                if (idx < static_cast<int>(controls_.size()))
-                                {
-                                    if (idx != t)
-                                        controls_[static_cast<std::size_t>(idx)].volumeSlider->setValue(nextV, juce::dontSendNotification);
-                                    controls_[static_cast<std::size_t>(idx)].volLabel->setText(formatVolumeDb(nextV), juce::dontSendNotification);
-                                }
+                                p->tracks[static_cast<std::size_t>(mixIdx)].mix.volume = nextV;
+                                syncLinkedMixControls(*p, mixIdx, t);
                                 if (onMixChanged_)
-                                    onMixChanged_(idx);
+                                    onMixChanged_(mixIdx);
                             }
                         }
                         else
                         {
-                            for (int idx : targets)
+                            for (int mixIdx : mixTargets)
                             {
-                                p->tracks[static_cast<std::size_t>(idx)].mix.volume = vol;
-                                if (idx < static_cast<int>(controls_.size()))
-                                {
-                                    if (idx != t)
-                                        controls_[static_cast<std::size_t>(idx)].volumeSlider->setValue(vol, juce::dontSendNotification);
-                                    controls_[static_cast<std::size_t>(idx)].volLabel->setText(formatVolumeDb(vol), juce::dontSendNotification);
-                                }
+                                p->tracks[static_cast<std::size_t>(mixIdx)].mix.volume = vol;
+                                syncLinkedMixControls(*p, mixIdx, t);
                                 if (onMixChanged_)
-                                    onMixChanged_(idx);
+                                    onMixChanged_(mixIdx);
                             }
                         }
                     }
@@ -1176,15 +1181,16 @@ void TrackHeaderList::updateFromModel()
                 {
                     if (t < static_cast<int>(p->tracks.size()) && t < static_cast<int>(controls_.size()))
                     {
+                        const int mixIdx = p->resolveMixTrack(t);
                         auto& ctrl = controls_[static_cast<std::size_t>(t)];
                         if (auto parsed = parsePanInput(ctrl.panLabel->getText()))
                         {
-                            p->tracks[static_cast<std::size_t>(t)].mix.pan = *parsed;
-                            ctrl.panSlider->setValue(*parsed, juce::dontSendNotification);
+                            p->tracks[static_cast<std::size_t>(mixIdx)].mix.pan = *parsed;
+                            syncLinkedMixControls(*p, mixIdx, -1);
                             if (onMixChanged_)
-                                onMixChanged_(t);
+                                onMixChanged_(mixIdx);
                         }
-                        ctrl.panLabel->setText(formatPanText(p->tracks[static_cast<std::size_t>(t)].mix.pan),
+                        ctrl.panLabel->setText(formatPanText(p->tracks[static_cast<std::size_t>(mixIdx)].mix.pan),
                                                juce::dontSendNotification);
                     }
                 }
@@ -1203,9 +1209,13 @@ void TrackHeaderList::updateFromModel()
                 {
                     if (t < static_cast<int>(p->tracks.size()))
                     {
-                        dragAnchorPan_ = p->tracks[static_cast<std::size_t>(t)].mix.pan;
+                        const int anchorMixIdx = p->resolveMixTrack(t);
+                        dragAnchorPan_ = p->tracks[static_cast<std::size_t>(anchorMixIdx)].mix.pan;
                         for (int idx : targetTracksFor(t))
-                            dragStartPans_[idx] = p->tracks[static_cast<std::size_t>(idx)].mix.pan;
+                        {
+                            const int mixIdx = p->resolveMixTrack(idx);
+                            dragStartPans_[mixIdx] = p->tracks[static_cast<std::size_t>(mixIdx)].mix.pan;
+                        }
                     }
                 }
             };
@@ -1216,39 +1226,35 @@ void TrackHeaderList::updateFromModel()
                     if (t < static_cast<int>(p->tracks.size()) && t < static_cast<int>(controls_.size()))
                     {
                         const float pan = static_cast<float>(controls_[static_cast<std::size_t>(t)].panSlider->getValue());
-                        const auto targets = targetTracksFor(t);
-                        if (targets.size() > 1 && !dragStartPans_.empty())
+                        std::vector<int> mixTargets;
+                        for (int idx : targetTracksFor(t))
+                        {
+                            const int mixIdx = p->resolveMixTrack(idx);
+                            if (std::find(mixTargets.begin(), mixTargets.end(), mixIdx) == mixTargets.end())
+                                mixTargets.push_back(mixIdx);
+                        }
+                        if (mixTargets.size() > 1 && !dragStartPans_.empty())
                         {
                             const float delta = pan - dragAnchorPan_;
-                            for (int idx : targets)
+                            for (int mixIdx : mixTargets)
                             {
-                                const float base = dragStartPans_.count(idx) ? dragStartPans_[idx]
-                                                                             : p->tracks[static_cast<std::size_t>(idx)].mix.pan;
+                                const float base = dragStartPans_.count(mixIdx) ? dragStartPans_[mixIdx]
+                                                                                : p->tracks[static_cast<std::size_t>(mixIdx)].mix.pan;
                                 const float nextP = std::clamp(base + delta, -1.0f, 1.0f);
-                                p->tracks[static_cast<std::size_t>(idx)].mix.pan = nextP;
-                                if (idx < static_cast<int>(controls_.size()))
-                                {
-                                    if (idx != t)
-                                        controls_[static_cast<std::size_t>(idx)].panSlider->setValue(nextP, juce::dontSendNotification);
-                                    controls_[static_cast<std::size_t>(idx)].panLabel->setText(formatPanText(nextP), juce::dontSendNotification);
-                                }
+                                p->tracks[static_cast<std::size_t>(mixIdx)].mix.pan = nextP;
+                                syncLinkedMixControls(*p, mixIdx, t);
                                 if (onMixChanged_)
-                                    onMixChanged_(idx);
+                                    onMixChanged_(mixIdx);
                             }
                         }
                         else
                         {
-                            for (int idx : targets)
+                            for (int mixIdx : mixTargets)
                             {
-                                p->tracks[static_cast<std::size_t>(idx)].mix.pan = pan;
-                                if (idx < static_cast<int>(controls_.size()))
-                                {
-                                    if (idx != t)
-                                        controls_[static_cast<std::size_t>(idx)].panSlider->setValue(pan, juce::dontSendNotification);
-                                    controls_[static_cast<std::size_t>(idx)].panLabel->setText(formatPanText(pan), juce::dontSendNotification);
-                                }
+                                p->tracks[static_cast<std::size_t>(mixIdx)].mix.pan = pan;
+                                syncLinkedMixControls(*p, mixIdx, t);
                                 if (onMixChanged_)
-                                    onMixChanged_(idx);
+                                    onMixChanged_(mixIdx);
                             }
                         }
                     }
@@ -1266,10 +1272,40 @@ void TrackHeaderList::updateFromModel()
             const auto& track = pat->tracks[static_cast<std::size_t>(t)];
             auto& c = controls_[static_cast<std::size_t>(t)];
 
-            c.volumeSlider->setValue(track.mix.volume, juce::dontSendNotification);
-            c.volLabel->setText(formatVolumeDb(track.mix.volume), juce::dontSendNotification);
-            c.panSlider->setValue(track.mix.pan, juce::dontSendNotification);
-            c.panLabel->setText(formatPanText(track.mix.pan), juce::dontSendNotification);
+            const int mixIdx = pat->resolveMixTrack(t);
+            const bool isLinkedMix = (mixIdx != t);
+            const auto& mixTrack = pat->tracks[static_cast<std::size_t>(mixIdx)];
+
+            c.volumeSlider->setValue(mixTrack.mix.volume, juce::dontSendNotification);
+            c.volLabel->setText(formatVolumeDb(mixTrack.mix.volume), juce::dontSendNotification);
+            c.panSlider->setValue(mixTrack.mix.pan, juce::dontSendNotification);
+            c.panLabel->setText(formatPanText(mixTrack.mix.pan), juce::dontSendNotification);
+
+            if (isLinkedMix)
+            {
+                const juce::Colour linkOutline = juce::Colour(0xff14b8a6).withAlpha(0.75f);
+                const juce::Colour linkText = juce::Colour(0xff5eead4);
+                c.volLabel->setColour(juce::Label::outlineColourId, linkOutline);
+                c.volLabel->setColour(juce::Label::textColourId, linkText);
+                c.panLabel->setColour(juce::Label::outlineColourId, linkOutline);
+                c.panLabel->setColour(juce::Label::textColourId, linkText);
+                const juce::String hostLabel = "Track " + juce::String(mixIdx + 1);
+                c.volumeSlider->setTooltip("Volume linked to " + hostLabel + " (shared instrument main channel)");
+                c.volLabel->setTooltip("Volume linked to " + hostLabel + " (click to type dB for " + hostLabel + ")");
+                c.panSlider->setTooltip("Pan linked to " + hostLabel + " (shared instrument main channel)");
+                c.panLabel->setTooltip("Pan linked to " + hostLabel + " (click to type pan for " + hostLabel + ")");
+            }
+            else
+            {
+                c.volLabel->setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+                c.volLabel->setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+                c.panLabel->setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
+                c.panLabel->setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
+                c.volumeSlider->setTooltip("Track " + juce::String(t + 1) + " Volume (Double-click to reset; adjusts selected tracks relatively)");
+                c.volLabel->setTooltip("Track " + juce::String(t + 1) + " Volume (Click to type dB, e.g. -6, +3, 0, -inf, or 80%)");
+                c.panSlider->setTooltip("Track " + juce::String(t + 1) + " Pan (Drag up/down or left/right; double-click to center)");
+                c.panLabel->setTooltip("Track " + juce::String(t + 1) + " Pan (Click to type, e.g. C, L50, R75, -25, +100)");
+            }
             c.muteButton->setToggleState(track.muted, juce::dontSendNotification);
             c.soloButton->setToggleState(track.solo, juce::dontSendNotification);
             c.armButton->setToggleState(track.armed, juce::dontSendNotification);
@@ -1356,6 +1392,7 @@ void TrackHeaderList::updateFromModel()
                                                   " (click to change Ch 1-16)");
                 }
 
+                const bool hasLoadedInst = (sharedIdx >= 0 || track.instrument.has_value());
                 if (sharedIdx >= 0)
                 {
                     const auto& hostTrk = pat->tracks[static_cast<std::size_t>(sharedIdx)];
@@ -1366,10 +1403,16 @@ void TrackHeaderList::updateFromModel()
                                                 "T" + juce::String(sharedIdx + 1) + ": " + hostInst);
                     c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff14b8a6).withAlpha(0.32f));
                     c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff5eead4));
+                    c.typeButton->setConnectedEdges(juce::Button::ConnectedOnRight);
                     c.typeButton->setTooltip("Track " + juce::String(t + 1) + " shares instrument from Track " +
                                              juce::String(sharedIdx + 1) + " (" + hostInst + "), sending on MIDI Ch " +
                                              juce::String(effOutCh) +
-                                             " - Click to open GUI, Shift+click to pick own instrument");
+                                             " - Click to open GUI, click " + juce::String::fromUTF8("\xe2\x96\xbe") + " to change instrument");
+                    if (c.instrumentChangeButton != nullptr)
+                    {
+                        c.instrumentChangeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff14b8a6).withAlpha(0.42f));
+                        c.instrumentChangeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff5eead4));
+                    }
                 }
                 else if (track.instrument.has_value())
                 {
@@ -1377,24 +1420,43 @@ void TrackHeaderList::updateFromModel()
                     c.typeButton->setButtonText(instName.isNotEmpty() ? instName : "Instrument");
                     c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8b5cf6).withAlpha(0.36f));
                     c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffddd6fe));
+                    c.typeButton->setConnectedEdges(juce::Button::ConnectedOnRight);
                     c.typeButton->setTooltip("Track " + juce::String(t + 1) + " Instrument: " + instName +
                                              " (sending on MIDI Ch " + juce::String(effOutCh) + ")" +
-                                             " - Click to open GUI, Shift+click to pick another instrument");
+                                             " - Click to open GUI, click " + juce::String::fromUTF8("\xe2\x96\xbe") + " to change or remove instrument");
+                    if (c.instrumentChangeButton != nullptr)
+                    {
+                        c.instrumentChangeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff8b5cf6).withAlpha(0.48f));
+                        c.instrumentChangeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffddd6fe));
+                    }
                 }
                 else
                 {
                     c.typeButton->setButtonText("+ Instrument");
                     c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
                     c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffa78bfa));
+                    c.typeButton->setConnectedEdges(0);
                     c.typeButton->setTooltip("Track " + juce::String(t + 1) + " (MIDI): Click to choose a VST3/AU instrument");
                 }
                 c.typeButton->onClick = [this, t]() {
                     if (onTrackInstrument_)
                         onTrackInstrument_(t, juce::ModifierKeys::currentModifiers.isShiftDown());
                 };
+                if (c.instrumentChangeButton != nullptr)
+                {
+                    c.instrumentChangeButton->setTooltip("Change, share, or remove instrument on Track " + juce::String(t + 1));
+                    c.instrumentChangeButton->onClick = [this, t]() {
+                        if (onTrackInstrument_)
+                            onTrackInstrument_(t, true);
+                    };
+                    c.instrumentChangeButton->setVisible(hasLoadedInst);
+                }
             }
             else
             {
+                c.typeButton->setConnectedEdges(0);
+                if (c.instrumentChangeButton != nullptr)
+                    c.instrumentChangeButton->setVisible(false);
                 const SampleKind kind = song_.patternTrackKind(patternId_, t);
                 if (kind == SampleKind::Loop)
                 {
@@ -1468,6 +1530,32 @@ void TrackHeaderList::updateFromModel()
     rebuildFolderControls();
     resized();
     repaint();
+}
+
+void TrackHeaderList::syncLinkedMixControls(const Pattern& pat, int hostIdx, int skipSliderTrack)
+{
+    if (hostIdx < 0 || hostIdx >= static_cast<int>(pat.tracks.size()))
+        return;
+    const float vol = pat.tracks[static_cast<std::size_t>(hostIdx)].mix.volume;
+    const float pan = pat.tracks[static_cast<std::size_t>(hostIdx)].mix.pan;
+    const int n = std::min(static_cast<int>(pat.tracks.size()), static_cast<int>(controls_.size()));
+    for (int k = 0; k < n; ++k)
+    {
+        if (pat.resolveMixTrack(k) != hostIdx)
+            continue;
+        auto& ctrl = controls_[static_cast<std::size_t>(k)];
+        if (k != skipSliderTrack)
+        {
+            if (ctrl.volumeSlider != nullptr)
+                ctrl.volumeSlider->setValue(vol, juce::dontSendNotification);
+            if (ctrl.panSlider != nullptr)
+                ctrl.panSlider->setValue(pan, juce::dontSendNotification);
+        }
+        if (ctrl.volLabel != nullptr)
+            ctrl.volLabel->setText(formatVolumeDb(vol), juce::dontSendNotification);
+        if (ctrl.panLabel != nullptr)
+            ctrl.panLabel->setText(formatPanText(pan), juce::dontSendNotification);
+    }
 }
 
 void TrackHeaderList::setSelectedTrack(int track)
@@ -1796,6 +1884,7 @@ void TrackHeaderList::resized()
         if (c.fxButton)        c.fxButton->setVisible(vis);
         if (c.midiOutChButton) c.midiOutChButton->setVisible(false);
         if (c.typeButton)      c.typeButton->setVisible(vis);
+        if (c.instrumentChangeButton) c.instrumentChangeButton->setVisible(false);
         if (c.muteButton)   c.muteButton->setVisible(vis);
         if (c.soloButton)   c.soloButton->setVisible(vis);
         if (c.armButton)    c.armButton->setVisible(vis);
@@ -1861,11 +1950,27 @@ void TrackHeaderList::resized()
         const int rightBtnsW = typeBtnW + chBtnW + chGap + fxBtnW + 14;
         const int nameW = std::max(40, getWidth() - nameX - rightBtnsW);
         c.nameLabel->setBounds(nameX, y + 3, nameW, 20);
+        const bool hasLoadedMidiInst = isMidiRow && pat != nullptr &&
+                                       (pat->tracks[static_cast<std::size_t>(t)].instrument.has_value() ||
+                                        (pat->tracks[static_cast<std::size_t>(t)].instrumentTargetTrack >= 0 &&
+                                         pat->tracks[static_cast<std::size_t>(t)].instrumentTargetTrack != t));
         int rx = getWidth() - 6;
         if (c.typeButton != nullptr)
         {
             rx -= typeBtnW;
-            c.typeButton->setBounds(rx, y + 3, typeBtnW, 19);
+            if (hasLoadedMidiInst && c.instrumentChangeButton != nullptr)
+            {
+                constexpr int kDropW = 18;
+                c.typeButton->setBounds(rx, y + 3, std::max(32, typeBtnW - kDropW), 19);
+                c.instrumentChangeButton->setVisible(true);
+                c.instrumentChangeButton->setBounds(rx + std::max(32, typeBtnW - kDropW), y + 3, kDropW, 19);
+            }
+            else
+            {
+                c.typeButton->setBounds(rx, y + 3, typeBtnW, 19);
+                if (c.instrumentChangeButton != nullptr)
+                    c.instrumentChangeButton->setVisible(false);
+            }
         }
         if (c.midiOutChButton != nullptr)
         {

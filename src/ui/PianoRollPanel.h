@@ -162,6 +162,7 @@ private:
     juce::TextButton snapBtn_{"Snap"};
     juce::TextButton auditionBtn_{"Aud"};
     juce::TextButton soloBtn_{"S"};
+    juce::TextButton panicBtn_{"Panic"};
     juce::ToggleButton snapToggle_{"Snap"};
     juce::ToggleButton auditionToggle_{"Audition"};
     juce::TextButton zoomOutBtn_{"-"};

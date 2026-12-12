@@ -162,10 +162,14 @@ void SplashScreenWindow::paint(juce::Graphics& g)
         g.drawText(verText, pillRect.toNearestInt(), juce::Justification::centred, false);
     }
 
-    // Tagline
+    // Tagline & author credit
     g.setColour(Palette::textDim);
     g.setFont(Typography::regular(13.0f));
     g.drawText("Multitrack Audio & MIDI Loop DAW", textX, 80, 310, 20, juce::Justification::centredLeft, false);
+
+    g.setColour(Palette::textDim.withAlpha(0.80f));
+    g.setFont(Typography::small(false));
+    g.drawText("by Benjamin Bischoff (bischoffdev)", textX, 101, 310, 18, juce::Justification::centredLeft, false);
 
     // Status text above progress bar
     g.setColour(Palette::textDim);

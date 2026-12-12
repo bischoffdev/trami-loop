@@ -22,7 +22,7 @@ public:
         addAndMakeVisible(messageLabel_);
 
         downloadBtn_.setButtonText("Download");
-        downloadBtn_.setTooltip("Open the GitHub release page in your browser");
+        downloadBtn_.setTooltip("Open the TramiLoop download page in your browser");
         downloadBtn_.onClick = [this]()
         {
             if (releaseUrl_.isNotEmpty())
@@ -185,6 +185,10 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     engine_.onRemoteMappingChanged = [this]() {
         saveMidiRemotePreferences();
     };
+    engine_.onAudioDeviceConfigChanged = [this]() {
+        if (patternView_ != nullptr)
+            patternView_->republish();
+    };
 
     engine_.sequencer().setMasterVolume(song_.masterVolume());
 
@@ -230,6 +234,7 @@ MainContainer::~MainContainer()
 {
     engine_.onRemoteAction = nullptr;
     engine_.onRemoteMappingChanged = nullptr;
+    engine_.onAudioDeviceConfigChanged = nullptr;
     engine_.midiRemote().cancelLearn();
     if (!lastSessionSaved_)
         saveLastSessionLayout();
@@ -388,6 +393,8 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addItem(kMenuHelpShortcuts, "Keyboard Shortcuts...\t" + mod + "/");
         menu.addSeparator();
         menu.addItem(kMenuHelpCheckUpdates, "Check for Updates...");
+        menu.addSeparator();
+        menu.addItem(kMenuHelpAbout, "About TramiLoop...");
     }
 
     return menu;
@@ -455,6 +462,7 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuSettingsFontSizeReset: setBaseFontSize(Typography::kDefaultBaseSize); break;
         case kMenuHelpShortcuts: showKeyboardShortcutsDialog(); break;
         case kMenuHelpCheckUpdates: checkForUpdates(true); break;
+        case kMenuHelpAbout: showAboutDialog(); break;
         case kMenuFileRecentClear: clearRecentProjects(); break;
         default:
         {
@@ -1016,6 +1024,126 @@ void MainContainer::showKeyboardShortcutsDialog()
     opt.escapeKeyTriggersCloseButton = true;
     opt.useNativeTitleBar = true;
     opt.resizable = true;
+    opt.launchAsync();
+}
+
+void MainContainer::showAboutDialog()
+{
+    class AboutPanel final : public juce::Component
+    {
+    public:
+        AboutPanel()
+            : icon_(juce::ImageCache::getFromMemory(BinaryData::icon128_png, BinaryData::icon128_pngSize)),
+              websiteLink_("https://tramiloop.com", juce::URL("https://tramiloop.com")),
+              githubLink_("github.com/bischoffdev/trami-loop", juce::URL("https://github.com/bischoffdev/trami-loop")),
+              licenseLink_("View GNU AGPL v3.0 License", juce::URL("https://www.gnu.org/licenses/agpl-3.0.html"))
+        {
+            if (auto* app = juce::JUCEApplication::getInstance())
+                versionStr_ = app->getApplicationVersion();
+
+            auto styleLink = [](juce::HyperlinkButton& link)
+            {
+                link.setFont(Typography::small(true), false, juce::Justification::centredLeft);
+                link.setColour(juce::HyperlinkButton::textColourId, Palette::accent);
+            };
+            styleLink(websiteLink_);
+            styleLink(githubLink_);
+            styleLink(licenseLink_);
+
+            addAndMakeVisible(websiteLink_);
+            addAndMakeVisible(githubLink_);
+            addAndMakeVisible(licenseLink_);
+            setSize(440, 296);
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            const auto bounds = getLocalBounds().toFloat();
+            g.fillAll(Palette::background);
+
+            // Header area
+            if (icon_.isValid())
+            {
+                g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+                g.drawImage(icon_, juce::Rectangle<float>(24.0f, 22.0f, 64.0f, 64.0f),
+                            juce::RectanglePlacement::centred);
+            }
+
+            const int tx = 104;
+            g.setColour(Palette::ink());
+            g.setFont(Typography::bold(22.0f));
+            g.drawText("TramiLoop", tx, 22, 160, 28, juce::Justification::centredLeft, false);
+
+            if (versionStr_.isNotEmpty())
+            {
+                const juce::String verText = "v" + versionStr_;
+                g.setFont(Typography::small(true));
+                const int pillW = std::max(50, static_cast<int>(verText.length()) * 7 + 14);
+                const juce::Rectangle<float> pillRect(static_cast<float>(tx + 124), 26.0f, static_cast<float>(pillW), 20.0f);
+                g.setColour(Palette::accent.withAlpha(0.22f));
+                g.fillRoundedRectangle(pillRect, 5.0f);
+                g.setColour(Palette::accent.withAlpha(0.65f));
+                g.drawRoundedRectangle(pillRect, 5.0f, 1.0f);
+                g.setColour(Palette::accent.brighter(Palette::isLight() ? -0.15f : 0.25f));
+                g.drawText(verText, pillRect.toNearestInt(), juce::Justification::centred, false);
+            }
+
+            g.setColour(Palette::textDim);
+            g.setFont(Typography::regular(12.5f));
+            g.drawText("Multitrack Audio & MIDI Loop DAW", tx, 50, 310, 18, juce::Justification::centredLeft, false);
+
+            g.setColour(Palette::text);
+            g.setFont(Typography::bold(12.0f));
+            g.drawText("by Benjamin Bischoff (bischoffdev)", tx, 70, 310, 18, juce::Justification::centredLeft, false);
+
+            // Links section labels
+            g.setColour(Palette::textDim);
+            g.setFont(Typography::small(false));
+            g.drawText("Website:", 24, 108, 72, 20, juce::Justification::centredLeft, false);
+            g.drawText("GitHub:", 24, 130, 72, 20, juce::Justification::centredLeft, false);
+
+            // License card
+            const juce::Rectangle<float> card(24.0f, 162.0f, bounds.getWidth() - 48.0f, 110.0f);
+            g.setColour(Palette::surface);
+            g.fillRoundedRectangle(card, 7.0f);
+            g.setColour(Palette::gridLine);
+            g.drawRoundedRectangle(card, 7.0f, 1.0f);
+
+            const int cx = 36;
+            const int cw = static_cast<int>(card.getWidth()) - 24;
+            g.setColour(Palette::ink());
+            g.setFont(Typography::bold(12.0f));
+            g.drawText("License", cx, 170, cw, 18, juce::Justification::centredLeft, false);
+
+            g.setColour(Palette::text);
+            g.setFont(Typography::small(false));
+            g.drawFittedText("Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).\n"
+                             "Built with JUCE (AGPLv3) and Rubber Band Library (GPLv2+).",
+                             cx, 190, cw, 44, juce::Justification::topLeft, 3);
+        }
+
+        void resized() override
+        {
+            websiteLink_.setBounds(96, 108, 310, 20);
+            githubLink_.setBounds(96, 130, 310, 20);
+            licenseLink_.setBounds(36, 240, 220, 20);
+        }
+
+    private:
+        juce::Image icon_;
+        juce::String versionStr_;
+        juce::HyperlinkButton websiteLink_;
+        juce::HyperlinkButton githubLink_;
+        juce::HyperlinkButton licenseLink_;
+    };
+
+    juce::DialogWindow::LaunchOptions opt;
+    opt.dialogTitle = "About TramiLoop";
+    opt.content.setOwned(new AboutPanel());
+    opt.dialogBackgroundColour = Palette::background;
+    opt.escapeKeyTriggersCloseButton = true;
+    opt.useNativeTitleBar = true;
+    opt.resizable = false;
     opt.launchAsync();
 }
 
