@@ -125,6 +125,7 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
         markDirty(true);
     });
     patternView_->setOnOpenAudioSettings([this]() { showSettingsDialog(); });
+    patternView_->setOnToggleVirtualKeyboard([this]() { toggleVirtualMidiKeyboard(); });
     patternView_->setOnDockStateChanged([this]() { menuItemsChanged(); });
     if (auto* dock = patternView_->dockPanel())
     {
@@ -699,6 +700,8 @@ void MainContainer::applyLayout(const ViewLayout& layout, bool applyMainWindowBo
     {
         virtualKeyboardWindow_->setVisible(false);
     }
+    if (patternView_ != nullptr)
+        patternView_->setVirtualKeyboardActive(virtualKeyboardWindow_ != nullptr && virtualKeyboardWindow_->isVisible());
 
     menuItemsChanged();
 }
@@ -2384,6 +2387,8 @@ void MainContainer::toggleVirtualMidiKeyboard()
     if (virtualKeyboardWindow_ != nullptr)
     {
         virtualKeyboardWindow_.reset();
+        if (patternView_ != nullptr)
+            patternView_->setVirtualKeyboardActive(false);
         menuItemsChanged();
         return;
     }
@@ -2393,11 +2398,16 @@ void MainContainer::toggleVirtualMidiKeyboard()
         [this]() {
             juce::MessageManager::callAsync([this]() {
                 virtualKeyboardWindow_.reset();
+                if (patternView_ != nullptr)
+                    patternView_->setVirtualKeyboardActive(false);
                 menuItemsChanged();
             });
         });
     if (patternView_ != nullptr)
+    {
         patternView_->syncVirtualKeyboardTarget();
+        patternView_->setVirtualKeyboardActive(true);
+    }
     menuItemsChanged();
 }
 

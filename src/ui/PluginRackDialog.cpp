@@ -77,6 +77,9 @@ public:
         refreshAvailablePlugins();
         rebuildSlotRows();
         setSize(520, 360);
+
+        if (!host_.hasCachedPluginScan() && !host_.isScanning())
+            toggleScanPlugins();
     }
 
     ~PluginRackContent() override

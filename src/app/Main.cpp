@@ -255,37 +255,9 @@ public:
                                                    error + "\nYou can configure audio devices in the Audio settings.");
         }
 
-        if (splash_ != nullptr)
-            splash_->setStatus("Checking for new plugins...", 0.25f);
-
-        engine_->pluginHost().beginDefaultPluginScan();
-        juce::Timer::callAfterDelay(15, [this]() { pumpStartupPluginScan(); });
-    }
-
-    void pumpStartupPluginScan()
-    {
-        if (shuttingDown_ || engine_ == nullptr)
-            return;
-
-        juce::String status;
-        int skipped = 0;
-        const bool hasMore = engine_->pluginHost().scanNextNewPlugin(status, skipped);
-
-        if (splash_ != nullptr)
-        {
-            const float prog = 0.25f + 0.55f * engine_->pluginHost().scanProgress();
-            splash_->setStatus(status.isNotEmpty() ? status : "Checking for new plugins...", prog);
-        }
-
-        if (hasMore)
-        {
-            juce::Timer::callAfterDelay(10, [this]() { pumpStartupPluginScan(); });
-        }
-        else
-        {
-            engine_->pluginHost().finishPluginScan();
-            finishStartup(juce::String());
-        }
+        // Plugin scanning is deferred until first use (when opening an FX / Instrument picker)
+        // and cached on disk until the user explicitly rescans.
+        finishStartup(juce::String());
     }
 
     void finishStartup(const juce::String& screenshotPath)

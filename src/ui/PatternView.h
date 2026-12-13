@@ -132,6 +132,8 @@ public:
     void setOnShowToast(std::function<void(const juce::String&)> cb) { onShowToast_ = std::move(cb); }
     void setOnSongRenamed(std::function<void(const juce::String&)> cb) { onSongRenamed_ = std::move(cb); }
     void setOnOpenAudioSettings(std::function<void()> cb) { onOpenAudioSettings_ = std::move(cb); }
+    void setOnToggleVirtualKeyboard(std::function<void()> cb) { onToggleVirtualKeyboard_ = std::move(cb); }
+    void setVirtualKeyboardActive(bool active);
 
     void updateSampleSelector();
     void autoAdjustPatternLength();
@@ -277,6 +279,7 @@ private:
     bool highlightAddTrackBtn_ = false;
     IconButton addMidiTrackButton_{"AddMidiTrack", IconButton::Icon::Plus, "MIDI"};
     IconButton followToggle_{"Follow", IconButton::Icon::Follow, "Follow"};
+    IconButton virtualKeyboardBtn_{"Keys", IconButton::Icon::Keyboard, "Keys"};
     juce::TextButton optionsButton_{"Options"};
 
     // Edit Tool & Action buttons
@@ -335,6 +338,7 @@ private:
     std::function<void(const juce::String&)> onShowToast_;
     std::function<void(const juce::String&)> onSongRenamed_;
     std::function<void()> onOpenAudioSettings_;
+    std::function<void()> onToggleVirtualKeyboard_;
     std::function<void()> onDockStateChanged_;
     std::unique_ptr<BottomDockPanel> dockPanel_;
     std::unique_ptr<ResizeSplitter> leftDockSplitter_;

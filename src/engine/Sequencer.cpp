@@ -814,9 +814,10 @@ void Sequencer::adoptPendingSnapshot() noexcept
             position_ %= current_->lengthSamples;
         syncTrackMixFromSnapshot();
 
-        // Real-time synchronization of active voices with the newly adopted snapshot:
+        // Real-time synchronization of active voices & sequenced MIDI notes with the newly adopted snapshot:
         if (playing_.load(std::memory_order_relaxed))
         {
+            releaseOrphanedSequencedMidiNotes(0);
             for (auto& voice : voices_)
             {
                 if (!voice.active || voice.clipId == 0)
@@ -956,6 +957,11 @@ void Sequencer::handleTransportRequests() noexcept
                 scratch_->pushMidiEvent(t, {0, static_cast<std::uint8_t>(0xB0 | ch), 120, 0}); // All Sound Off
             }
             scratch_->trackActiveChannelsMask[idx] = 0;
+            scratch_->liveSustainMask[idx] = 0;
+            for (auto& m : scratch_->seqActiveNotes[idx])
+                m.reset();
+            for (auto& m : scratch_->liveActiveNotes[idx])
+                m.reset();
         }
         recPreRollHeld_.fill({});
     }
@@ -1047,10 +1053,12 @@ void Sequencer::scheduleRange(std::int64_t from, std::int64_t to, int blockOffse
             const int trk = mit->track;
             if (trk < 0 || trk >= kMaxTracks)
                 continue;
-            const auto& tm = trackMix_[static_cast<std::size_t>(trk)];
-            const bool muted = tm.muted.load(std::memory_order_relaxed);
-            const bool solo = tm.solo.load(std::memory_order_relaxed);
-            if (muted || (anySolo && !solo))
+            const std::uint8_t msgType = mit->status & 0xF0;
+            const bool isNoteOff = (msgType == 0x80) || (msgType == 0x90 && mit->data2 == 0);
+            const bool isSustainOff = (msgType == 0xB0 && mit->data1 == 64 && mit->data2 < 64);
+            // Never drop NoteOff or Sustain Off due to mute/solo, and allow shared-instrument
+            // child tracks to feed an audible host even if the host track itself is muted/un-soloed.
+            if (!isNoteOff && !isSustainOff && !isMidiHostTrackAudible(trk, anySolo))
                 continue;
 
             const int sampleOffset = std::max(0, blockOffset + static_cast<int>(mit->samplePosition - from));
@@ -1464,12 +1472,24 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
             {
                 if (!midiTrackSilenced_[idx])
                 {
-                    // Send a one-shot All-Notes-Off on mute transition so voices release cleanly
+                    // Send one-shot Sustain Off + All-Notes-Off across all 16 MIDI channels so
+                    // multi-channel shared instruments (e.g. Kontakt Ch 1..16) release cleanly.
                     midiTrackSilenced_[idx] = true;
                     auto* evs = scratch_->midiEvents(t);
-                    evs[0] = MidiBlockEvent{0, 0xB0, 123, 0};
-                    scratch_->trackMidiEventCount[idx] = 1;
-                    midiJobs[numMidiJobs++] = AudioPluginProcessor::MidiTrackJob{t, evs, 1, tL, tR, n};
+                    int cnt = 0;
+                    for (std::uint8_t ch = 0; ch < 16 && cnt + 2 <= kMaxMidiEventsPerTrack; ++ch)
+                    {
+                        evs[cnt++] = MidiBlockEvent{0, static_cast<std::uint8_t>(0xB0 | ch), 64, 0};
+                        evs[cnt++] = MidiBlockEvent{0, static_cast<std::uint8_t>(0xB0 | ch), 123, 0};
+                    }
+                    scratch_->trackMidiEventCount[idx] = cnt;
+                    scratch_->trackActiveChannelsMask[idx] = 0;
+                    scratch_->liveSustainMask[idx] = 0;
+                    for (auto& m : scratch_->seqActiveNotes[idx])
+                        m.reset();
+                    for (auto& m : scratch_->liveActiveNotes[idx])
+                        m.reset();
+                    midiJobs[numMidiJobs++] = AudioPluginProcessor::MidiTrackJob{t, evs, cnt, tL, tR, n};
                 }
                 continue;
             }
@@ -1690,7 +1710,9 @@ void Sequencer::stopAllVoices(bool sendMidiPanic) noexcept
 
 void Sequencer::stopTrackVoicesAt(int offsetInBlock) noexcept
 {
-    sendMidiAllNotesOff(offsetInBlock);
+    // On loop wrap, release only sequenced clip notes so live held MIDI notes (and sustain)
+    // played on a hardware or virtual keyboard keep ringing uninterrupted across the loop boundary.
+    releaseSequencedMidiNotesAt(offsetInBlock);
     for (auto& voice : voices_)
     {
         if (voice.active && voice.owner != nullptr)
@@ -1828,7 +1850,48 @@ void Sequencer::drainLiveMidiInput(int numSamples) noexcept
         std::uint8_t outStatus = status;
         if (outCh >= 1 && outCh <= 16 && (status & 0x80) != 0 && (status & 0xF0) != 0xF0)
             outStatus = static_cast<std::uint8_t>((status & 0xF0) | ((outCh - 1) & 0x0F));
-        scratch_->pushMidiEvent(destTrack, {sampleOffset, outStatus, d1, d2});
+        scratch_->pushMidiEvent(destTrack, {sampleOffset, outStatus, d1, d2}, true);
+    };
+
+    auto releaseLiveNoteEverywhere = [&](std::uint8_t note, int sampleOffset) noexcept -> bool
+    {
+        bool releasedAny = false;
+        const int n = note & 0x7F;
+        for (int t = 0; t < kMaxTracks; ++t)
+        {
+            const auto idx = static_cast<std::size_t>(t);
+            for (std::uint8_t ch = 0; ch < 16; ++ch)
+            {
+                if (scratch_->liveActiveNotes[idx][ch].test(n))
+                {
+                    scratch_->pushMidiEvent(t, {sampleOffset, static_cast<std::uint8_t>(0x80 | ch), static_cast<std::uint8_t>(n), 0}, true);
+                    releasedAny = true;
+                }
+            }
+        }
+        return releasedAny;
+    };
+
+    auto releaseLiveSustainEverywhere = [&](int sampleOffset) noexcept -> bool
+    {
+        bool releasedAny = false;
+        for (int t = 0; t < kMaxTracks; ++t)
+        {
+            const auto idx = static_cast<std::size_t>(t);
+            const std::uint16_t mask = scratch_->liveSustainMask[idx];
+            if (mask == 0)
+                continue;
+            for (std::uint8_t ch = 0; ch < 16; ++ch)
+            {
+                if ((mask & static_cast<std::uint16_t>(1u << ch)) != 0)
+                {
+                    scratch_->pushMidiEvent(t, {sampleOffset, static_cast<std::uint8_t>(0xB0 | ch), 64, 0}, true);
+                    releasedAny = true;
+                }
+            }
+            scratch_->liveSustainMask[idx] = 0;
+        }
+        return releasedAny;
     };
 
     LiveMidiMessage msg;
@@ -1836,9 +1899,21 @@ void Sequencer::drainLiveMidiInput(int numSamples) noexcept
     {
         const int offset = std::clamp(msg.sampleOffset, 0, maxOffset);
         const int msgCh = (msg.status & 0x0F) + 1;
+        const std::uint8_t msgType = msg.status & 0xF0;
+        const bool isLiveNoteOff = (msgType == 0x80) || (msgType == 0x90 && msg.data2 == 0);
+        const bool isLiveSustainOff = (msgType == 0xB0 && msg.data1 == 64 && msg.data2 < 64);
+
+        // If the user switched selected/armed MIDI tracks or channels while holding a note
+        // (or sustain pedal), release it on the exact track(s) & channel(s) where it started
+        // so shared multi-channel instruments (e.g. Kontakt) never get stuck notes.
+        const bool alreadyReleasedNote = isLiveNoteOff && releaseLiveNoteEverywhere(msg.data1, offset);
+        const bool alreadyReleasedSustain = isLiveSustainOff && releaseLiveSustainEverywhere(offset);
+        const bool skipMonitorSend = alreadyReleasedNote || alreadyReleasedSustain;
+
         if (msg.targetTrack >= 0 && msg.targetTrack < kMaxTracks)
         {
-            pushRoutedLiveMidi(msg.targetTrack, msg.status, msg.data1, msg.data2, offset);
+            if (!skipMonitorSend)
+                pushRoutedLiveMidi(msg.targetTrack, msg.status, msg.data1, msg.data2, offset);
             if (recArmed && msg.targetTrack == recTrack)
                 captureForRecording(msg.targetTrack, msg.status, msg.data1, msg.data2, offset);
             continue;
@@ -1854,7 +1929,7 @@ void Sequencer::drainLiveMidiInput(int numSamples) noexcept
                 const auto& tm = trackMix_[static_cast<std::size_t>(sel)];
                 if (tm.isMidi.load(std::memory_order_relaxed) && !tm.midiArmed.load(std::memory_order_relaxed))
                 {
-                    if (tm.midiMonitor.load(std::memory_order_relaxed))
+                    if (!skipMonitorSend && tm.midiMonitor.load(std::memory_order_relaxed))
                     {
                         const int filterCh = tm.midiInputChannel.load(std::memory_order_relaxed);
                         if (filterCh == 0 || filterCh == msgCh)
@@ -1876,7 +1951,7 @@ void Sequencer::drainLiveMidiInput(int numSamples) noexcept
             const int filterCh = tm.midiInputChannel.load(std::memory_order_relaxed);
             if (filterCh == 0 || filterCh == msgCh)
             {
-                if (tm.midiMonitor.load(std::memory_order_relaxed))
+                if (!skipMonitorSend && tm.midiMonitor.load(std::memory_order_relaxed))
                     pushRoutedLiveMidi(t, msg.status, msg.data1, msg.data2, offset);
                 if (recArmed && t == recTrack)
                 {
@@ -1886,7 +1961,7 @@ void Sequencer::drainLiveMidiInput(int numSamples) noexcept
             }
         }
         // When no MIDI track is armed, route live MIDI to the currently selected MIDI track so it can be auditioned live
-        if (!anyArmedMidi)
+        if (!anyArmedMidi && !skipMonitorSend)
         {
             const int sel = selectedTrack_.load(std::memory_order_relaxed);
             if (sel >= 0 && sel < kMaxTracks)
@@ -1932,6 +2007,117 @@ void Sequencer::sendMidiAllNotesOff(int offsetInBlock) noexcept
             }
         }
         scratch_->trackActiveChannelsMask[idx] = 0;
+        scratch_->liveSustainMask[idx] = 0;
+        for (auto& m : scratch_->seqActiveNotes[idx])
+            m.reset();
+        for (auto& m : scratch_->liveActiveNotes[idx])
+            m.reset();
+    }
+}
+
+bool Sequencer::isMidiHostTrackAudible(int hostTrack, bool anySolo) const noexcept
+{
+    if (hostTrack < 0 || hostTrack >= kMaxTracks)
+        return false;
+    const auto& hm = trackMix_[static_cast<std::size_t>(hostTrack)];
+    if (!hm.muted.load(std::memory_order_relaxed) && (!anySolo || hm.solo.load(std::memory_order_relaxed)))
+        return true;
+
+    // A shared-instrument host track must still accept MIDI events from any audible child track targeting it.
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto& tm = trackMix_[static_cast<std::size_t>(t)];
+        if (tm.instrumentTargetTrack.load(std::memory_order_relaxed) != hostTrack)
+            continue;
+        if (!tm.muted.load(std::memory_order_relaxed) && (!anySolo || tm.solo.load(std::memory_order_relaxed)))
+            return true;
+    }
+    return false;
+}
+
+void Sequencer::releaseOrphanedSequencedMidiNotes(int offsetInBlock) noexcept
+{
+    if (scratch_ == nullptr || current_ == nullptr)
+        return;
+
+    const int safeOffset = std::max(0, offsetInBlock);
+    const auto& midiEvs = current_->midiEvents;
+    const auto startIt = std::lower_bound(midiEvs.begin(), midiEvs.end(), position_,
+                                          [](const PlaybackMidiEvent& e, std::int64_t pos) { return e.samplePosition < pos; });
+
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto idx = static_cast<std::size_t>(t);
+        for (std::uint8_t ch = 0; ch < 16; ++ch)
+        {
+            auto& seqMask = scratch_->seqActiveNotes[idx][ch];
+            if (!seqMask.any())
+                continue;
+
+            const auto& liveMask = scratch_->liveActiveNotes[idx][ch];
+            const std::uint8_t noteOnStatus = static_cast<std::uint8_t>(0x90 | ch);
+            const std::uint8_t noteOffStatus = static_cast<std::uint8_t>(0x80 | ch);
+
+            for (int note = 0; note < 128; ++note)
+            {
+                if (!seqMask.test(note))
+                    continue;
+
+                // Check whether the newly adopted snapshot still has an upcoming NoteOff for (t, ch, note)
+                // before any new NoteOn for the same (t, ch, note).
+                bool hasPendingNoteOff = false;
+                for (auto it = startIt; it != midiEvs.end(); ++it)
+                {
+                    if (it->track != t || (it->data1 & 0x7F) != note)
+                        continue;
+                    if (it->status == noteOffStatus || (it->status == noteOnStatus && it->data2 == 0))
+                    {
+                        hasPendingNoteOff = true;
+                        break;
+                    }
+                    if (it->status == noteOnStatus && it->data2 > 0)
+                    {
+                        break;
+                    }
+                }
+
+                if (!hasPendingNoteOff)
+                {
+                    if (!liveMask.test(note))
+                        scratch_->pushMidiEvent(t, {safeOffset, noteOffStatus, static_cast<std::uint8_t>(note), 0}, false);
+                    seqMask.clear(note);
+                }
+            }
+        }
+    }
+}
+
+void Sequencer::releaseSequencedMidiNotesAt(int offsetInBlock) noexcept
+{
+    if (scratch_ == nullptr)
+        return;
+
+    const int safeOffset = std::max(0, offsetInBlock);
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto idx = static_cast<std::size_t>(t);
+        for (std::uint8_t ch = 0; ch < 16; ++ch)
+        {
+            auto& seqMask = scratch_->seqActiveNotes[idx][ch];
+            if (!seqMask.any())
+                continue;
+
+            const auto& liveMask = scratch_->liveActiveNotes[idx][ch];
+            const std::uint8_t noteOffStatus = static_cast<std::uint8_t>(0x80 | ch);
+            for (int note = 0; note < 128; ++note)
+            {
+                if (seqMask.test(note) && !liveMask.test(note))
+                {
+                    scratch_->pushMidiEvent(t, {safeOffset, noteOffStatus, static_cast<std::uint8_t>(note), 0}, false);
+                }
+            }
+            seqMask.reset();
+        }
     }
 }
 

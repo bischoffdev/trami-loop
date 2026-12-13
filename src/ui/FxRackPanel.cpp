@@ -1174,6 +1174,12 @@ void FxRackPanel::updateNavigationControls()
     }
 }
 
+void FxRackPanel::visibilityChanged()
+{
+    if (isShowing() && !engine_.pluginHost().hasCachedPluginScan() && !engine_.pluginHost().isScanning())
+        toggleScanPlugins();
+}
+
 void FxRackPanel::refreshAvailablePlugins()
 {
     available_ = engine_.pluginHost().availableEffectPlugins();

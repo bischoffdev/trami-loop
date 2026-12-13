@@ -428,6 +428,11 @@ juce::File PluginHost::pluginCacheFile() const
         .getChildFile("known_plugins.xml");
 }
 
+bool PluginHost::hasCachedPluginScan() const
+{
+    return knownPlugins_.getNumTypes() > 0 || pluginCacheFile().existsAsFile();
+}
+
 void PluginHost::loadPluginCache()
 {
     const auto f = pluginCacheFile();
@@ -2038,7 +2043,36 @@ void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, 
 
     const juce::SpinLock::ScopedTryLockType tryLock(ts.lock);
     if (!tryLock.isLocked())
+    {
+        // Never silently drop NoteOff / Sustain Off / AllNotesOff if the UI thread briefly holds ts.lock:
+        // record them lock-free so the very next audio block delivers them immediately.
+        if (events != nullptr && numEvents > 0)
+        {
+            for (int i = 0; i < numEvents; ++i)
+            {
+                const auto& e = events[i];
+                const std::uint8_t type = e.status & 0xF0;
+                const std::uint8_t ch = e.status & 0x0F;
+                if (type == 0x80 || (type == 0x90 && e.data2 == 0))
+                {
+                    const int note = e.data1 & 0x7F;
+                    if (note < 64)
+                        ts.missedNoteOffLo[ch].fetch_or(std::uint64_t{1} << note, std::memory_order_relaxed);
+                    else
+                        ts.missedNoteOffHi[ch].fetch_or(std::uint64_t{1} << (note - 64), std::memory_order_relaxed);
+                }
+                else if (type == 0xB0 && e.data1 == 64 && e.data2 < 64)
+                {
+                    ts.missedSustainOffMask.fetch_or(static_cast<std::uint16_t>(1u << ch), std::memory_order_relaxed);
+                }
+                else if (type == 0xB0 && (e.data1 == 123 || e.data1 == 120))
+                {
+                    ts.missedAllNotesOffMask.fetch_or(static_cast<std::uint16_t>(1u << ch), std::memory_order_relaxed);
+                }
+            }
+        }
         return;
+    }
 
     if (ts.instrument.bypassed || ts.instrument.instance == nullptr)
         return;
@@ -2065,6 +2099,32 @@ void PluginHost::processMidiTrack(int trackIndex, const MidiBlockEvent* events, 
             std::memset(ts.scratchBuffer.getWritePointer(ch), 0, static_cast<std::size_t>(n) * sizeof(float));
 
         ts.liveMidi.clear();
+        if (processed == 0)
+        {
+            const std::uint16_t missedSus = ts.missedSustainOffMask.exchange(0, std::memory_order_relaxed);
+            const std::uint16_t missedAno = ts.missedAllNotesOffMask.exchange(0, std::memory_order_relaxed);
+            for (std::uint8_t ch = 0; ch < 16; ++ch)
+            {
+                const std::uint64_t lo = ts.missedNoteOffLo[ch].exchange(0, std::memory_order_relaxed);
+                const std::uint64_t hi = ts.missedNoteOffHi[ch].exchange(0, std::memory_order_relaxed);
+                if (lo != 0)
+                {
+                    for (int bit = 0; bit < 64; ++bit)
+                        if ((lo & (std::uint64_t{1} << bit)) != 0)
+                            ts.liveMidi.addEvent(juce::MidiMessage::noteOff(static_cast<int>(ch) + 1, bit), 0);
+                }
+                if (hi != 0)
+                {
+                    for (int bit = 0; bit < 64; ++bit)
+                        if ((hi & (std::uint64_t{1} << bit)) != 0)
+                            ts.liveMidi.addEvent(juce::MidiMessage::noteOff(static_cast<int>(ch) + 1, bit + 64), 0);
+                }
+                if ((missedSus & static_cast<std::uint16_t>(1u << ch)) != 0)
+                    ts.liveMidi.addEvent(juce::MidiMessage::controllerEvent(static_cast<int>(ch) + 1, 64, 0), 0);
+                if ((missedAno & static_cast<std::uint16_t>(1u << ch)) != 0)
+                    ts.liveMidi.addEvent(juce::MidiMessage::allNotesOff(static_cast<int>(ch) + 1), 0);
+            }
+        }
         if (events != nullptr && numEvents > 0)
         {
             for (int i = 0; i < numEvents; ++i)

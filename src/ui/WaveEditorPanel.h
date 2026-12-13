@@ -44,6 +44,7 @@ public:
     std::function<void()> onPushUndo;
     std::function<void(const juce::String&)> onShowToast;
     std::function<void(int)> onTrackCreated;
+    std::function<double()> getTimelinePlayheadStep;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -70,12 +71,16 @@ private:
     void setZoom(double newZoom, double anchorNorm = -1.0);
     void syncZoomCorner();
     double normToX(double norm) const;
-    double xToNorm(int x) const;
+    double xToNorm(double x) const;
     juce::Rectangle<int> scrollThumbRect() const;
     int hitTestMarker(juce::Point<int> pt) const;
     int hitTestSelectionEdge(juce::Point<int> pt) const;
+    bool hitTestSelectionGain(juce::Point<int> pt) const;
+    juce::Rectangle<int> selectionGainHandleRect() const;
+    int selectionGainLineY() const;
     bool isInsideSelection(juce::Point<int> pt) const;
-    bool hasSelection() const noexcept { return selEndNorm_ > selStartNorm_ + 0.002; }
+    bool hasSelection() const noexcept { return selEndNorm_ > selStartNorm_ + 1e-6; }
+    void ensureWaveCache(const AudioData* raw, int w, double viewStart, double viewSpan);
 
     // Track Sample editing actions (applies to sample audio across all clips on track)
     void applySampleTrim();
@@ -152,14 +157,24 @@ private:
     double selEndNorm_ = 0.0;
     bool draggingSelection_ = false;
     double selAnchorNorm_ = 0.0;
+    double lastDragMouseX_ = 0.0;
     int draggingSelEdge_ = -1; // -1 = none, 0 = left border, 1 = right border
     int hoveredSelEdge_ = -1;
+    bool hoveredSelGain_ = false;
     bool hoveredInsideSel_ = false;
     bool pendingInsideSelDrag_ = false;
-    int insideSelDragStartX_ = 0;
+    double insideSelDragStartX_ = 0.0;
     bool draggingSelGain_ = false;
     int selGainDragStartY_ = 0;
     double selGainDragDb_ = 0.0;
+
+    // Cached waveform column min/max peaks so selection & edge dragging repaints at full frame rate
+    SampleId waveCacheSampleId_;
+    const AudioData* waveCacheAudioPtr_ = nullptr;
+    int waveCacheWidth_ = 0;
+    double waveCacheViewStart_ = -1.0;
+    double waveCacheViewSpan_ = -1.0;
+    std::vector<std::pair<float, float>> waveCacheMinMax_;
 
     // Individual preview playhead state
     bool isPreviewing_ = false;

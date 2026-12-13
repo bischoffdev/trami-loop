@@ -14,7 +14,8 @@ namespace trami
 /// Reusable searchable VST3 / AudioUnit plugin picker designed to live inside a juce::CallOutBox.
 /// Supports both MIDI Instrument selection (with optional "Share from Track N" rows) and FX insertion.
 class PluginPickerPopover final : public juce::Component,
-                                  private juce::ListBoxModel
+                                  private juce::ListBoxModel,
+                                  private juce::Timer
 {
 public:
     enum class Mode
@@ -46,6 +47,7 @@ public:
                         bool hasCurrentPlugin,
                         std::vector<SharedHostOption> sharedHosts,
                         Callbacks callbacks);
+    ~PluginPickerPopover() override;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -69,12 +71,17 @@ private:
     void rebuildFilteredList();
     void activateRow(int row);
     void dismissCallOut();
+    void toggleInlineScan();
+    void updateStatusLabel();
+    void timerCallback() override;
 
     PluginHost& pluginHost_;
     Mode mode_;
     juce::String title_;
     std::string currentIdentifier_;
     bool hasCurrentPlugin_ = false;
+    bool inlineScanning_ = false;
+    int scanSkipped_ = 0;
     std::vector<SharedHostOption> sharedHosts_;
     Callbacks callbacks_;
 
@@ -89,7 +96,8 @@ private:
     juce::TextButton filterAuBtn_{"AU"};
     juce::TextButton openUiBtn_{"Open UI"};
     juce::TextButton removeBtn_{"Remove"};
-    juce::TextButton scanBtn_{"Scan..."};
+    juce::Label statusLabel_;
+    juce::TextButton scanBtn_{"Rescan"};
     juce::ListBox listBox_;
 };
 

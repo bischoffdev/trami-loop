@@ -41,6 +41,7 @@ juce_add_gui_app(TramiLoop
         "com.apple.security.cs.disable-library-validation"
         "com.apple.security.cs.allow-unsigned-executable-memory"
         "com.apple.security.device.audio-input"
+    PLIST_TO_MERGE "<plist><dict><key>CFBundleDisplayName</key><string>TramiLoop ${PROJECT_VERSION}</string></dict></plist>"
 )
 
 target_sources(TramiLoop PRIVATE

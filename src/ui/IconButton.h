@@ -48,7 +48,8 @@ public:
         Marker,
         Crossfade,
         EnvelopeLock,
-        RippleEdit
+        RippleEdit,
+        Keyboard
     };
 
     IconButton(const juce::String& buttonName, Icon icon, const juce::String& label);

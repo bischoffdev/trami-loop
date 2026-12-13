@@ -39,6 +39,8 @@ public:
 
     /// Known scanned VST3 / AU effect & instrument plugins.
     const juce::KnownPluginList& knownPlugins() const noexcept { return knownPlugins_; }
+    /// Returns true if a plugin scan has already been cached to disk (or plugins are loaded in memory).
+    bool hasCachedPluginScan() const;
     juce::Array<juce::PluginDescription> availableEffectPlugins() const;
     juce::Array<juce::PluginDescription> availableInstrumentPlugins() const;
     static bool isAudioEffectPlugin(const juce::PluginDescription& desc) noexcept;
@@ -175,6 +177,11 @@ private:
         std::uint64_t runtimeId = 0;
         std::atomic<int> cachedLatencySamples{0};
         std::atomic<bool> hasActiveInstrument{false};
+        // Lock-free preservation of NoteOff / Sustain Off / AllNotesOff if tryLock fails during UI sync
+        std::array<std::atomic<std::uint64_t>, 16> missedNoteOffLo{};
+        std::array<std::atomic<std::uint64_t>, 16> missedNoteOffHi{};
+        std::atomic<std::uint16_t> missedSustainOffMask{0};
+        std::atomic<std::uint16_t> missedAllNotesOffMask{0};
         juce::AudioBuffer<float> scratchBuffer;
         juce::MidiBuffer liveMidi;
         juce::MidiBuffer emptyMidi;

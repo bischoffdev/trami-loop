@@ -1603,6 +1603,22 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     addAndMakeVisible(followToggle_);
 
+    // Virtual MIDI Keyboard Toggle
+    virtualKeyboardBtn_.setFlat(true);
+    virtualKeyboardBtn_.setActiveColour(juce::Colour(0xff38bdf8));
+    virtualKeyboardBtn_.setClickingTogglesState(false);
+#if JUCE_MAC
+    virtualKeyboardBtn_.setTooltip("Toggle Virtual MIDI Keyboard (Cmd+K)");
+#else
+    virtualKeyboardBtn_.setTooltip("Toggle Virtual MIDI Keyboard (Ctrl+K)");
+#endif
+    virtualKeyboardBtn_.onClick = [this]()
+    {
+        if (onToggleVirtualKeyboard_)
+            onToggleVirtualKeyboard_();
+    };
+    addAndMakeVisible(virtualKeyboardBtn_);
+
     // Edit Tool & Action buttons
     for (auto* toolBtn : {&selectToolButton_, &paintToolButton_, &eraseToolButton_, &splitButton_})
     {
@@ -1861,6 +1877,10 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     {
         if (onShowToast_)
             onShowToast_(msg);
+    };
+    dockPanel_->waveEditor().getTimelinePlayheadStep = [this]() -> double
+    {
+        return (grid_ != nullptr) ? grid_->playheadStep() : 0.0;
     };
     dockPanel_->waveEditor().onTrackCreated = [this](int newTrackIdx)
     {
@@ -2927,6 +2947,11 @@ void PatternView::setFollowPlayhead(bool enabled)
     {
         scrollToPlayheadIfNeeded(grid_->playheadStep());
     }
+}
+
+void PatternView::setVirtualKeyboardActive(bool active)
+{
+    virtualKeyboardBtn_.setToggleState(active, juce::dontSendNotification);
 }
 
 void PatternView::scrollToPlayheadIfNeeded(double phStep)
@@ -6703,12 +6728,17 @@ void PatternView::resized()
     waveScaleSlider_.setVisible(false);
     waveScaleLabel_.setVisible(false);
 
-    // View toggle (Follow — Soft Blue active)
+    // View toggles (Keys + Follow)
     {
-        auto pill = toolbar.removeFromRight(68 + 6);
+        constexpr int kKeysW = 62;
+        constexpr int kFollowW = 68;
+        auto pill = toolbar.removeFromRight(kKeysW + 1 + kFollowW + 6);
         toolbarGroupRects_.push_back({pill, {}});
         auto g = pill.reduced(3, 2);
-        followToggle_.setBounds(g.removeFromLeft(68));
+        virtualKeyboardBtn_.setBounds(g.removeFromLeft(kKeysW));
+        toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+        g.removeFromLeft(1);
+        followToggle_.setBounds(g.removeFromLeft(kFollowW));
     }
 
     toolbar.removeFromRight(8);

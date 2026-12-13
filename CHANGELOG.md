@@ -3,13 +3,23 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.1] - 2026-12-12
+## [1.2.0] - 2026-12-13
 
 ### Added
 - **Disable Timeline Grid (`Grid: Off`)**: Added an **Off** option to the track view **Grid** dropdown that hides vertical grid lines in the track area, disables grid snapping for moving, resizing, splitting, painting, and automation editing, and persists across sessions.
 - **Already-Running Instance Notice**: Launching TramiLoop while another instance is already running now brings the existing window to the foreground and displays a clear `"TramiLoop is already running"` notice (opening a `.trami` project file still loads it directly without a popup).
 
+### Changed
+- **Deferred On-Demand Plugin Scanning**: Removed automatic plugin scanning at startup so TramiLoop launches immediately. The first time you open an Instrument or FX picker (or FX Rack) without a saved cache, plugins are scanned once non-blockingly with live progress and cached to disk until you explicitly click **Rescan** / **Scan...**.
+
 ### Fixed
+- **Multi-Channel Shared MIDI Instrument Stuck Notes**: Fixed six root causes of stuck notes on multi-channel shared instruments (e.g. Kontakt 8 across multiple MIDI channels): live NoteOff & Sustain Off now always release on the original channel even after switching tracks, `scheduleRange` never drops NoteOff/Sustain Off on mute/solo, mid-playback snapshot swaps immediately release orphaned sequenced notes, muting a host track sends Sustain Off + All-Notes-Off across all 16 channels instead of only Ch 1, end-of-pattern NoteOffs are clamped inside the pattern range, and `PluginHost` preserves NoteOffs lock-free if `tryLock` contends with UI sync.
+- **Overlapping Clip Dragging**: Fixed `findClipAt()` cycling selection to an underlying clip on mouse-down and aligned `hitTestResize()` with the active target clip so the topmost / selected overlapping clip can always be dragged away cleanly.
+- **Create Track from Wave Selection Places Clip at Playhead**: Extracting a selection to a new track in the Wave Editor now automatically places a clip of the extracted audio at the current main timeline playhead position (extending pattern length if needed).
+- **Direct Selection Volume Handle in Wave Editor**: Added a visible horizontal gain line and draggable `0.0 dB` pill handle directly on active Wave Editor selections (drag up/down for `+24 dB` to `-inf`, hold `Shift` for fine precision).
+- **Held Live MIDI Notes Across Loop Wrap**: Loop-boundary voice cleanup now releases only active sequenced clip notes instead of sending channel-wide Sustain Off / All Notes Off, so live notes held on a hardware or virtual keyboard continue ringing uninterrupted when the loop restarts.
+- **Virtual Keyboard Header Button**: Restored a dedicated **Keys** button (with piano icon and active highlight) in the top header toolbar next to **Follow** to toggle the Virtual MIDI Keyboard in one click.
+- **Smooth Wave Editor Selection & Edge Dragging**: Cached per-column waveform peaks, eliminated redundant toolbar rebuilds during drag, added sub-pixel drag tracking and zoomed viewport edge auto-scroll, added `Shift+click` and `Shift+drag` selection creation/extension from the playhead or active selection, added visible start/end grip handles with wider hit zones, and fixed zoomed-in selections disappearing due to a normalized minimum threshold.
 - **Headless Persistent Plugin Scan Worker**: Plugin scanning now reuses a single background worker process (`--scan-worker`) initialized with `NSApplicationActivationPolicyProhibited` on macOS before AppKit starts, eliminating Dock/taskbar icons and avoiding spawning a separate process per plugin.
 - **Silent Crash Handling During Plugin Scans**: Installed async-signal-safe fatal signal handlers (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGABRT`, `SIGFPE`, `SIGTRAP`) and Windows unhandled-exception suppression inside the scan worker so crashing third-party plugins are cleanly blacklisted and the worker respawns without triggering macOS `"TramiLoop quit unexpectedly"` crash notifications.
 

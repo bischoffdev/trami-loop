@@ -550,6 +550,28 @@ void IconButton::drawIcon(juce::Graphics& g, juce::Rectangle<float> area, juce::
         g.strokePath(arrow, juce::PathStrokeType(1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
         break;
     }
+    case Icon::Keyboard:
+    {
+        // Mini piano keyboard (outer frame + white key dividers + black keys)
+        const juce::Rectangle<float> kb(cx - 7.5f, cy - 5.0f, 15.0f, 10.0f);
+        g.setColour(colour);
+        g.drawRoundedRectangle(kb, 1.5f, 1.3f);
+        const float kw = kb.getWidth() / 4.0f;
+        for (int i = 1; i < 4; ++i)
+        {
+            const float x = kb.getX() + kw * static_cast<float>(i);
+            g.drawLine(x, kb.getY() + 1.0f, x, kb.getBottom() - 1.0f, 1.0f);
+        }
+        // Three black keys on top half
+        const float bkW = 2.4f;
+        const float bkH = 5.4f;
+        for (int i : {1, 2, 3})
+        {
+            const float x = kb.getX() + kw * static_cast<float>(i) - bkW * 0.5f;
+            g.fillRect(x, kb.getY() + 0.8f, bkW, bkH);
+        }
+        break;
+    }
     case Icon::SelectTool:
     {
         // Classic cursor arrow pointer

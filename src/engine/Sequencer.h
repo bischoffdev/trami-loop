@@ -309,6 +309,9 @@ private:
     void stopTrackVoicesAt(int offsetInBlock) noexcept;
     void drainLiveMidiInput(int numSamples) noexcept;
     void sendMidiAllNotesOff(int offsetInBlock) noexcept;
+    void releaseSequencedMidiNotesAt(int offsetInBlock) noexcept;
+    void releaseOrphanedSequencedMidiNotes(int offsetInBlock) noexcept;
+    bool isMidiHostTrackAudible(int hostTrack, bool anySolo) const noexcept;
     void pushRecordedMidiEvent(const RecordedMidiEvent& ev) noexcept;
     bool hasVoicesFrom(const PlaybackSnapshot* snapshot) const noexcept;
     void retirePreview(PreviewItem* item) noexcept;
@@ -358,9 +361,38 @@ private:
         std::vector<float> clipBufR;
         std::vector<float> pdcRingL;
         std::vector<float> pdcRingR;
+        struct ChannelNoteMask
+        {
+            std::uint64_t lo = 0; // notes 0..63
+            std::uint64_t hi = 0; // notes 64..127
+            void set(int note) noexcept
+            {
+                if (note < 0 || note > 127) return;
+                if (note < 64) lo |= (std::uint64_t{1} << note);
+                else hi |= (std::uint64_t{1} << (note - 64));
+            }
+            void clear(int note) noexcept
+            {
+                if (note < 0 || note > 127) return;
+                if (note < 64) lo &= ~(std::uint64_t{1} << note);
+                else hi &= ~(std::uint64_t{1} << (note - 64));
+            }
+            bool test(int note) const noexcept
+            {
+                if (note < 0 || note > 127) return false;
+                return (note < 64) ? ((lo & (std::uint64_t{1} << note)) != 0)
+                                   : ((hi & (std::uint64_t{1} << (note - 64))) != 0);
+            }
+            bool any() const noexcept { return lo != 0 || hi != 0; }
+            void reset() noexcept { lo = 0; hi = 0; }
+        };
+
         std::vector<MidiBlockEvent> trackMidiEvents;
         std::array<int, kMaxTracks> trackMidiEventCount{};
         std::array<std::uint16_t, kMaxTracks> trackActiveChannelsMask{};
+        std::array<std::uint16_t, kMaxTracks> liveSustainMask{};
+        std::array<std::array<ChannelNoteMask, 16>, kMaxTracks> seqActiveNotes{};
+        std::array<std::array<ChannelNoteMask, 16>, kMaxTracks> liveActiveNotes{};
         std::array<int, kMaxTracks> pdcWritePos{};
         std::array<int, kMaxTracks> pdcActiveDelay{};
         std::array<int, kMaxTracks> trackTailRemaining{};
@@ -384,7 +416,7 @@ private:
             return trackMidiEvents.data() + static_cast<std::size_t>(track) * kMaxMidiEventsPerTrack;
         }
 
-        void pushMidiEvent(int track, const MidiBlockEvent& ev) noexcept
+        void pushMidiEvent(int track, const MidiBlockEvent& ev, bool isLive = false) noexcept
         {
             if (track < 0 || track >= kMaxTracks)
                 return;
@@ -396,10 +428,22 @@ private:
             trackMidiEventCount[idx] = count + 1;
 
             const std::uint8_t msgType = ev.status & 0xF0;
+            const std::uint8_t ch = ev.status & 0x0F;
             if (msgType == 0x90 && ev.data2 > 0)
             {
-                const std::uint8_t ch = ev.status & 0x0F;
                 trackActiveChannelsMask[idx] |= static_cast<std::uint16_t>(1u << ch);
+                (isLive ? liveActiveNotes : seqActiveNotes)[idx][ch].set(ev.data1 & 0x7F);
+            }
+            else if (msgType == 0x80 || (msgType == 0x90 && ev.data2 == 0))
+            {
+                (isLive ? liveActiveNotes : seqActiveNotes)[idx][ch].clear(ev.data1 & 0x7F);
+            }
+            else if (isLive && msgType == 0xB0 && ev.data1 == 64)
+            {
+                if (ev.data2 >= 64)
+                    liveSustainMask[idx] |= static_cast<std::uint16_t>(1u << ch);
+                else
+                    liveSustainMask[idx] &= static_cast<std::uint16_t>(~(1u << ch));
             }
         }
 

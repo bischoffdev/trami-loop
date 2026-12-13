@@ -519,25 +519,64 @@ void WaveEditorPanel::restartPreviewIfActive()
 
 void WaveEditorPanel::timerCallback()
 {
-    if (!isPreviewing_)
+    bool needTimer = false;
+
+    // Smooth auto-scroll when dragging a selection or selection edge past the zoomed viewport edges
+    if ((draggingSelection_ || draggingSelEdge_ >= 0) && zoom_ > 1.001 && !waveformRect_.isEmpty())
     {
-        stopTimer();
-        return;
+        needTimer = true;
+        const double leftMargin = static_cast<double>(waveformRect_.getX() + 10);
+        const double rightMargin = static_cast<double>(waveformRect_.getRight() - 10);
+        const double vis = 1.0 / std::max(1.0, zoom_);
+        double scrollDelta = 0.0;
+        if (lastDragMouseX_ < leftMargin)
+        {
+            const double over = std::min(120.0, leftMargin - lastDragMouseX_);
+            scrollDelta = -(over / 120.0) * vis * 0.045;
+        }
+        else if (lastDragMouseX_ > rightMargin)
+        {
+            const double over = std::min(120.0, lastDragMouseX_ - rightMargin);
+            scrollDelta = (over / 120.0) * vis * 0.045;
+        }
+
+        if (std::abs(scrollDelta) > 1e-9)
+        {
+            const double newScroll = std::clamp(scrollNorm_ + scrollDelta, 0.0, std::max(0.0, 1.0 - vis));
+            if (std::abs(newScroll - scrollNorm_) > 1e-9)
+            {
+                scrollNorm_ = newScroll;
+                const double cur = xToNorm(lastDragMouseX_);
+                selStartNorm_ = std::min(selAnchorNorm_, cur);
+                selEndNorm_ = std::max(selAnchorNorm_, cur);
+                if (draggingSelEdge_ >= 0)
+                    draggingSelEdge_ = (cur < selAnchorNorm_) ? 0 : 1;
+                repaint(waveformRect_);
+                repaint(scrollRect_);
+            }
+        }
     }
 
-    if (!engine_.sequencer().isPreviewActive())
+    if (isPreviewing_)
     {
-        isPreviewing_ = false;
-        stopTimer();
-        if (playBtn_ != nullptr)
-            playBtn_->setToggleState(false, juce::dontSendNotification);
-        repaint();
-        return;
+        if (!engine_.sequencer().isPreviewActive())
+        {
+            isPreviewing_ = false;
+            if (playBtn_ != nullptr)
+                playBtn_->setToggleState(false, juce::dontSendNotification);
+            repaint();
+        }
+        else
+        {
+            needTimer = true;
+            const double prog = std::clamp(engine_.sequencer().previewProgress(), 0.0, 1.0);
+            previewPlayheadNorm_ = previewStartNorm_ + prog * (previewEndNorm_ - previewStartNorm_);
+            repaint(waveformRect_);
+        }
     }
 
-    const double prog = std::clamp(engine_.sequencer().previewProgress(), 0.0, 1.0);
-    previewPlayheadNorm_ = previewStartNorm_ + prog * (previewEndNorm_ - previewStartNorm_);
-    repaint(waveformRect_);
+    if (!needTimer)
+        stopTimer();
 }
 
 void WaveEditorPanel::focusGained(FocusChangeType)
@@ -1133,6 +1172,27 @@ void WaveEditorPanel::extractSelectionToNewTrack()
     {
         song_.renamePatternTrack(patternId_, newTrackIdx, newSample.name);
         song_.setPatternTrackKind(patternId_, newTrackIdx, SampleKind::OneShot);
+
+        // Place a clip of the extracted selection on the new track at the main timeline playhead
+        double startStep = getTimelinePlayheadStep ? std::max(0.0, getTimelinePlayheadStep()) : 0.0;
+        if (const auto* pat = song_.findPattern(patternId_))
+        {
+            const double stepSec = (60.0 / std::max(20.0, song_.bpm())) / static_cast<double>(song_.stepsPerBeat());
+            const double clipSteps = (stepSec > 0.0 && newSample.durationSeconds > 0.0)
+                ? std::max(0.25, newSample.durationSeconds / stepSec)
+                : static_cast<double>(song_.stepsPerBeat());
+            const double neededEnd = startStep + clipSteps;
+            if (neededEnd > static_cast<double>(pat->lengthSteps()))
+            {
+                const int spb = std::max(1, song_.stepsPerBar());
+                const int neededBars = std::max(pat->lengthBars + 1,
+                                                static_cast<int>(std::ceil(neededEnd / static_cast<double>(spb))));
+                song_.setPatternLength(patternId_, neededBars);
+            }
+            if (const auto* updatedPat = song_.findPattern(patternId_))
+                startStep = std::clamp(startStep, 0.0, std::max(0.0, static_cast<double>(updatedPat->lengthSteps()) - 0.25));
+            song_.placeClip(patternId_, newTrackIdx, newSampleId, startStep, 0.0);
+        }
     }
 
     rebuildTrackSelector();
@@ -1268,12 +1328,12 @@ double WaveEditorPanel::normToX(double norm) const
     return x0 + ((norm - scrollNorm_) / vis) * w;
 }
 
-double WaveEditorPanel::xToNorm(int x) const
+double WaveEditorPanel::xToNorm(double x) const
 {
     const double x0 = static_cast<double>(waveformRect_.getX() + 4);
     const double w = static_cast<double>(std::max(1, waveformRect_.getWidth() - 8));
     const double vis = 1.0 / std::max(1.0, zoom_);
-    const double frac = (static_cast<double>(x) - x0) / w;
+    const double frac = (x - x0) / w;
     return std::clamp(scrollNorm_ + frac * vis, 0.0, 1.0);
 }
 
@@ -1325,7 +1385,7 @@ int WaveEditorPanel::hitTestSelectionEdge(juce::Point<int> pt) const
     const int sx1 = juce::roundToInt(normToX(selEndNorm_));
     const int d0 = std::abs(pt.x - sx0);
     const int d1 = std::abs(pt.x - sx1);
-    constexpr int kEdgeHitPx = 7;
+    constexpr int kEdgeHitPx = 9;
     if (d0 <= kEdgeHitPx && d1 <= kEdgeHitPx)
         return (d0 <= d1) ? 0 : 1;
     if (d0 <= kEdgeHitPx)
@@ -1341,24 +1401,82 @@ bool WaveEditorPanel::isInsideSelection(juce::Point<int> pt) const
         return false;
     const int sx0 = juce::roundToInt(normToX(selStartNorm_));
     const int sx1 = juce::roundToInt(normToX(selEndNorm_));
-    return pt.x > sx0 + 7 && pt.x < sx1 - 7;
+    return pt.x > sx0 + 9 && pt.x < sx1 - 9;
+}
+
+int WaveEditorPanel::selectionGainLineY() const
+{
+    const int y0 = waveformRect_.getY() + 18;
+    const int h = std::max(10, waveformRect_.getHeight() - 24);
+    const int baseY = y0 + std::clamp(h / 4, 14, 34);
+    if (!draggingSelGain_)
+        return baseY;
+    // Map +24 dB -> y0 + 10, 0 dB -> baseY, -48 dB -> y0 + h - 10
+    if (selGainDragDb_ >= 0.0)
+    {
+        const double t = std::clamp(selGainDragDb_ / 24.0, 0.0, 1.0);
+        return juce::roundToInt(static_cast<double>(baseY) - t * static_cast<double>(baseY - (y0 + 10)));
+    }
+    const double t = std::clamp(-selGainDragDb_ / 48.0, 0.0, 1.0);
+    return juce::roundToInt(static_cast<double>(baseY) + t * static_cast<double>((y0 + h - 10) - baseY));
+}
+
+juce::Rectangle<int> WaveEditorPanel::selectionGainHandleRect() const
+{
+    if (!hasSelection() || scope_ != Scope::TrackSample || waveformRect_.isEmpty())
+        return {};
+    const int x0 = waveformRect_.getX() + 4;
+    const int w = std::max(1, waveformRect_.getWidth() - 8);
+    const int sx0 = std::max(x0, juce::roundToInt(normToX(selStartNorm_)));
+    const int sx1 = std::min(x0 + w, juce::roundToInt(normToX(selEndNorm_)));
+    if (sx1 - sx0 < 16)
+        return {};
+    const int pillW = std::min(58, std::max(34, sx1 - sx0 - 6));
+    const int pillH = 18;
+    const int cx = (sx0 + sx1) / 2;
+    const int px = std::clamp(cx - pillW / 2, x0 + 2, std::max(x0 + 2, x0 + w - pillW - 2));
+    const int py = selectionGainLineY() - pillH / 2;
+    return {px, py, pillW, pillH};
+}
+
+bool WaveEditorPanel::hitTestSelectionGain(juce::Point<int> pt) const
+{
+    if (!hasSelection() || scope_ != Scope::TrackSample || !waveformRect_.contains(pt))
+        return false;
+    const auto pill = selectionGainHandleRect();
+    if (!pill.isEmpty() && pill.expanded(3, 3).contains(pt))
+        return true;
+    const int sx0 = juce::roundToInt(normToX(selStartNorm_));
+    const int sx1 = juce::roundToInt(normToX(selEndNorm_));
+    if (pt.x > sx0 + 9 && pt.x < sx1 - 9)
+    {
+        const int lineY = selectionGainLineY();
+        if (std::abs(pt.y - lineY) <= 5)
+            return true;
+    }
+    return false;
 }
 
 void WaveEditorPanel::mouseMove(const juce::MouseEvent& e)
 {
     const auto pt = e.getPosition();
     const int selEdge = hitTestSelectionEdge(pt);
-    const int markerIdx = (selEdge < 0) ? hitTestMarker(pt) : -1;
-    const bool insideSel = (selEdge < 0 && markerIdx < 0) && isInsideSelection(pt);
+    const bool selGain = (selEdge < 0) && hitTestSelectionGain(pt);
+    const int markerIdx = (selEdge < 0 && !selGain) ? hitTestMarker(pt) : -1;
+    const bool insideSel = (selEdge < 0 && !selGain && markerIdx < 0) && isInsideSelection(pt);
 
     const bool visualChanged = (selEdge != hoveredSelEdge_) ||
+                               (selGain != hoveredSelGain_) ||
                                (markerIdx != hoveredMarkerIdx_) ||
                                (insideSel != hoveredInsideSel_);
     hoveredSelEdge_ = selEdge;
+    hoveredSelGain_ = selGain;
     hoveredMarkerIdx_ = markerIdx;
     hoveredInsideSel_ = insideSel;
 
     if (waveformRect_.contains(pt) && pt.y <= waveformRect_.getY() + 15)
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    else if (selGain)
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     else if (selEdge >= 0 || markerIdx >= 0)
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
@@ -1368,7 +1486,7 @@ void WaveEditorPanel::mouseMove(const juce::MouseEvent& e)
         setMouseCursor(juce::MouseCursor::NormalCursor);
 
     if (visualChanged)
-        repaint();
+        repaint(waveformRect_);
 }
 
 void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
@@ -1399,7 +1517,7 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
                 hoveredMarkerIdx_ = -1;
                 if (onChanged_)
                     onChanged_();
-                repaint();
+                repaint(waveformRect_);
             }
         }
         else if (hasSelection())
@@ -1409,7 +1527,7 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
             hoveredSelEdge_ = -1;
             hoveredInsideSel_ = false;
             syncControlsFromModel();
-            repaint();
+            repaint(waveformRect_);
         }
         return;
     }
@@ -1421,7 +1539,7 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
         draggingRulerZoom_ = false;
         rulerDragStartY_ = e.y;
         rulerDragStartZoom_ = zoom_;
-        rulerDragAnchorNorm_ = xToNorm(e.x);
+        rulerDragAnchorNorm_ = xToNorm(static_cast<double>(e.position.x));
         playheadNorm_ = rulerDragAnchorNorm_;
         if (isPreviewing_)
             startPreviewFrom(playheadNorm_);
@@ -1430,15 +1548,60 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 1. Drag left or right border of marked selection region
+    // 1. Shift+click / Shift+drag: extend existing selection (anchoring the farther edge)
+    //    or create a selection from the current playhead to the clicked point, and keep dragging smoothly.
+    if (e.mods.isShiftDown())
+    {
+        const double clickNorm = xToNorm(static_cast<double>(e.position.x));
+        if (hasSelection())
+        {
+            const double distStart = std::abs(clickNorm - selStartNorm_);
+            const double distEnd = std::abs(clickNorm - selEndNorm_);
+            selAnchorNorm_ = (distStart >= distEnd) ? selStartNorm_ : selEndNorm_;
+        }
+        else
+        {
+            selAnchorNorm_ = std::clamp(playheadNorm_, 0.0, 1.0);
+        }
+        const bool hadSel = hasSelection();
+        selStartNorm_ = std::min(selAnchorNorm_, clickNorm);
+        selEndNorm_ = std::max(selAnchorNorm_, clickNorm);
+        draggingSelection_ = true;
+        lastDragMouseX_ = static_cast<double>(e.position.x);
+        setMouseCursor(juce::MouseCursor::IBeamCursor);
+        if (zoom_ > 1.001 && !isTimerRunning())
+            startTimerHz(60);
+        if (hasSelection() != hadSel)
+            syncControlsFromModel();
+        repaint(waveformRect_);
+        return;
+    }
+
+    // 2. Drag left or right border of marked selection region
     if (selEdge >= 0)
     {
         draggingSelEdge_ = selEdge;
         selAnchorNorm_ = (selEdge == 0) ? selEndNorm_ : selStartNorm_;
+        lastDragMouseX_ = static_cast<double>(e.position.x);
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        if (zoom_ > 1.001 && !isTimerRunning())
+            startTimerHz(60);
+        repaint(waveformRect_);
         return;
     }
 
-    // 2. Drag stretch marker
+    // 2b. Drag selection volume handle or gain line directly (zero deadzone)
+    if (hitTestSelectionGain(e.getPosition()))
+    {
+        draggingSelGain_ = true;
+        selGainDragStartY_ = e.y;
+        selGainDragDb_ = 0.0;
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        repaint(waveformRect_);
+        return;
+    }
+
+    // 3. Drag stretch marker
     if (idx >= 0)
     {
         draggingMarkerIdx_ = idx;
@@ -1446,36 +1609,46 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 3. Click inside marked selection: horizontal drag starts a new selection,
+    // 4. Click inside marked selection: horizontal drag starts a new selection,
     //    vertical drag adjusts selection gain, simple click clears selection & moves playhead
     if (isInsideSelection(e.getPosition()))
     {
         pendingInsideSelDrag_ = true;
-        insideSelDragStartX_ = e.x;
+        insideSelDragStartX_ = static_cast<double>(e.position.x);
         selGainDragStartY_ = e.y;
         selGainDragDb_ = 0.0;
-        selAnchorNorm_ = xToNorm(e.x);
+        selAnchorNorm_ = xToNorm(static_cast<double>(e.position.x));
+        lastDragMouseX_ = static_cast<double>(e.position.x);
         return;
     }
 
-    // 4. Begin new waveform region selection
+    // 5. Begin new waveform region selection
+    const bool hadSel = hasSelection();
     draggingSelection_ = true;
-    selAnchorNorm_ = xToNorm(e.x);
+    selAnchorNorm_ = xToNorm(static_cast<double>(e.position.x));
     selStartNorm_ = selAnchorNorm_;
     selEndNorm_ = selAnchorNorm_;
-    syncControlsFromModel();
-    repaint();
+    lastDragMouseX_ = static_cast<double>(e.position.x);
+    setMouseCursor(juce::MouseCursor::IBeamCursor);
+    if (zoom_ > 1.001 && !isTimerRunning())
+        startTimerHz(60);
+    if (hasSelection() != hadSel)
+        syncControlsFromModel();
+    repaint(waveformRect_);
 }
 
 void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
 {
+    lastDragMouseX_ = static_cast<double>(e.position.x);
+
     if (draggingScroll_)
     {
         const double vis = 1.0 / std::max(1.0, zoom_);
         const int w = std::max(1, scrollRect_.getWidth());
         const double deltaNorm = static_cast<double>(e.x - scrollDragStartX_) / static_cast<double>(w);
         scrollNorm_ = std::clamp(scrollDragStartNorm_ + deltaNorm, 0.0, std::max(0.0, 1.0 - vis));
-        repaint();
+        repaint(waveformRect_);
+        repaint(scrollRect_);
         return;
     }
 
@@ -1496,11 +1669,12 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
                 static_cast<double>(e.x - waveformRect_.getX()) / static_cast<double>(std::max(1, waveformRect_.getWidth())),
                 0.0, 1.0);
             scrollNorm_ = std::clamp(rulerDragAnchorNorm_ - fracInView * vis, 0.0, std::max(0.0, 1.0 - vis));
-            repaint();
+            repaint(waveformRect_);
+            repaint(scrollRect_);
             return;
         }
 
-        playheadNorm_ = xToNorm(e.x);
+        playheadNorm_ = xToNorm(static_cast<double>(e.position.x));
         if (isPreviewing_)
             startPreviewFrom(playheadNorm_);
         else
@@ -1510,23 +1684,23 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
 
     if (draggingSelEdge_ >= 0)
     {
-        const double cur = xToNorm(e.x);
+        const double cur = xToNorm(static_cast<double>(e.position.x));
         selStartNorm_ = std::min(selAnchorNorm_, cur);
         selEndNorm_ = std::max(selAnchorNorm_, cur);
-        syncControlsFromModel();
-        repaint();
+        draggingSelEdge_ = (cur < selAnchorNorm_) ? 0 : 1;
+        repaint(waveformRect_);
         return;
     }
 
     if (pendingInsideSelDrag_)
     {
-        const int dx = std::abs(e.x - insideSelDragStartX_);
-        const int dy = std::abs(e.y - selGainDragStartY_);
-        if (dx < 4 && dy < 4)
+        const double dx = std::abs(static_cast<double>(e.position.x) - insideSelDragStartX_);
+        const double dy = std::abs(static_cast<double>(e.y - selGainDragStartY_));
+        if (dx < 3.0 && dy < 6.0)
             return;
 
         pendingInsideSelDrag_ = false;
-        if (static_cast<double>(dy) > static_cast<double>(dx) * 1.35)
+        if (dy >= 8.0 && dy > dx * 1.8)
         {
             draggingSelGain_ = true;
             setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
@@ -1534,9 +1708,14 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
         else
         {
             draggingSelection_ = true;
-            selStartNorm_ = selAnchorNorm_;
-            selEndNorm_ = selAnchorNorm_;
+            const double cur = xToNorm(static_cast<double>(e.position.x));
+            selStartNorm_ = std::min(selAnchorNorm_, cur);
+            selEndNorm_ = std::max(selAnchorNorm_, cur);
             setMouseCursor(juce::MouseCursor::IBeamCursor);
+            if (zoom_ > 1.001 && !isTimerRunning())
+                startTimerHz(60);
+            repaint(waveformRect_);
+            return;
         }
     }
 
@@ -1548,7 +1727,7 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
         if (std::abs(db) < 0.2)
             db = 0.0;
         selGainDragDb_ = db;
-        repaint();
+        repaint(waveformRect_);
         return;
     }
 
@@ -1565,19 +1744,21 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
             pushedUndoForMarkerDrag_ = true;
         }
 
-        const double norm = std::clamp(xToNorm(e.x), 0.005, 0.995);
+        const double norm = std::clamp(xToNorm(static_cast<double>(e.position.x)), 0.005, 0.995);
         s->stretchMarkers[static_cast<std::size_t>(draggingMarkerIdx_)] = norm;
-        repaint();
+        repaint(waveformRect_);
         return;
     }
 
     if (draggingSelection_)
     {
-        const double cur = xToNorm(e.x);
+        const bool hadSel = hasSelection();
+        const double cur = xToNorm(static_cast<double>(e.position.x));
         selStartNorm_ = std::min(selAnchorNorm_, cur);
         selEndNorm_ = std::max(selAnchorNorm_, cur);
-        syncControlsFromModel();
-        repaint();
+        if (hasSelection() != hadSel)
+            syncControlsFromModel();
+        repaint(waveformRect_);
     }
 }
 
@@ -1586,10 +1767,14 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
     draggingScroll_ = false;
     draggingPlayhead_ = false;
     draggingRulerZoom_ = false;
+    auto isMeaningfulSelection = [this]() {
+        return hasSelection() && (normToX(selEndNorm_) - normToX(selStartNorm_) >= 2.0);
+    };
+
     if (draggingSelEdge_ >= 0)
     {
         draggingSelEdge_ = -1;
-        if (!hasSelection())
+        if (!isMeaningfulSelection())
         {
             selStartNorm_ = 0.0;
             selEndNorm_ = 0.0;
@@ -1601,7 +1786,7 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
                 startPreviewFrom(playheadNorm_);
         }
         syncControlsFromModel();
-        repaint();
+        repaint(waveformRect_);
     }
     if (pendingInsideSelDrag_)
     {
@@ -1614,7 +1799,7 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
         if (isPreviewing_)
             startPreviewFrom(playheadNorm_);
         syncControlsFromModel();
-        repaint();
+        repaint(waveformRect_);
     }
     if (draggingSelGain_)
     {
@@ -1625,16 +1810,16 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
         if (dbToApply <= -47.9 || std::abs(dbToApply) >= 0.05)
             applySampleGainDb(dbToApply);
         else
-            repaint();
+            repaint(waveformRect_);
     }
     if (draggingSelection_)
     {
         draggingSelection_ = false;
-        if (!hasSelection())
+        if (!isMeaningfulSelection())
         {
             selStartNorm_ = 0.0;
             selEndNorm_ = 0.0;
-            // A simple click on the waveform sets the wave playhead
+            // A simple click on the waveform sets the wave playhead (also serves as Shift+click anchor)
             playheadNorm_ = std::clamp(selAnchorNorm_, 0.0, 1.0);
             if (isPreviewing_)
                 startPreviewFrom(playheadNorm_);
@@ -1646,8 +1831,10 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
                 startPreviewFrom(playheadNorm_);
         }
         syncControlsFromModel();
-        repaint();
+        repaint(waveformRect_);
     }
+    if (!isPreviewing_ && isTimerRunning())
+        stopTimer();
     if (draggingMarkerIdx_ >= 0)
     {
         if (pushedUndoForMarkerDrag_)
@@ -1659,7 +1846,7 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
         }
         draggingMarkerIdx_ = -1;
         pushedUndoForMarkerDrag_ = false;
-        repaint();
+        repaint(waveformRect_);
     }
 }
 
@@ -1713,6 +1900,59 @@ void WaveEditorPanel::mouseMagnify(const juce::MouseEvent& e, float scaleFactor)
 {
     if (waveformRect_.contains(e.getPosition()) && scaleFactor > 0.01f)
         setZoom(zoom_ * static_cast<double>(scaleFactor), xToNorm(e.x));
+}
+
+void WaveEditorPanel::ensureWaveCache(const AudioData* raw, int w, double viewStart, double viewSpan)
+{
+    if (raw == nullptr || raw->numFrames() <= 0 || w <= 0)
+    {
+        waveCacheMinMax_.clear();
+        waveCacheAudioPtr_ = nullptr;
+        waveCacheWidth_ = 0;
+        return;
+    }
+
+    const bool valid = (waveCacheSampleId_ == sampleId_) &&
+                       (waveCacheAudioPtr_ == raw) &&
+                       (waveCacheWidth_ == w) &&
+                       (std::abs(waveCacheViewStart_ - viewStart) < 1e-12) &&
+                       (std::abs(waveCacheViewSpan_ - viewSpan) < 1e-12) &&
+                       (static_cast<int>(waveCacheMinMax_.size()) == w);
+    if (valid)
+        return;
+
+    waveCacheSampleId_ = sampleId_;
+    waveCacheAudioPtr_ = raw;
+    waveCacheWidth_ = w;
+    waveCacheViewStart_ = viewStart;
+    waveCacheViewSpan_ = viewSpan;
+    waveCacheMinMax_.resize(static_cast<std::size_t>(w));
+
+    const float* audioL = raw->left();
+    const float* audioR = raw->right();
+    const std::int64_t totalFrames = raw->numFrames();
+
+    for (int px = 0; px < w; ++px)
+    {
+        const double n0 = viewStart + (static_cast<double>(px) / static_cast<double>(w)) * viewSpan;
+        const double n1 = viewStart + (static_cast<double>(px + 1) / static_cast<double>(w)) * viewSpan;
+        const std::int64_t f0 = std::clamp<std::int64_t>(static_cast<std::int64_t>(n0 * static_cast<double>(totalFrames)), 0, totalFrames);
+        const std::int64_t f1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(n1 * static_cast<double>(totalFrames)), f0, totalFrames);
+
+        float minV = 0.0f;
+        float maxV = 0.0f;
+        if (f1 > f0)
+        {
+            const std::int64_t step = std::max<std::int64_t>(1, (f1 - f0) / 16);
+            for (std::int64_t f = f0; f < f1; f += step)
+            {
+                const float v = 0.5f * (audioL[f] + audioR[f]);
+                minV = std::min(minV, v);
+                maxV = std::max(maxV, v);
+            }
+        }
+        waveCacheMinMax_[static_cast<std::size_t>(px)] = {minV, maxV};
+    }
 }
 
 void WaveEditorPanel::paint(juce::Graphics& g)
@@ -1818,22 +2058,22 @@ void WaveEditorPanel::paint(juce::Graphics& g)
 
             g.setColour(leftHot ? Palette::ink() : Palette::accent.withAlpha(0.92f));
             g.fillRect(sx0 - (leftHot ? 1 : 0), y0, leftHot ? 3 : 2, h);
-            if (leftHot)
-                g.fillRoundedRectangle(static_cast<float>(sx0 - 3), static_cast<float>(y0 + h / 2 - 12), 7.0f, 24.0f, 2.0f);
+            g.fillRoundedRectangle(static_cast<float>(sx0 - (leftHot ? 3 : 2)),
+                                   static_cast<float>(y0 + h / 2 - 12),
+                                   leftHot ? 7.0f : 5.0f, 24.0f, 2.0f);
 
             g.setColour(rightHot ? Palette::ink() : Palette::accent.withAlpha(0.92f));
             g.fillRect(sx1 - (rightHot ? 1 : 0), y0, rightHot ? 3 : 2, h);
-            if (rightHot)
-                g.fillRoundedRectangle(static_cast<float>(sx1 - 3), static_cast<float>(y0 + h / 2 - 12), 7.0f, 24.0f, 2.0f);
+            g.fillRoundedRectangle(static_cast<float>(sx1 - (rightHot ? 3 : 2)),
+                                   static_cast<float>(y0 + h / 2 - 12),
+                                   rightHot ? 7.0f : 5.0f, 24.0f, 2.0f);
         }
     }
 
-    // Waveform
+    // Waveform (rendered from cached per-column peaks for 60/120fps selection & edge dragging)
     if (raw != nullptr && raw->numFrames() > 0)
     {
-        const float* audioL = raw->left();
-        const float* audioR = raw->right();
-        const std::int64_t totalFrames = raw->numFrames();
+        ensureWaveCache(raw.get(), w, viewStart, viewSpan);
         const float maxAmp = static_cast<float>(h) * 0.46f;
         const float clipGainVis = (scope_ == Scope::SelectedClip && findSelectedClip() != nullptr)
             ? findSelectedClip()->gain
@@ -1846,53 +2086,57 @@ void WaveEditorPanel::paint(juce::Graphics& g)
         g.drawHorizontalLine(static_cast<int>(cy), static_cast<float>(x0), static_cast<float>(x0 + w));
 
         g.setColour(scope_ == Scope::SelectedClip ? juce::Colour(0xff38bdf8) : Palette::accent.brighter(0.2f));
-        for (int px = 0; px < w; ++px)
+        const int cachedW = static_cast<int>(waveCacheMinMax_.size());
+        for (int px = 0; px < w && px < cachedW; ++px)
         {
             const double n0 = viewStart + (static_cast<double>(px) / static_cast<double>(w)) * viewSpan;
             const double n1 = viewStart + (static_cast<double>(px + 1) / static_cast<double>(w)) * viewSpan;
-            const std::int64_t f0 = std::clamp<std::int64_t>(static_cast<std::int64_t>(n0 * static_cast<double>(totalFrames)), 0, totalFrames);
-            const std::int64_t f1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(n1 * static_cast<double>(totalFrames)), f0, totalFrames);
-
             const bool inSel = draggingSelGain_ && hasSelection() && n1 > selStartNorm_ && n0 < selEndNorm_;
             const float totalGainVis = clipGainVis * (inSel ? liveSelGainVis : 1.0f) * verticalZoom_;
 
-            float minV = 0.0f;
-            float maxV = 0.0f;
-            if (f1 > f0)
-            {
-                const std::int64_t step = std::max<std::int64_t>(1, (f1 - f0) / 16);
-                for (std::int64_t f = f0; f < f1; f += step)
-                {
-                    const float v = std::clamp(0.5f * (audioL[f] + audioR[f]) * totalGainVis, -1.0f, 1.0f);
-                    minV = std::min(minV, v);
-                    maxV = std::max(maxV, v);
-                }
-            }
+            const auto [rawMin, rawMax] = waveCacheMinMax_[static_cast<std::size_t>(px)];
+            const float minV = std::clamp(rawMin * totalGainVis, -1.0f, 1.0f);
+            const float maxV = std::clamp(rawMax * totalGainVis, -1.0f, 1.0f);
             const float y1 = cy - maxV * maxAmp;
             const float y2 = cy - minV * maxAmp;
             g.drawVerticalLine(x0 + px, std::min(y1, y2), std::max(y1, y2) + 1.0f);
         }
 
-        // Live gain badge while dragging volume up/down on a marked region
-        if (draggingSelGain_ && hasSelection())
+        // Direct draggable volume line + handle on active selection (Track Sample scope)
+        if (hasSelection() && scope_ == Scope::TrackSample)
         {
             const int sx0 = std::max(x0, juce::roundToInt(normToX(selStartNorm_)));
             const int sx1 = std::min(x0 + w, juce::roundToInt(normToX(selEndNorm_)));
-            const juce::String dbText = (selGainDragDb_ <= -47.9)
-                ? juce::String("-inf dB")
-                : juce::String::formatted("%+.1f dB", selGainDragDb_);
-            const int badgeW = 72;
-            const int badgeH = 22;
-            const int bx = std::clamp((sx0 + sx1) / 2 - badgeW / 2, x0 + 4, std::max(x0 + 4, x0 + w - badgeW - 4));
-            const int by = y0 + 18;
-            const juce::Rectangle<int> badge(bx, by, badgeW, badgeH);
-            g.setColour(juce::Colours::black.withAlpha(0.82f));
-            g.fillRoundedRectangle(badge.toFloat(), 4.0f);
-            g.setColour(Palette::accent);
-            g.drawRoundedRectangle(badge.toFloat(), 4.0f, 1.0f);
-            g.setColour(juce::Colours::white);
-            g.setFont(Typography::body(true));
-            g.drawText(dbText, badge, juce::Justification::centred);
+            if (sx1 - sx0 >= 16)
+            {
+                const int lineY = selectionGainLineY();
+                const bool hot = hoveredSelGain_ || draggingSelGain_;
+                const juce::Colour lineCol = hot ? juce::Colour(0xfffbbf24) : juce::Colour(0xfff59e0b).withAlpha(0.75f);
+
+                // Horizontal gain line across selection
+                g.setColour(lineCol);
+                g.drawLine(static_cast<float>(sx0 + 2), static_cast<float>(lineY),
+                           static_cast<float>(sx1 - 2), static_cast<float>(lineY),
+                           hot ? 2.0f : 1.25f);
+
+                // Draggable dB pill handle centered on the gain line
+                const auto pill = selectionGainHandleRect();
+                if (!pill.isEmpty())
+                {
+                    const juce::String dbText = draggingSelGain_
+                        ? ((selGainDragDb_ <= -47.9)
+                               ? juce::String("-inf")
+                               : juce::String::formatted("%+.1f dB", selGainDragDb_))
+                        : juce::String("0.0 dB");
+                    g.setColour(hot ? Palette::tone(0xff181b22).withAlpha(0.95f) : Palette::tone(0xff14171d).withAlpha(0.84f));
+                    g.fillRoundedRectangle(pill.toFloat(), 4.0f);
+                    g.setColour(lineCol);
+                    g.drawRoundedRectangle(pill.toFloat(), 4.0f, hot ? 1.4f : 1.0f);
+                    g.setColour(hot ? juce::Colours::white : Palette::ink().withAlpha(0.9f));
+                    g.setFont(Typography::bold(9.5f));
+                    g.drawText(dbText, pill, juce::Justification::centred, false);
+                }
+            }
         }
     }
     else

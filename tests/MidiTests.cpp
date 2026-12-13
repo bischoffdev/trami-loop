@@ -679,3 +679,112 @@ TEST_CASE("MidiRemoteMapper handles MMC SysEx, MIDI Learn, button releases, cont
         REQUIRE(parsed == act);
     }
 }
+
+TEST_CASE("Multi-channel shared MIDI instrument never leaves stuck notes on channel switch or live edit")
+{
+    Song song;
+    song.setBpm(120.0);
+    const PatternId pat = song.addPattern("KontaktMulti", 2);
+    const int ch1Track = song.addMidiTrackToPattern(pat, "Kontakt Ch1");
+    REQUIRE(ch1Track >= 0);
+
+    PluginSlot kontakt;
+    kontakt.name = "Kontakt 8";
+    kontakt.identifierString = "VST3-Kontakt8";
+    REQUIRE(song.setTrackInstrument(pat, ch1Track, kontakt));
+    REQUIRE(song.setTrackMidiOutputChannel(pat, ch1Track, 1));
+
+    const int ch2Track = song.duplicateTrackInPattern(pat, ch1Track, true);
+    const int ch3Track = song.duplicateTrackInPattern(pat, ch2Track, true);
+    REQUIRE(ch2Track >= 0);
+    REQUIRE(ch3Track >= 0);
+    REQUIRE(song.setTrackMidiOutputChannel(pat, ch2Track, 2));
+    REQUIRE(song.setTrackMidiOutputChannel(pat, ch3Track, 3));
+
+    // Place a long sequenced note on Ch 2 and Ch 3
+    const auto clip2 = song.placeMidiClip(pat, ch2Track, 0.0, 16.0);
+    const auto clip3 = song.placeMidiClip(pat, ch3Track, 0.0, 16.0);
+    REQUIRE(clip2.has_value());
+    REQUIRE(clip3.has_value());
+    song.setClipMidiNotes(pat, *clip2, {{64, 100, 1, 0.0, 16.0}});
+    song.setClipMidiNotes(pat, *clip3, {{67, 100, 1, 0.0, 16.0}});
+
+    SampleBank emptyBank;
+    SnapshotExchange exchange;
+    Sequencer seq(exchange, 48000.0);
+    MidiInputQueue liveQueue;
+    seq.setMidiInputQueue(&liveQueue);
+
+    struct CaptureProc : AudioPluginProcessor
+    {
+        int hostTrack = 0;
+        std::vector<MidiBlockEvent> hostEvents;
+        void processClip(std::uint32_t, float*, float*, int) noexcept override {}
+        void processTrack(int, float*, float*, int) noexcept override {}
+        void processMidiTrack(int trackIndex, const MidiBlockEvent* events, int numEvents,
+                              float*, float*, int) noexcept override
+        {
+            if (trackIndex == hostTrack && events != nullptr)
+                for (int i = 0; i < numEvents; ++i)
+                    hostEvents.push_back(events[i]);
+        }
+        void processBus(int, float*, float*, int) noexcept override {}
+        void processMaster(float*, float*, int) noexcept override {}
+    } proc;
+    proc.hostTrack = ch1Track;
+    seq.setPluginProcessor(&proc);
+
+    // Publish initial snapshot
+    exchange.publish(SnapshotBuilder::buildPattern(song, pat, emptyBank, 48000.0));
+    std::vector<float> bufL(512, 0.0f), bufR(512, 0.0f);
+
+    // 1. Live note held on Ch 1, then user switches selected track to Ch 2 BEFORE releasing key:
+    //    NoteOff MUST still be sent to Ch 1 (status 0x80) so Ch 1 never sticks!
+    seq.setSelectedTrack(ch1Track);
+    liveQueue.push({0x90, 60, 100, -1});
+    seq.process(bufL.data(), bufR.data(), 512);
+
+    seq.setSelectedTrack(ch2Track);
+    liveQueue.push({0x80, 60, 0, -1});
+    seq.process(bufL.data(), bufR.data(), 512);
+
+    bool sawCh1NoteOn = false;
+    bool sawCh1NoteOff = false;
+    for (const auto& e : proc.hostEvents)
+    {
+        if (e.status == 0x90 && e.data1 == 60 && e.data2 > 0) sawCh1NoteOn = true;
+        if (e.status == 0x80 && e.data1 == 60) sawCh1NoteOff = true;
+    }
+    REQUIRE(sawCh1NoteOn);
+    REQUIRE(sawCh1NoteOff);
+
+    // 2. Start playback so Ch 2 (note 64) and Ch 3 (note 67) start sounding, then delete Ch 2's clip mid-playback:
+    //    Snapshot swap MUST immediately emit NoteOff on Ch 2 (status 0x81, note 64) while leaving Ch 3 ringing!
+    proc.hostEvents.clear();
+    seq.requestPlaying(true);
+    seq.process(bufL.data(), bufR.data(), 512);
+
+    bool sawCh2On = false, sawCh3On = false;
+    for (const auto& e : proc.hostEvents)
+    {
+        if (e.status == 0x91 && e.data1 == 64 && e.data2 > 0) sawCh2On = true;
+        if (e.status == 0x92 && e.data1 == 67 && e.data2 > 0) sawCh3On = true;
+    }
+    REQUIRE(sawCh2On);
+    REQUIRE(sawCh3On);
+
+    proc.hostEvents.clear();
+    song.removeClip(pat, *clip2);
+    exchange.publish(SnapshotBuilder::buildPattern(song, pat, emptyBank, 48000.0));
+    seq.process(bufL.data(), bufR.data(), 512);
+
+    bool sawCh2OrphanOff = false;
+    bool sawCh3PrematureOff = false;
+    for (const auto& e : proc.hostEvents)
+    {
+        if (e.status == 0x81 && e.data1 == 64) sawCh2OrphanOff = true;
+        if (e.status == 0x82 && e.data1 == 67) sawCh3PrematureOff = true;
+    }
+    REQUIRE(sawCh2OrphanOff);
+    REQUIRE_FALSE(sawCh3PrematureOff);
+}

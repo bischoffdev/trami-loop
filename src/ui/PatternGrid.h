@@ -281,7 +281,7 @@ class PatternGrid : public juce::Component,
     juce::Rectangle<int> clipBounds(int track, double step, double lengthSteps) const;
     std::pair<int, int> pointToTrackAndStep(juce::Point<int> pt) const;
     const Clip* findClipAt(juce::Point<int> pt) const;
-    DragMode hitTestResize(juce::Point<int> pt) const;
+    DragMode hitTestResize(juce::Point<int> pt, const Clip* targetClip = nullptr) const;
     int hitTestMarkerInRuler(juce::Point<int> pt) const noexcept;
     juce::Colour sampleColour(SampleId id) const;
 

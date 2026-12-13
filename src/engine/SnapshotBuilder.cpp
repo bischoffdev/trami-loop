@@ -248,7 +248,8 @@ std::unique_ptr<PlaybackSnapshot> SnapshotBuilder::buildPattern(const Song& song
                     const double absStartStep = startStep + std::max(0.0, relStart);
                     const double absEndStep = std::min(startStep + relEnd, clipEndStep);
                     const std::int64_t onSample = timing.stepToSample(absStartStep);
-                    std::int64_t offSample = std::min(timing.stepToSample(absEndStep), clipEndSample);
+                    const std::int64_t maxOffSample = std::max<std::int64_t>(1, patternEndSample - 1);
+                    std::int64_t offSample = std::min({timing.stepToSample(absEndStep), clipEndSample, maxOffSample});
                     if (offSample <= onSample)
                         offSample = std::min(onSample + 1, patternEndSample);
                     if (onSample >= patternEndSample || offSample <= onSample)

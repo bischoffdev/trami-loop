@@ -493,17 +493,18 @@ const Clip* PatternGrid::findClipAt(juce::Point<int> pt) const
     if (hits.size() == 1)
         return hits.front();
 
-    // If more than 1 clip is at this point and one is already selected, cycle to the next one underneath
-    for (std::size_t i = 0; i < hits.size(); ++i)
+    // Keep an already-selected clip under the cursor as the active drag target so dragging
+    // a selected overlapping clip moves it instead of cycling to the clip underneath.
+    for (const Clip* h : hits)
     {
-        if (isClipSelected(hits[i]->id))
-            return hits[(i + 1) % hits.size()];
+        if (isClipSelected(h->id))
+            return h;
     }
 
     return hits.front();
 }
 
-PatternGrid::DragMode PatternGrid::hitTestResize(juce::Point<int> pt) const
+PatternGrid::DragMode PatternGrid::hitTestResize(juce::Point<int> pt, const Clip* targetClip) const
 {
     if (pt.y < kRulerHeight)
         return DragMode::None;
@@ -513,50 +514,52 @@ PatternGrid::DragMode PatternGrid::hitTestResize(juce::Point<int> pt) const
     if (!pat || trackIdx < 0 || trackIdx >= static_cast<int>(pat->tracks.size()))
         return DragMode::None;
 
+    const Clip* c = (targetClip != nullptr) ? targetClip : findClipAt(pt);
+    if (c == nullptr)
+        return DragMode::None;
+
     const int patSteps = pat->lengthSteps();
-    const auto& track = pat->tracks[static_cast<std::size_t>(trackIdx)];
-    for (auto it = track.clips.rbegin(); it != track.clips.rend(); ++it)
+    if (c->startStep >= patSteps)
+        return DragMode::None;
+
+    const double span = std::min(clipSpan(*c, trackIdx), static_cast<double>(patSteps) - c->startStep);
+    const auto b = clipBounds(trackIdx, c->startStep, span).reduced(2, 3);
+    if (!b.contains(pt))
+        return DragMode::Move;
+
+    // 1. Left / Right edge resize (trim & horizontal loop rollout)
+    const int edgeMargin = std::clamp(b.getWidth() / 5, 3, 8);
+    if (pt.x <= b.getX() + edgeMargin)
+        return DragMode::ResizeLeft;
+    if (pt.x >= b.getRight() - edgeMargin)
+        return DragMode::ResizeRight;
+
+    // 2. Top handles: Fade In / Fade Out & Volume Gain line (audio clips only, disabled when multi-point volume envelope is active)
+    if (!c->isMidi() && c->volumeEnvelope.empty())
     {
-        if (it->startStep >= patSteps)
-            continue;
-        const double span = std::min(clipSpan(*it, trackIdx), static_cast<double>(patSteps) - it->startStep);
-        auto b = clipBounds(trackIdx, it->startStep, span).reduced(2, 3);
-        if (!b.contains(pt))
-            continue;
-
-        // 1. Left / Right edge resize (trim & horizontal loop rollout)
-        const int edgeMargin = std::clamp(b.getWidth() / 4, 4, 10);
-        if (pt.x <= b.getX() + edgeMargin)
-            return DragMode::ResizeLeft;
-        if (pt.x >= b.getRight() - edgeMargin)
-            return DragMode::ResizeRight;
-
-        // 2. Top handles: Fade In / Fade Out & Volume Gain line (audio clips only, disabled when multi-point volume envelope is active)
-        if (!it->isMidi() && it->volumeEnvelope.empty())
+        if (pt.y <= b.getY() + 14)
         {
-            if (pt.y <= b.getY() + 14)
-            {
-                const int fadeInPx = juce::roundToInt(it->fadeInSteps * static_cast<float>(stepWidth_));
-                if (std::abs(pt.x - (b.getX() + fadeInPx)) <= 8 || (fadeInPx == 0 && pt.x <= b.getX() + 12))
-                    return DragMode::FadeIn;
+            const int fadeInPx = juce::roundToInt(c->fadeInSteps * static_cast<float>(stepWidth_));
+            if (std::abs(pt.x - (b.getX() + fadeInPx)) <= 8 || (fadeInPx == 0 && pt.x <= b.getX() + 12))
+                return DragMode::FadeIn;
 
-                const int fadeOutPx = juce::roundToInt(it->fadeOutSteps * static_cast<float>(stepWidth_));
-                if (std::abs(pt.x - (b.getRight() - fadeOutPx)) <= 8 || (fadeOutPx == 0 && pt.x >= b.getRight() - 12))
-                    return DragMode::FadeOut;
-            }
-
-            // 3. Volume Gain line and center handle (inside wave area, above bottom bar)
-            const auto wb = clipWaveBounds(b);
-            const float gainNorm = std::clamp(it->gain, 0.0f, 2.0f) * 0.5f;
-            const float gainY = static_cast<float>(wb.getY()) + static_cast<float>(wb.getHeight()) * (1.0f - gainNorm);
-            if (std::abs(static_cast<float>(pt.y) - gainY) <= 6.0f && pt.x > wb.getX() + 8 && pt.x < wb.getRight() - 8)
-                return DragMode::Gain;
+            const int fadeOutPx = juce::roundToInt(c->fadeOutSteps * static_cast<float>(stepWidth_));
+            if (std::abs(pt.x - (b.getRight() - fadeOutPx)) <= 8 || (fadeOutPx == 0 && pt.x >= b.getRight() - 12))
+                return DragMode::FadeOut;
         }
 
-        return DragMode::Move;
+        // 3. Volume Gain line and center handle (only when clip is wide enough to leave room for Move)
+        if (b.getWidth() >= 48)
+        {
+            const auto wb = clipWaveBounds(b);
+            const float gainNorm = std::clamp(c->gain, 0.0f, 2.0f) * 0.5f;
+            const float gainY = static_cast<float>(wb.getY()) + static_cast<float>(wb.getHeight()) * (1.0f - gainNorm);
+            if (std::abs(static_cast<float>(pt.y) - gainY) <= 5.0f && pt.x > wb.getX() + 10 && pt.x < wb.getRight() - 10)
+                return DragMode::Gain;
+        }
     }
 
-    return DragMode::None;
+    return DragMode::Move;
 }
 
 int PatternGrid::hitTestMarkerInRuler(juce::Point<int> pt) const noexcept
@@ -3434,7 +3437,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
         lastClickedStepOnClip_ = (isGridDisabled() || e.mods.isShiftDown())
                                      ? xToStep(e.getPosition().x)
                                      : static_cast<double>(snapXToGridStep(e.getPosition().x, totalSteps));
-        const auto mode = hitTestResize(e.getPosition());
+        const auto mode = hitTestResize(e.getPosition(), clip);
 
         drag_.active = true;
         drag_.mode = mode;
@@ -4308,7 +4311,7 @@ void PatternGrid::mouseDoubleClick(const juce::MouseEvent& e)
 
     if (const Clip* clip = findClipAt(e.getPosition()))
     {
-        const auto mode = hitTestResize(e.getPosition());
+        const auto mode = hitTestResize(e.getPosition(), clip);
         if (mode == DragMode::Gain)
         {
             listener_.clipEnvelopeChanged(clip->id, 1.0f, clip->fadeInSteps, clip->fadeOutSteps);

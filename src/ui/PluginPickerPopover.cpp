@@ -108,14 +108,13 @@ PluginPickerPopover::PluginPickerPopover(PluginHost& pluginHost,
     addChildComponent(removeBtn_);
     removeBtn_.setVisible(hasCurrentPlugin_ && static_cast<bool>(callbacks_.onRemoveCurrent));
 
-    scanBtn_.setTooltip("Scan system folders for new VST3 / AU plugins");
-    scanBtn_.onClick = [this]()
-    {
-        auto cb = callbacks_.onScanRequested;
-        dismissCallOut();
-        if (cb)
-            cb();
-    };
+    statusLabel_.setFont(Typography::small(false));
+    statusLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+    statusLabel_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(statusLabel_);
+
+    scanBtn_.setTooltip("Rescan system folders for VST3 / AU plugins");
+    scanBtn_.onClick = [this]() { toggleInlineScan(); };
     addAndMakeVisible(scanBtn_);
 
     listBox_.setModel(this);
@@ -126,7 +125,13 @@ PluginPickerPopover::PluginPickerPopover(PluginHost& pluginHost,
     addAndMakeVisible(listBox_);
 
     rebuildFilteredList();
+    updateStatusLabel();
     setSize(340, 390);
+
+    // Deferred first-time scan: if no plugin cache exists yet, scan automatically on first open
+    // and cache to disk so subsequent opens are instant until the user clicks Rescan.
+    if (!pluginHost_.hasCachedPluginScan() && !pluginHost_.isScanning())
+        toggleInlineScan();
 
     // Auto-focus the search box once shown inside the CallOutBox
     juce::Component::SafePointer<PluginPickerPopover> safeThis(this);
@@ -135,6 +140,86 @@ PluginPickerPopover::PluginPickerPopover(PluginHost& pluginHost,
         if (safeThis != nullptr)
             safeThis->searchBox_.grabKeyboardFocus();
     });
+}
+
+PluginPickerPopover::~PluginPickerPopover()
+{
+    stopTimer();
+    if (inlineScanning_ && pluginHost_.isScanning())
+        pluginHost_.finishPluginScan();
+}
+
+void PluginPickerPopover::updateStatusLabel()
+{
+    if (inlineScanning_)
+        return;
+    const int n = allPlugins_.size();
+    const juce::String noun = (mode_ == Mode::Instruments) ? "instrument" : "effect";
+    statusLabel_.setText(juce::String(n) + " " + noun + (n == 1 ? "" : "s") + " cached",
+                         juce::dontSendNotification);
+}
+
+void PluginPickerPopover::toggleInlineScan()
+{
+    if (inlineScanning_ || pluginHost_.isScanning())
+    {
+        stopTimer();
+        inlineScanning_ = false;
+        pluginHost_.finishPluginScan();
+        scanBtn_.setButtonText("Rescan");
+        allPlugins_ = (mode_ == Mode::Instruments) ? pluginHost_.availableInstrumentPlugins()
+                                                   : pluginHost_.availableEffectPlugins();
+        rebuildFilteredList();
+        updateStatusLabel();
+        repaint();
+        return;
+    }
+
+    inlineScanning_ = true;
+    scanSkipped_ = 0;
+    scanBtn_.setButtonText("Stop");
+    statusLabel_.setText("Scanning VST3 / AU plugins...", juce::dontSendNotification);
+    pluginHost_.beginDefaultPluginScan();
+    startTimer(10);
+    repaint();
+}
+
+void PluginPickerPopover::timerCallback()
+{
+    if (!inlineScanning_ || !pluginHost_.isScanning())
+    {
+        stopTimer();
+        inlineScanning_ = false;
+        scanBtn_.setButtonText("Rescan");
+        updateStatusLabel();
+        return;
+    }
+
+    juce::String status;
+    int skipped = 0;
+    const bool more = pluginHost_.scanNextPlugin(status, skipped);
+    scanSkipped_ = skipped;
+
+    const int pct = std::clamp(juce::roundToInt(pluginHost_.scanProgress() * 100.0f), 0, 100);
+    if (status.isNotEmpty())
+        statusLabel_.setText("(" + juce::String(pct) + "%) " + status, juce::dontSendNotification);
+
+    if (!more)
+    {
+        stopTimer();
+        inlineScanning_ = false;
+        pluginHost_.finishPluginScan();
+        scanBtn_.setButtonText("Rescan");
+        allPlugins_ = (mode_ == Mode::Instruments) ? pluginHost_.availableInstrumentPlugins()
+                                                   : pluginHost_.availableEffectPlugins();
+        rebuildFilteredList();
+        juce::String summary = juce::String(allPlugins_.size()) +
+                               (mode_ == Mode::Instruments ? " instruments" : " effects") + " found";
+        if (scanSkipped_ > 0)
+            summary += " (" + juce::String(scanSkipped_) + " skipped)";
+        statusLabel_.setText(summary, juce::dontSendNotification);
+        repaint();
+    }
 }
 
 void PluginPickerPopover::rebuildFilteredList()
@@ -346,9 +431,11 @@ void PluginPickerPopover::paint(juce::Graphics& g)
     {
         g.setColour(Palette::textDim);
         g.setFont(Typography::regular(12.0f));
-        const juce::String msg = allPlugins_.isEmpty()
-                                     ? "No plugins cached yet. Click Scan... below."
-                                     : "No matching plugins";
+        const juce::String msg = inlineScanning_
+                                     ? "Scanning VST3 / AU plugins..."
+                                     : (allPlugins_.isEmpty()
+                                            ? "No plugins cached yet. Click Rescan below."
+                                            : "No matching plugins");
         g.drawText(msg, listBox_.getBounds().reduced(12), juce::Justification::centred, true);
     }
 }
@@ -387,9 +474,11 @@ void PluginPickerPopover::resized()
 
     area.removeFromTop(8);
 
-    // Footer row: Scan button + count
+    // Footer row: status + Rescan button
     auto footer = area.removeFromBottom(24);
     scanBtn_.setBounds(footer.removeFromRight(66));
+    footer.removeFromRight(6);
+    statusLabel_.setBounds(footer);
     area.removeFromBottom(6);
 
     listBox_.setBounds(area);
