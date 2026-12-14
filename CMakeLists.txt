@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 # Read default version from VERSION file, overridable via -DTRAMI_VERSION=x.y.z
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 if(NOT DEFINED TRAMI_VERSION OR TRAMI_VERSION STREQUAL "")
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _trami_version_lines LIMIT_COUNT 1)
     list(GET _trami_version_lines 0 TRAMI_VERSION)

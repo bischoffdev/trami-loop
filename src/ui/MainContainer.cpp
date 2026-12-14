@@ -1250,6 +1250,17 @@ void MainContainer::updateWindowTitle()
                                    " - " + projName + dirtySuffix;
     if (auto* docWin = findParentComponentOfClass<juce::DocumentWindow>())
         docWin->setName(fullTitle);
+    if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
+    {
+        juce::File projDir;
+        if (currentProjectDir_.has_value())
+        {
+            const auto u8 = currentProjectDir_->u8string();
+            const std::string s(reinterpret_cast<const char*>(u8.data()), u8.size());
+            projDir = juce::File(juce::String::fromUTF8(s.c_str(), static_cast<int>(s.size())));
+        }
+        patternView_->dockPanel()->explorer().setProjectDirectory(projDir);
+    }
     repaint(0, 0, getWidth(), 44);
 }
 

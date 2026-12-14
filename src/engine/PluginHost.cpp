@@ -598,6 +598,11 @@ int PluginHost::runPersistentScanWorker(const juce::String& workDirPath,
 
     while (!quitFile.existsAsFile())
     {
+#if JUCE_MAC || JUCE_LINUX
+        // Exit immediately if parent TramiLoop process died or was force-quit
+        if (::getppid() <= 1)
+            break;
+#endif
         const juce::File reqFile = workDir.getChildFile("job_" + juce::String(nextJobId) + ".req");
         if (!reqFile.existsAsFile())
         {

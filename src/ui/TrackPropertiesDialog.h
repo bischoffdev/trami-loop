@@ -37,7 +37,7 @@ public:
 private:
     void rebuildTrackSelector();
     void loadFromModel();
-    void applyGeneralChanges();
+    void applyGeneralChanges(bool bpmEdited = false);
     void applySummaryChanges();
     void updateVisibilityForTrackType();
     bool hasValidTrack() const;

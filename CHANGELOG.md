@@ -3,13 +3,17 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0] - 2026-12-13
+## [1.2.0] - 2026-12-14
 
 ### Added
+- **FLAC, MP3, OGG, AIFF & Audio CD (`.cda`) Sample Support**: Enabled built-in FLAC, Ogg Vorbis, and MP3 decoding alongside WAV/AIFF across the Explorer, preview, and drag-and-drop, plus direct Audio CD importing (Win32 `IOCTL_CDROM_RAW_READ` for `.cda` tracks on Windows and mounted `/Volumes` `.aiff` CD tracks on macOS).
+- **Explorer Project Root Shortcut**: Added the active project root folder (`Project (<name>)`) at the top of the Explorer's folder dropdown and folder tree whenever a project is open or saved.
+- **Wave Editor Loop Beats Selector**: Added a **Beats** dropdown (`1–64` beats) directly to the Wave Editor bottom bar and fixed Track Properties **Number of Beats** changes being overwritten by the stale Original Tempo field.
 - **Disable Timeline Grid (`Grid: Off`)**: Added an **Off** option to the track view **Grid** dropdown that hides vertical grid lines in the track area, disables grid snapping for moving, resizing, splitting, painting, and automation editing, and persists across sessions.
 - **Already-Running Instance Notice**: Launching TramiLoop while another instance is already running now brings the existing window to the foreground and displays a clear `"TramiLoop is already running"` notice (opening a `.trami` project file still loads it directly without a popup).
 
 ### Changed
+- **Explorer Real Folder Tree**: Replaced the re-rooting folder list with a lazy-loaded hierarchical folder tree on the left (expanding and highlighting selected folders in place without touching closed folders on startup) and an audio-files-only list on the right.
 - **Deferred On-Demand Plugin Scanning**: Removed automatic plugin scanning at startup so TramiLoop launches immediately. The first time you open an Instrument or FX picker (or FX Rack) without a saved cache, plugins are scanned once non-blockingly with live progress and cached to disk until you explicitly click **Rescan** / **Scan...**.
 
 ### Fixed

@@ -331,6 +331,45 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     toNewTrackBtn_.onClick = [this]() { extractSelectionToNewTrack(); };
     addAndMakeVisible(toNewTrackBtn_);
 
+    beatsLabel_.setFont(Typography::small(true));
+    beatsLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+    beatsLabel_.setJustificationType(juce::Justification::centredRight);
+    addAndMakeVisible(beatsLabel_);
+
+    beatsCombo_.addItem("1 Beat", 1);
+    beatsCombo_.addItem("2 Beats", 2);
+    beatsCombo_.addItem("3 Beats", 3);
+    beatsCombo_.addItem("4 Beats", 4);
+    beatsCombo_.addItem("6 Beats", 6);
+    beatsCombo_.addItem("8 Beats", 8);
+    beatsCombo_.addItem("12 Beats", 12);
+    beatsCombo_.addItem("16 Beats", 16);
+    beatsCombo_.addItem("32 Beats", 32);
+    beatsCombo_.addItem("64 Beats", 64);
+    beatsCombo_.setTooltip("Number of musical beats in this loop (adjusts loop tempo & beat grid)");
+    beatsCombo_.onChange = [this]()
+    {
+        if (isUpdating_ || !sampleId_.isValid())
+            return;
+        const int beatsId = beatsCombo_.getSelectedId();
+        if (beatsId <= 0)
+            return;
+        if (Sample* s = song_.findSample(sampleId_))
+        {
+            if (onPushUndo)
+                onPushUndo();
+            s->loopBeats = static_cast<double>(beatsId);
+            s->loopBars = std::max(1, (beatsId + 3) / 4);
+            if (s->durationSeconds > 0.0)
+                s->acidBpm = (s->loopBeats * 60.0) / s->durationSeconds;
+            stretchCache_.invalidateSample(sampleId_);
+            if (onChanged_)
+                onChanged_();
+            repaint();
+        }
+    };
+    addAndMakeVisible(beatsCombo_);
+
     zoomOutBtn_.setVisible(false);
     zoomInBtn_.setVisible(false);
     zoomResetBtn_.setVisible(false);
@@ -786,6 +825,15 @@ void WaveEditorPanel::syncControlsFromModel()
     beatGridBtn_.setEnabled(hasAudio);
     clearMarkersBtn_.setEnabled(hasAudio);
     toNewTrackBtn_.setEnabled(hasAudio && hasSel);
+    beatsCombo_.setEnabled(hasAudio);
+    if (const Sample* s = song_.findSample(sampleId_))
+    {
+        const int beats = std::max(1, static_cast<int>(std::round(s->loopCycleBeats())));
+        if (beatsCombo_.indexOfItemId(beats) >= 0)
+            beatsCombo_.setSelectedId(beats, juce::dontSendNotification);
+        else
+            beatsCombo_.setSelectedId(4, juce::dontSendNotification);
+    }
 
     const Clip* c = findSelectedClip();
     const bool hasAudioClip = (c != nullptr && !c->isMidi());
@@ -2287,6 +2335,9 @@ void WaveEditorPanel::resized()
 
     btnRow.removeFromLeft(14);
     toNewTrackBtn_.setBounds(btnRow.removeFromLeft(176).reduced(0, 1));
+    btnRow.removeFromLeft(12);
+    beatsLabel_.setBounds(btnRow.removeFromLeft(44));
+    beatsCombo_.setBounds(btnRow.removeFromLeft(90).reduced(0, 1));
 
     zoomLabel_.setBounds(btnRow.removeFromRight(46));
 

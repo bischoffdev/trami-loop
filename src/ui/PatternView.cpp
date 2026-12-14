@@ -5992,7 +5992,7 @@ void PatternView::importAndAssignToTrack(const juce::String& filePath, int targe
 bool PatternView::isInterestedInFileDrag(const juce::StringArray& files)
 {
     for (const auto& f : files)
-        if (f.endsWithIgnoreCase(".wav") || f.endsWithIgnoreCase(".mp3"))
+        if (SampleImporter::isSupportedExtension(f))
             return true;
     return false;
 }
@@ -6006,10 +6006,7 @@ void PatternView::filesDropped(const juce::StringArray& files, int /*x*/, int /*
 bool PatternView::isInterestedInDragSource(const SourceDetails& dragSourceDetails)
 {
     if (dragSourceDetails.description.isString())
-    {
-        const juce::String s = dragSourceDetails.description.toString();
-        return s.endsWithIgnoreCase(".wav") || s.endsWithIgnoreCase(".mp3");
-    }
+        return SampleImporter::isSupportedExtension(dragSourceDetails.description.toString());
     return false;
 }
 

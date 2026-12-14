@@ -408,10 +408,14 @@ public:
                     mainWindow_->setMinimised(false);
                 mainWindow_->toFront(true);
             }
-            juce::AlertWindow::showMessageBoxAsync(
-                juce::MessageBoxIconType::InfoIcon,
-                "TramiLoop is already running",
-                "Another instance of TramiLoop is already running.\nOnly one instance can be open at a time.");
+            // Ignore macOS LaunchServices process serial number events; only notify on genuine second-instance launches
+            if (!commandLine.trim().startsWith("-psn_"))
+            {
+                juce::AlertWindow::showMessageBoxAsync(
+                    juce::MessageBoxIconType::InfoIcon,
+                    "TramiLoop is already running",
+                    "Another instance of TramiLoop is already running.\nOnly one instance can be open at a time.");
+            }
         }
     }
 

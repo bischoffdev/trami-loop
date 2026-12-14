@@ -16,7 +16,6 @@ namespace trami
 {
 
 class SampleBrowserPanel : public juce::Component,
-                           public juce::FileBrowserListener,
                            private juce::Timer
 {
 public:
@@ -32,15 +31,10 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
 
-    // FileBrowserListener (for left folder tree)
-    void selectionChanged() override;
-    void fileClicked(const juce::File& file, const juce::MouseEvent& e) override;
-    void fileDoubleClicked(const juce::File& file) override;
-    void browserRootChanged(const juce::File& newRoot) override;
-
     void previewCurrentSelection();
     void importCurrentSelection(SampleKind kind, int loopBars = 1);
     void refreshDrives();
+    void setProjectDirectory(const juce::File& projectDir);
     void selectDirectory(juce::File dir);
 
     juce::String currentDirectoryPath() const { return currentDirectory_.getFullPathName(); }
@@ -52,7 +46,11 @@ public:
 private:
     class AudioFileListView;
     class FolderTreeSplitter;
+    class FolderTreeItem;
+    class FolderTreeRootItem;
 
+    void rebuildFolderTreeRoots();
+    void revealDirectoryInTree(const juce::File& dir);
     void populateFilesForDirectory(juce::File dir);
     void onAudioFileSelected(juce::File file);
     void onAudioFileDoubleClicked(juce::File file);
@@ -66,12 +64,11 @@ private:
     AddToNewTrackCallback onAddToNewTrack_;
 
     SampleImporter importer_;
-    juce::TimeSliceThread formatThread_{"AudioFormatThread"};
 
-    // Left pane: folder-only hierarchical tree (Sonic Foundry ACID style)
-    juce::WildcardFileFilter dirFilter_{"", "*", "Folders"};
-    std::unique_ptr<juce::DirectoryContentsList> directoryList_;
-    std::unique_ptr<juce::FileTreeComponent> folderTree_;
+    // Left pane: true lazy-loaded hierarchical folder tree
+    std::unique_ptr<juce::TreeView> folderTree_;
+    std::unique_ptr<FolderTreeRootItem> folderTreeRoot_;
+    bool suppressTreeSelection_ = false;
 
     // Resizable vertical divider between folder tree and multi-column file list
     std::unique_ptr<FolderTreeSplitter> paneSplitter_;
@@ -98,6 +95,7 @@ private:
     juce::Label fileNameLabel_;
     juce::Label fileDetailsLabel_;
 
+    juce::File projectDirectory_;
     juce::File currentDirectory_;
     juce::File selectedFile_;
     std::shared_ptr<const AudioData> selectedAudio_;

@@ -1,5 +1,7 @@
 #include "ui/TrackHeader.h"
 
+#include "io/SampleImporter.h"
+
 #include "ui/PatternGrid.h"
 #include "ui/TramiLookAndFeel.h"
 
@@ -2539,7 +2541,7 @@ bool TrackHeaderList::isInterestedInFileDrag(const juce::StringArray& files)
 {
     for (const auto& f : files)
     {
-        if (f.endsWithIgnoreCase(".wav") || f.endsWithIgnoreCase(".mp3"))
+        if (SampleImporter::isSupportedExtension(f))
             return true;
     }
     return false;
@@ -2588,7 +2590,7 @@ bool TrackHeaderList::isInterestedInDragSource(const SourceDetails& dragSourceDe
         const juce::String s = dragSourceDetails.description.toString();
         if (s.startsWith("pattern_track_drag:"))
             return true;
-        return s.endsWithIgnoreCase(".wav") || s.endsWithIgnoreCase(".mp3");
+        return SampleImporter::isSupportedExtension(s);
     }
     return false;
 }

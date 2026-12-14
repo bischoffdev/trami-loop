@@ -138,6 +138,8 @@ private:
     juce::TextButton beatGridBtn_{"Beat Grid"};
     juce::TextButton clearMarkersBtn_{"Clear"};
     juce::TextButton toNewTrackBtn_{"Create track from selection"};
+    juce::Label beatsLabel_{"BeatsLbl", "Beats:"};
+    juce::ComboBox beatsCombo_;
     juce::Rectangle<int> stretchGroupRect_;
     juce::TextButton zoomOutBtn_{"-"};
     juce::Label zoomLabel_;

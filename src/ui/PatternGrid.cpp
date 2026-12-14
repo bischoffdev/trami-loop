@@ -1,5 +1,7 @@
 #include "ui/PatternGrid.h"
 
+#include "io/SampleImporter.h"
+
 #include "model/Timing.h"
 #include "ui/DAWTrackControls.h"
 #include "ui/TramiLookAndFeel.h"
@@ -4378,7 +4380,7 @@ bool PatternGrid::isInterestedInFileDrag(const juce::StringArray& files)
 {
     for (const auto& f : files)
     {
-        if (f.endsWithIgnoreCase(".wav") || f.endsWithIgnoreCase(".mp3"))
+        if (SampleImporter::isSupportedExtension(f))
             return true;
     }
     return false;
@@ -4431,10 +4433,7 @@ void PatternGrid::filesDropped(const juce::StringArray& files, int x, int y)
 bool PatternGrid::isInterestedInDragSource(const SourceDetails& dragSourceDetails)
 {
     if (dragSourceDetails.description.isString())
-    {
-        const juce::String s = dragSourceDetails.description.toString();
-        return s.endsWithIgnoreCase(".wav") || s.endsWithIgnoreCase(".mp3");
-    }
+        return SampleImporter::isSupportedExtension(dragSourceDetails.description.toString());
     return false;
 }
 

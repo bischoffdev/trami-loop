@@ -53,12 +53,15 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
 
     beatsCombo_.addItem("1 Beat (1/4 Bar)", 1);
     beatsCombo_.addItem("2 Beats (1/2 Bar)", 2);
+    beatsCombo_.addItem("3 Beats (3/4 Bar)", 3);
     beatsCombo_.addItem("4 Beats (1 Bar)", 4);
+    beatsCombo_.addItem("6 Beats (1.5 Bars)", 6);
     beatsCombo_.addItem("8 Beats (2 Bars)", 8);
+    beatsCombo_.addItem("12 Beats (3 Bars)", 12);
     beatsCombo_.addItem("16 Beats (4 Bars)", 16);
     beatsCombo_.addItem("32 Beats (8 Bars)", 32);
     beatsCombo_.addItem("64 Beats (16 Bars)", 64);
-    beatsCombo_.onChange = [this]() { if (!isLoading_) applyGeneralChanges(); };
+    beatsCombo_.onChange = [this]() { if (!isLoading_) applyGeneralChanges(false); };
     addAndMakeVisible(beatsCombo_);
 
     rootNoteCombo_.addItem("Don't Transpose (Drums / Unpitched)", 100);
@@ -73,8 +76,8 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
     origBpmEditor_.setColour(juce::TextEditor::backgroundColourId, Palette::background);
     origBpmEditor_.setColour(juce::TextEditor::textColourId, Palette::text);
     origBpmEditor_.setColour(juce::TextEditor::outlineColourId, Palette::gridBeatLine);
-    origBpmEditor_.onReturnKey = [this]() { if (!isLoading_) applyGeneralChanges(); };
-    origBpmEditor_.onFocusLost = [this]() { if (!isLoading_) applyGeneralChanges(); };
+    origBpmEditor_.onReturnKey = [this]() { if (!isLoading_) applyGeneralChanges(true); };
+    origBpmEditor_.onFocusLost = [this]() { if (!isLoading_) applyGeneralChanges(true); };
     addAndMakeVisible(origBpmEditor_);
 
     fxSendSlider_.setRange(0.0, 1.0, 0.01);
@@ -431,7 +434,7 @@ void TrackPropertiesComponent::loadFromModel()
     resized();
 }
 
-void TrackPropertiesComponent::applyGeneralChanges()
+void TrackPropertiesComponent::applyGeneralChanges(bool bpmEdited)
 {
     if (!hasValidTrack())
         return;
@@ -454,8 +457,14 @@ void TrackPropertiesComponent::applyGeneralChanges()
         {
             s->loopBeats = static_cast<double>(beatsId);
             s->loopBars = std::max(1, (beatsId + 3) / 4);
-            if (s->durationSeconds > 0.0)
+            if (!bpmEdited && s->durationSeconds > 0.0)
+            {
                 s->acidBpm = (s->loopBeats * 60.0) / s->durationSeconds;
+                const bool prevLoading = isLoading_;
+                isLoading_ = true;
+                origBpmEditor_.setText(juce::String(s->acidBpm, 2), juce::dontSendNotification);
+                isLoading_ = prevLoading;
+            }
         }
 
         const int rootId = rootNoteCombo_.getSelectedId();
@@ -464,9 +473,12 @@ void TrackPropertiesComponent::applyGeneralChanges()
         else if (rootId >= 1 && rootId <= 12)
             s->rootNote = 60 + (rootId - 1);
 
-        const double editedBpm = origBpmEditor_.getText().getDoubleValue();
-        if (editedBpm >= 20.0 && editedBpm <= 300.0)
-            s->acidBpm = editedBpm;
+        if (bpmEdited)
+        {
+            const double editedBpm = origBpmEditor_.getText().getDoubleValue();
+            if (editedBpm >= 20.0 && editedBpm <= 300.0)
+                s->acidBpm = editedBpm;
+        }
 
         stretchCache_.invalidateSample(sampleId_);
     }
