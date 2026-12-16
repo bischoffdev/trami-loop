@@ -65,12 +65,14 @@ struct ToolPreferences
     juce::String explorerDirectory;
     bool explorerAutoPreview = true;
     bool explorerSyncPreview = true;
+    float previewVolume = 0.85f;
     int explorerTreeWidth = 230;
 
     juce::String skippedUpdateVersion;
 
     bool mmcEnabled = true;
     std::vector<MidiRemoteBinding> midiRemoteBindings;
+    std::vector<MidiDeviceProfile> midiDeviceProfiles;
 };
 
 /// Stores and recalls named workspace view configurations (main window bounds,

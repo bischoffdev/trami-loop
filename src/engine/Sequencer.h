@@ -138,12 +138,23 @@ public:
     /// Returns true if an audition preview is currently queued or actively playing.
     bool isPreviewActive() const noexcept
     {
-        return pendingPreview_.load(std::memory_order_relaxed) != nullptr ||
-               previewPlaying_.load(std::memory_order_relaxed);
+        const bool hasPending = pendingPreview_.load(std::memory_order_acquire) != nullptr;
+        if (hasPending)
+            return true;
+        if (stopPreviewRequested_.load(std::memory_order_acquire))
+            return false;
+        return previewPlaying_.load(std::memory_order_acquire);
     }
 
     /// Normalized progress [0.0 .. 1.0] of the currently playing preview.
     double previewProgress() const noexcept { return previewProgress_.load(std::memory_order_relaxed); }
+
+    /// Real-time preview / audition volume gain [0.0 .. 1.5] (lock-free, applies to Explorer & Wave Editor previews).
+    void setPreviewGain(float gain) noexcept
+    {
+        previewGain_.store(std::clamp(gain, 0.0f, 1.5f), std::memory_order_relaxed);
+    }
+    float previewGain() const noexcept { return previewGain_.load(std::memory_order_relaxed); }
 
     /// Real-time track mixer controls (effective immediately on active and upcoming voices).
     static constexpr int kMaxTracks = 64;
@@ -343,6 +354,7 @@ private:
     std::atomic<bool> stopPreviewRequested_{false};
     std::atomic<bool> previewPlaying_{false};
     std::atomic<double> previewProgress_{0.0};
+    std::atomic<float> previewGain_{0.85f};
 
     // Pre-allocated audio-thread scratch buffers for per-clip & per-track plugin processing + metering.
     // Flat heap-allocated vectors (sizeof(ScratchBuffers) ~= 96 bytes) so MSVC never materializes

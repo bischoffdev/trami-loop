@@ -54,6 +54,15 @@ struct MidiRemoteEvent
     float value = 1.0f; ///< 1.0f for button triggers; [0.0 .. 1.0] for continuous CC knobs/faders
 };
 
+/// Saved per-device MIDI routing roles (Instrument vs Controller) and learned controller mappings.
+struct MidiDeviceProfile
+{
+    std::string deviceName;
+    bool enableInstrument = true; ///< Route MIDI notes/CC from this device to armed MIDI instrument tracks.
+    bool enableController = true; ///< Allow this device to trigger MMC & learned DAW remote controls.
+    std::vector<MidiRemoteBinding> bindings;
+};
+
 /// Wait-free, allocation-free MIDI Remote Control & MMC mapper.
 /// Safe to call `processSysEx()` / `processChannelMessage()` directly on the real-time MIDI input thread
 /// while the UI thread reads/edits bindings, arms MIDI Learn, and pops triggered `MidiRemoteEvent`s.

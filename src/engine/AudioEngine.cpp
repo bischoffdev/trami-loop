@@ -257,11 +257,137 @@ void AudioEngine::sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::
     midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
 }
 
-void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const juce::MidiMessage& message)
+void AudioEngine::setMidiDeviceProfiles(const std::vector<MidiDeviceProfile>& profiles)
 {
+    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    midiDeviceEntries_.clear();
+    for (const auto& p : profiles)
+    {
+        if (p.deviceName.empty())
+            continue;
+        DeviceProfileEntry entry;
+        entry.enableInstrument = p.enableInstrument;
+        entry.enableController = p.enableController;
+        entry.mapper = std::make_shared<MidiRemoteMapper>();
+        entry.mapper->setAllBindings(p.bindings);
+        midiDeviceEntries_[p.deviceName] = std::move(entry);
+    }
+}
+
+std::vector<MidiDeviceProfile> AudioEngine::midiDeviceProfiles() const
+{
+    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    std::vector<MidiDeviceProfile> out;
+    out.reserve(midiDeviceEntries_.size());
+    for (const auto& [name, entry] : midiDeviceEntries_)
+    {
+        MidiDeviceProfile p;
+        p.deviceName = name;
+        p.enableInstrument = entry.enableInstrument;
+        p.enableController = entry.enableController;
+        if (entry.mapper != nullptr)
+            p.bindings = entry.mapper->allBindings();
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+MidiDeviceProfile AudioEngine::midiDeviceProfile(const juce::String& deviceName) const
+{
+    MidiDeviceProfile p;
+    p.deviceName = deviceName.toStdString();
+    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    auto it = midiDeviceEntries_.find(p.deviceName);
+    if (it != midiDeviceEntries_.end())
+    {
+        p.enableInstrument = it->second.enableInstrument;
+        p.enableController = it->second.enableController;
+        if (it->second.mapper != nullptr)
+            p.bindings = it->second.mapper->allBindings();
+    }
+    return p;
+}
+
+void AudioEngine::setMidiDeviceRoles(const juce::String& deviceName, bool enableInstrument, bool enableController)
+{
+    const std::string key = deviceName.toStdString();
+    if (key.empty())
+        return;
+    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    auto& entry = midiDeviceEntries_[key];
+    if (entry.mapper == nullptr)
+        entry.mapper = std::make_shared<MidiRemoteMapper>();
+    entry.enableInstrument = enableInstrument;
+    entry.enableController = enableController;
+}
+
+void AudioEngine::deleteMidiDeviceProfile(const juce::String& deviceName)
+{
+    const std::string key = deviceName.toStdString();
+    if (key.empty())
+        return;
+    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    midiDeviceEntries_.erase(key);
+}
+
+MidiRemoteMapper& AudioEngine::midiRemoteForDevice(const juce::String& deviceName)
+{
+    const std::string key = deviceName.toStdString();
+    if (key.empty())
+        return midiRemote_;
+    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    auto& entry = midiDeviceEntries_[key];
+    if (entry.mapper == nullptr)
+        entry.mapper = std::make_shared<MidiRemoteMapper>();
+    return *entry.mapper;
+}
+
+std::uint64_t AudioEngine::totalRemoteBindingRevision() const noexcept
+{
+    std::uint64_t total = midiRemote_.bindingRevision();
+    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    for (const auto& [name, entry] : midiDeviceEntries_)
+    {
+        if (entry.mapper != nullptr)
+            total += entry.mapper->bindingRevision();
+    }
+    return total;
+}
+
+void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message)
+{
+    bool allowInstrument = true;
+    bool allowController = true;
+    std::shared_ptr<MidiRemoteMapper> devMapper;
+    std::shared_ptr<MidiRemoteMapper> learningDevMapper;
+
+    {
+        const std::string devName = (source != nullptr) ? source->getName().toStdString() : std::string();
+        const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+        if (!devName.empty())
+        {
+            if (auto it = midiDeviceEntries_.find(devName); it != midiDeviceEntries_.end())
+            {
+                allowInstrument = it->second.enableInstrument;
+                allowController = it->second.enableController;
+                devMapper = it->second.mapper;
+            }
+        }
+        // Check if any device profile is currently armed for MIDI Learn
+        for (const auto& [name, entry] : midiDeviceEntries_)
+        {
+            if (entry.mapper != nullptr && entry.mapper->learningAction().has_value())
+            {
+                if (devName.empty() || name == devName)
+                    learningDevMapper = entry.mapper;
+                break;
+            }
+        }
+    }
+
     if (message.isSysEx())
     {
-        if (midiRemote_.processSysEx(message.getSysExData(), message.getSysExDataSize()))
+        if (allowController && midiRemote_.processSysEx(message.getSysExData(), message.getSysExDataSize()))
         {
             midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
             triggerAsyncUpdate();
@@ -282,11 +408,36 @@ void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* /*source*/, const j
     const std::uint8_t d1 = (size >= 2) ? raw[1] : 0;
     const std::uint8_t d2 = (size >= 3) ? raw[2] : 0;
 
-    // Intercept MIDI Learn / mapped remote control actions before musical track routing
-    if (midiRemote_.processChannelMessage(status, d1, d2))
+    // 1. Intercept active per-device MIDI Learn first (consumes message so synth never sounds while learning)
+    if (learningDevMapper != nullptr && learningDevMapper->processChannelMessage(status, d1, d2))
     {
         midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
         triggerAsyncUpdate();
+        return;
+    }
+
+    // 2. Intercept per-device & global mapped remote control actions before musical track routing
+    if (allowController)
+    {
+        if (devMapper != nullptr && devMapper->processChannelMessage(status, d1, d2))
+        {
+            midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
+            triggerAsyncUpdate();
+            return;
+        }
+        if (midiRemote_.processChannelMessage(status, d1, d2))
+        {
+            midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
+            triggerAsyncUpdate();
+            return;
+        }
+    }
+
+    // 3. If this device is configured as Controller-Only (enableInstrument == false),
+    // never forward unmapped buttons/pads/CC to musical instrument tracks!
+    if (!allowInstrument)
+    {
+        midiActivityCount_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
@@ -320,7 +471,7 @@ void AudioEngine::handleAsyncUpdate()
             onAudioDeviceConfigChanged();
     }
 
-    const std::uint64_t curRev = midiRemote_.bindingRevision();
+    const std::uint64_t curRev = totalRemoteBindingRevision();
     if (curRev != lastNotifiedRemoteRev_)
     {
         lastNotifiedRemoteRev_ = curRev;
@@ -333,6 +484,22 @@ void AudioEngine::handleAsyncUpdate()
     {
         if (onRemoteAction)
             onRemoteAction(ev);
+    }
+
+    std::vector<std::shared_ptr<MidiRemoteMapper>> mappers;
+    {
+        const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+        for (const auto& [name, entry] : midiDeviceEntries_)
+            if (entry.mapper != nullptr)
+                mappers.push_back(entry.mapper);
+    }
+    for (auto& m : mappers)
+    {
+        while (m->popPendingEvent(ev))
+        {
+            if (onRemoteAction)
+                onRemoteAction(ev);
+        }
     }
 }
 

@@ -793,8 +793,22 @@ std::optional<Song> AcidProjectReader::loadProject(const std::filesystem::path& 
                                                    StretchCache& stretchCache,
                                                    SampleImporter& importer,
                                                    double sampleRate,
-                                                   std::filesystem::path* outExtractedDir)
+                                                   std::filesystem::path* outExtractedDir,
+                                                   ProgressCallback onProgress,
+                                                   const std::atomic<bool>* cancelFlag)
 {
+    auto isCancelled = [cancelFlag]() noexcept -> bool {
+        return cancelFlag != nullptr && cancelFlag->load(std::memory_order_acquire);
+    };
+    auto report = [&onProgress](float p, const std::string& msg) {
+        if (onProgress)
+            onProgress(p, msg);
+    };
+
+    if (isCancelled())
+        return std::nullopt;
+    report(0.02f, "Reading project file...");
+
     {
         std::ofstream out("/private/tmp/trami_acid_load.log", std::ios::trunc);
         out << "=== Loading ACID Project ===\n";
@@ -815,6 +829,9 @@ std::optional<Song> AcidProjectReader::loadProject(const std::filesystem::path& 
             isZip = true;
     }
 
+    if (isCancelled())
+        return std::nullopt;
+
     if (isZip)
     {
         const auto tempRoot = std::filesystem::temp_directory_path() / "trami_acid_projects" / projectFile.stem();
@@ -827,8 +844,34 @@ std::optional<Song> AcidProjectReader::loadProject(const std::filesystem::path& 
 
         const auto destUtf8 = pathToUtf8(tempRoot);
         const juce::File jDest(juce::String::fromUTF8(destUtf8.c_str(), static_cast<int>(destUtf8.size())));
-        const auto uncompressResult = zip.uncompressTo(jDest);
-        if (uncompressResult.failed())
+
+        // Extract entry-by-entry so cancellation is immediate and a single corrupted sector
+        // on an old CD-ROM skips just that file instead of failing the entire project.
+        const int numEntries = zip.getNumEntries();
+        if (numEntries <= 0)
+            return std::nullopt;
+
+        int extractedOk = 0;
+        for (int i = 0; i < numEntries; ++i)
+        {
+            if (isCancelled())
+                return std::nullopt;
+
+            const auto* entry = zip.getEntry(i);
+            const std::string entryName = (entry != nullptr) ? entry->filename.toStdString() : ("file " + std::to_string(i + 1));
+            report(0.05f + 0.35f * (static_cast<float>(i) / static_cast<float>(std::max(1, numEntries))),
+                   "Extracting " + entryName + "...");
+            try
+            {
+                if (zip.uncompressEntry(i, jDest, true).wasOk())
+                    ++extractedOk;
+            }
+            catch (...)
+            {
+                // Skip unreadable archive entry (e.g. scratched CD-ROM)
+            }
+        }
+        if (extractedOk == 0)
             return std::nullopt;
 
         if (outExtractedDir != nullptr)
@@ -837,6 +880,8 @@ std::optional<Song> AcidProjectReader::loadProject(const std::filesystem::path& 
         std::filesystem::path acdPath;
         for (const auto& entry : std::filesystem::recursive_directory_iterator(tempRoot, ec))
         {
+            if (isCancelled())
+                return std::nullopt;
             if (entry.is_regular_file(ec))
             {
                 const auto entryExt = toLower(entry.path().extension().string());
@@ -850,12 +895,12 @@ std::optional<Song> AcidProjectReader::loadProject(const std::filesystem::path& 
 
         const auto archiveDir = projectFile.parent_path();
         if (!acdPath.empty())
-            return parseAcdFile(acdPath, tempRoot, stretchCache, importer, sampleRate, archiveDir);
+            return parseAcdFile(acdPath, tempRoot, stretchCache, importer, sampleRate, archiveDir, onProgress, cancelFlag);
 
-        return parseAcdFile(projectFile, tempRoot, stretchCache, importer, sampleRate, archiveDir);
+        return parseAcdFile(projectFile, tempRoot, stretchCache, importer, sampleRate, archiveDir, onProgress, cancelFlag);
     }
 
-    return parseAcdFile(projectFile, projectFile.parent_path(), stretchCache, importer, sampleRate);
+    return parseAcdFile(projectFile, projectFile.parent_path(), stretchCache, importer, sampleRate, {}, onProgress, cancelFlag);
 }
 
 std::optional<Song> AcidProjectReader::parseAcdFile(const std::filesystem::path& acdFile,
@@ -863,7 +908,9 @@ std::optional<Song> AcidProjectReader::parseAcdFile(const std::filesystem::path&
                                                     StretchCache& stretchCache,
                                                     SampleImporter& importer,
                                                     double sampleRate,
-                                                    const std::filesystem::path& secondarySearchDir)
+                                                    const std::filesystem::path& secondarySearchDir,
+                                                    ProgressCallback onProgress,
+                                                    const std::atomic<bool>* cancelFlag)
 {
     std::vector<std::uint8_t> buffer;
     {
@@ -973,9 +1020,22 @@ std::optional<Song> AcidProjectReader::parseAcdFile(const std::filesystem::path&
         const auto patternId = song.addPattern(patternName, arrangementBars);
 
         int numPatternTracks = 0;
+        const std::size_t totalTracks = riffProj.tracks.size();
+        std::size_t trackCounter = 0;
 
         for (const auto& track : riffProj.tracks)
         {
+            if (cancelFlag != nullptr && cancelFlag->load(std::memory_order_acquire))
+                return std::nullopt;
+            ++trackCounter;
+            if (onProgress)
+            {
+                const std::string label = !track.sampleFileName.empty() ? track.sampleFileName : track.trackName;
+                onProgress(0.40f + 0.58f * (static_cast<float>(trackCounter) / static_cast<float>(std::max<std::size_t>(1, totalTracks))),
+                           "Loading track " + std::to_string(trackCounter) + "/" + std::to_string(totalTracks) +
+                               (label.empty() ? "" : (": " + label)));
+            }
+
             // Skip tracks that have neither clips nor an identifiable sample name
             if (track.clips.empty() && track.sampleFileName.empty())
                 continue;
@@ -1046,7 +1106,15 @@ std::optional<Song> AcidProjectReader::parseAcdFile(const std::filesystem::path&
                            ? (trackIsOneShot ? SampleKind::OneShot : SampleKind::Loop)
                            : SampleKind::Loop);
 
-                auto importRes = importer.importFile(resolved, sampleRate, initialKind, loopBarsHint, std::nullopt, riffProj.bpm);
+                std::optional<ImportResult> importRes;
+                try
+                {
+                    importRes = importer.importFile(resolved, sampleRate, initialKind, loopBarsHint, std::nullopt, riffProj.bpm);
+                }
+                catch (...)
+                {
+                    importRes.reset();
+                }
                 if (importRes.has_value())
                 {
                     Sample s = importRes->sample;
@@ -1370,8 +1438,18 @@ std::optional<Song> AcidProjectReader::parseAcdFile(const std::filesystem::path&
     };
     std::vector<LoadedSample> loadedSamples;
 
+    std::size_t refIdx = 0;
     for (const auto& fileName : referencedFiles)
     {
+        if (cancelFlag != nullptr && cancelFlag->load(std::memory_order_acquire))
+            return std::nullopt;
+        ++refIdx;
+        if (onProgress)
+        {
+            onProgress(0.40f + 0.58f * (static_cast<float>(refIdx) / static_cast<float>(std::max<std::size_t>(1, referencedFiles.size()))),
+                       "Loading sample " + std::to_string(refIdx) + "/" + std::to_string(referencedFiles.size()) + ": " + fileName);
+        }
+
         std::filesystem::path resolved = resolveInDir(mediaSearchDir, {fileName});
         if (resolved.empty() && !secondarySearchDir.empty() && secondarySearchDir != mediaSearchDir)
             resolved = resolveInDir(secondarySearchDir, {fileName});
@@ -1380,7 +1458,15 @@ std::optional<Song> AcidProjectReader::parseAcdFile(const std::filesystem::path&
 
         if (!resolved.empty())
         {
-            auto importRes = importer.importFile(resolved, sampleRate, SampleKind::Loop, 1, std::nullopt, projectBpm);
+            std::optional<ImportResult> importRes;
+            try
+            {
+                importRes = importer.importFile(resolved, sampleRate, SampleKind::Loop, 1, std::nullopt, projectBpm);
+            }
+            catch (...)
+            {
+                importRes.reset();
+            }
             if (importRes.has_value())
             {
                 if (!foundExplicitTempo && importRes->sample.acidBpm > 20.0)

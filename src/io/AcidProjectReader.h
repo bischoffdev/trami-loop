@@ -4,7 +4,9 @@
 #include "io/SampleImporter.h"
 #include "model/Song.h"
 
+#include <atomic>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -56,6 +58,8 @@ struct AcidTimelineEvent
 class AcidProjectReader
 {
 public:
+    using ProgressCallback = std::function<void(float progress, const std::string& status)>;
+
     /// Returns true if the file is an ACID project (.acd or .acd-zip) by extension or magic header.
     static bool isAcidProject(const std::filesystem::path& file);
 
@@ -63,11 +67,14 @@ public:
     /// and reconstructing the song (BPM, tracks, clips, and arrangement).
     /// If outExtractedDir is non-null and the project is an .acd-zip, it receives the
     /// path where the project assets were extracted.
+    /// Optional progress callback and cancelFlag allow responsive background loading (e.g. from slow/scratched CD-ROMs).
     static std::optional<Song> loadProject(const std::filesystem::path& projectFile,
                                            StretchCache& stretchCache,
                                            SampleImporter& importer,
                                            double sampleRate,
-                                           std::filesystem::path* outExtractedDir = nullptr);
+                                           std::filesystem::path* outExtractedDir = nullptr,
+                                           ProgressCallback onProgress = {},
+                                           const std::atomic<bool>* cancelFlag = nullptr);
 
     /// Parses an uncompressed .acd / .acp project file from disk.
     /// mediaSearchDir is the directory where referenced audio files should be located.
@@ -76,7 +83,9 @@ public:
                                             StretchCache& stretchCache,
                                             SampleImporter& importer,
                                             double sampleRate,
-                                            const std::filesystem::path& secondarySearchDir = {});
+                                            const std::filesystem::path& secondarySearchDir = {},
+                                            ProgressCallback onProgress = {},
+                                            const std::atomic<bool>* cancelFlag = nullptr);
 };
 
 } // namespace trami

@@ -109,6 +109,7 @@ public:
 
     void showTrackProperties(int trackIndex);
     void showWaveEditorForClip(ClipId clipId, int trackIndex);
+    void showWaveEditorForExplorerFile(const juce::File& file, std::shared_ptr<const AudioData> audio);
     void showPianoRollForClip(ClipId clipId, int trackIndex);
     void showTrackFx(int trackIndex);
     void showClipFx(ClipId clipId);

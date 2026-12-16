@@ -1080,6 +1080,10 @@ BottomDockPanel::BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& 
 
     // 1. Explorer
     explorer_ = std::make_unique<SampleBrowserPanel>(song_, engine, stretchCache, std::move(onSampleImported));
+    explorer_->setOnOpenInWaveEditor([this](const juce::File& file, std::shared_ptr<const AudioData> audio)
+    {
+        showWaveEditorForExplorerFile(file, std::move(audio));
+    });
     addChildComponent(explorer_.get());
 
     // 2. Properties
@@ -1990,6 +1994,16 @@ void BottomDockPanel::showWaveEditorForClip(ClipId clipId, int trackIndex)
     }
     waveEditor_->setSelectedClip(clipId, trackIndex);
     setActiveTab(Tab::Wave);
+}
+
+void BottomDockPanel::showWaveEditorForExplorerFile(const juce::File& file, std::shared_ptr<const AudioData> audio)
+{
+    if (!file.existsAsFile())
+        return;
+    waveEditor_->setExplorerFile(file, std::move(audio));
+    setActiveTab(Tab::Wave);
+    if (contextLabel_.isVisible())
+        contextLabel_.setText(waveEditor_->currentSummaryText(), juce::dontSendNotification);
 }
 
 void BottomDockPanel::showPianoRollForClip(ClipId clipId, int trackIndex)

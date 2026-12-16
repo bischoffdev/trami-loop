@@ -266,13 +266,14 @@ void TramiLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butto
     const int h = button.getHeight();
     const int w = button.getWidth();
     float fontSz = (h <= 22 || w <= 28) ? Typography::smallSize() : Typography::bodySize();
+    fontSz = std::min(fontSz, std::max(9.0f, static_cast<float>(h) - 4.0f));
     auto font = juce::Font(Typography::boldRaw(fontSz));
 
     const float textW = static_cast<float>(font.getStringWidth(button.getButtonText()));
     const float maxW = static_cast<float>(w) - 6.0f;
     if (textW > maxW && maxW > 10.0f)
     {
-        fontSz = std::max(8.5f, fontSz * (maxW / textW));
+        fontSz = std::max(9.0f, fontSz * (maxW / textW));
         font = juce::Font(Typography::boldRaw(fontSz));
     }
     g.setFont(font);
@@ -286,7 +287,7 @@ void TramiLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butto
     auto r = button.getLocalBounds().toFloat();
     if (shouldDrawButtonAsDown)
         r.translate(0.0f, 1.0f);
-    g.drawText(button.getButtonText(), r.toNearestInt(), juce::Justification::centred, false);
+    g.drawText(button.getButtonText(), r.toNearestInt(), juce::Justification::centred, true);
 }
 
 void TramiLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bool isButtonDown,
@@ -316,7 +317,7 @@ void TramiLookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& la
     label.setBorderSize(juce::BorderSize<int>(1, 2, 1, 2));
     label.setBounds(5, 1, std::max(10, box.getWidth() - 20), box.getHeight() - 2);
     label.setFont(getComboBoxFont(box));
-    label.setMinimumHorizontalScale(0.85f);
+    label.setMinimumHorizontalScale(1.0f);
 }
 
 void TramiLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
@@ -463,6 +464,47 @@ juce::Rectangle<int> TramiLookAndFeel::getTooltipBounds(const juce::String& text
                                screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 8)  : screenPos.y + 16,
                                w, h)
         .constrainedWithin(parentArea);
+}
+
+juce::Font TramiLookAndFeel::getMenuBarFont(juce::MenuBarComponent&, int, const juce::String&)
+{
+    return juce::Font(Typography::body(false));
+}
+
+int TramiLookAndFeel::getMenuBarItemWidth(juce::MenuBarComponent& menuBar, int itemIndex, const juce::String& itemText)
+{
+    const auto font = getMenuBarFont(menuBar, itemIndex, itemText);
+    return juce::roundToInt(font.getStringWidthFloat(itemText)) + Typography::scaledPx(20);
+}
+
+void TramiLookAndFeel::drawMenuBarBackground(juce::Graphics& g, int width, int height, bool, juce::MenuBarComponent&)
+{
+    g.fillAll(Palette::topBarBackground);
+    g.setColour(Palette::gridLine.withAlpha(0.9f));
+    g.drawHorizontalLine(height - 1, 0.0f, static_cast<float>(width));
+}
+
+void TramiLookAndFeel::drawMenuBarItem(juce::Graphics& g, int width, int height, int itemIndex,
+                                       const juce::String& itemText, bool isMouseOverItem, bool isMenuOpen,
+                                       bool /*isMouseOverBar*/, juce::MenuBarComponent& menuBar)
+{
+    const auto pill = juce::Rectangle<float>(2.0f, 3.0f, static_cast<float>(width - 4), static_cast<float>(height - 6));
+    if (isMenuOpen)
+    {
+        g.setColour(Palette::accent.withAlpha(0.24f));
+        g.fillRoundedRectangle(pill, Style::kCompactRadius);
+        g.setColour(Palette::accent.withAlpha(0.65f));
+        g.drawRoundedRectangle(pill, Style::kCompactRadius, 1.0f);
+    }
+    else if (isMouseOverItem)
+    {
+        g.setColour(Palette::ink().withAlpha(0.09f));
+        g.fillRoundedRectangle(pill, Style::kCompactRadius);
+    }
+
+    g.setFont(getMenuBarFont(menuBar, itemIndex, itemText));
+    g.setColour(isMenuOpen ? Palette::accent.brighter(0.2f) : (isMouseOverItem ? Palette::ink() : Palette::text));
+    g.drawText(itemText, 0, 0, width, height - 1, juce::Justification::centred, false);
 }
 
 } // namespace trami

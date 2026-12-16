@@ -530,7 +530,7 @@ void TrackPropertiesComponent::resized()
     area.removeFromTop(10);
 
     const bool twoCol = (area.getWidth() >= 660);
-    constexpr int rowH = 24;
+    const int rowH = std::max(24, Typography::scaledPx(26));
     constexpr int gap = 5;
 
     if (isMidiTrack_)
@@ -616,7 +616,7 @@ void TrackPropertiesComponent::resized()
         area.removeFromLeft(colGap);
         auto rightCol = area;
 
-        constexpr int leftLabelW = 148;
+        const int leftLabelW = Typography::scaledPx(160);
         auto r1 = leftCol.removeFromTop(rowH);
         trackTypeLabel_.setBounds(r1.removeFromLeft(leftLabelW));
         trackTypeCombo_.setBounds(r1);
@@ -646,7 +646,7 @@ void TrackPropertiesComponent::resized()
         recordInputLabel_.setBounds(r6.removeFromLeft(leftLabelW));
         recordInputCombo_.setBounds(r6);
 
-        constexpr int rightLabelW = 136;
+        const int rightLabelW = Typography::scaledPx(144);
         auto s1 = rightCol.removeFromTop(rowH);
         titleLabel_.setBounds(s1.removeFromLeft(rightLabelW));
         titleEditor_.setBounds(s1);
@@ -667,7 +667,7 @@ void TrackPropertiesComponent::resized()
     }
     else
     {
-        constexpr int labelW = 150;
+        const int labelW = Typography::scaledPx(160);
         auto row1 = area.removeFromTop(rowH);
         trackTypeLabel_.setBounds(row1.removeFromLeft(labelW));
         trackTypeCombo_.setBounds(row1);

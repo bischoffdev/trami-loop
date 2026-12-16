@@ -118,7 +118,7 @@ PluginPickerPopover::PluginPickerPopover(PluginHost& pluginHost,
     addAndMakeVisible(scanBtn_);
 
     listBox_.setModel(this);
-    listBox_.setRowHeight(34);
+    listBox_.setRowHeight(std::max(40, Typography::scaledPx(42)));
     listBox_.setColour(juce::ListBox::backgroundColourId, Palette::background);
     listBox_.setColour(juce::ListBox::outlineColourId, Palette::gridLine);
     listBox_.setOutlineThickness(1);
@@ -126,7 +126,8 @@ PluginPickerPopover::PluginPickerPopover(PluginHost& pluginHost,
 
     rebuildFilteredList();
     updateStatusLabel();
-    setSize(340, 390);
+    setSize(std::clamp(Typography::scaledPx(380), 340, 520),
+            std::clamp(Typography::scaledPx(430), 390, 580));
 
     // Deferred first-time scan: if no plugin cache exists yet, scan automatically on first open
     // and cache to disk so subsequent opens are instant until the user clicks Rescan.
@@ -358,15 +359,17 @@ void PluginPickerPopover::paintListBoxItem(int rowNumber, juce::Graphics& g, int
     if (entry.isSharedHost)
     {
         const juce::Colour teal(0xff2dd4bf);
+        const int shareW = Typography::scaledPx(44);
         g.setColour(teal.withAlpha(0.18f));
-        g.fillRoundedRectangle(6.0f, 5.0f, 38.0f, static_cast<float>(height - 10), 4.0f);
+        g.fillRoundedRectangle(6.0f, 5.0f, static_cast<float>(shareW), static_cast<float>(height - 10), 4.0f);
         g.setColour(teal);
-        g.setFont(Typography::bold(9.5f));
-        g.drawText("SHARE", 6, 5, 38, height - 10, juce::Justification::centred, false);
+        g.setFont(Typography::small(true));
+        g.drawText("SHARE", 6, 5, shareW, height - 10, juce::Justification::centred, false);
 
         g.setColour(isCurrent ? teal : Palette::ink());
-        g.setFont(Typography::bold(12.0f));
-        g.drawText(entry.shared.label, 52, 0, width - 60, height, juce::Justification::centredLeft, true);
+        g.setFont(Typography::label(true));
+        g.drawText(entry.shared.label, shareW + 14, 0, std::max(40, width - shareW - 22), height,
+                   juce::Justification::centredLeft, true);
         return;
     }
 
@@ -375,37 +378,42 @@ void PluginPickerPopover::paintListBoxItem(int rowNumber, juce::Graphics& g, int
     int textLeft = 10;
     if (thumb.isValid())
     {
-        const juce::Rectangle<float> tr(6.0f, 4.0f, 38.0f, static_cast<float>(height - 8));
+        const int thumbW = Typography::scaledPx(40);
+        const juce::Rectangle<float> tr(6.0f, 4.0f, static_cast<float>(thumbW), static_cast<float>(height - 8));
         g.setImageResamplingQuality(juce::Graphics::mediumResamplingQuality);
         g.drawImage(thumb, tr, juce::RectanglePlacement::centred);
         g.setColour(Palette::ink().withAlpha(0.18f));
         g.drawRoundedRectangle(tr, 2.0f, 0.8f);
-        textLeft = 50;
+        textLeft = thumbW + 14;
     }
 
     // Format badge on the right
     const juce::String fmt = entry.desc.pluginFormatName.containsIgnoreCase("AudioUnit") ? "AU" : "VST3";
-    const int badgeW = 34;
+    const int badgeW = Typography::scaledPx(40);
+    const int badgeH = Typography::scaledPx(18);
     const juce::Rectangle<float> badgeRect(static_cast<float>(width - badgeW - 8),
-                                           static_cast<float>((height - 16) / 2),
-                                           static_cast<float>(badgeW), 16.0f);
+                                           static_cast<float>((height - badgeH) / 2),
+                                           static_cast<float>(badgeW), static_cast<float>(badgeH));
     g.setColour(Palette::surface.brighter(0.08f));
     g.fillRoundedRectangle(badgeRect, 3.0f);
     g.setColour(Palette::textDim);
-    g.setFont(Typography::micro(true));
+    g.setFont(Typography::small(true));
     g.drawText(fmt, badgeRect.toNearestInt(), juce::Justification::centred, false);
 
-    // Plugin name + vendor subtitle
+    // Plugin name + vendor subtitle (proportionally sized so larger base fonts never clip)
     const int textW = std::max(40, width - textLeft - badgeW - 16);
+    const bool hasVendor = entry.desc.manufacturerName.isNotEmpty();
+    const int nameH = hasVendor ? ((height - 6) * 56 / 100) : (height - 4);
     g.setColour(isCurrent ? Palette::accent : Palette::ink());
-    g.setFont(Typography::bold(12.0f));
-    g.drawText(entry.desc.name, textLeft, 3, textW, 16, juce::Justification::centredLeft, true);
+    g.setFont(Typography::label(true));
+    g.drawText(entry.desc.name, textLeft, hasVendor ? 3 : 2, textW, nameH, juce::Justification::centredLeft, true);
 
-    if (entry.desc.manufacturerName.isNotEmpty())
+    if (hasVendor)
     {
         g.setColour(Palette::textDim);
-        g.setFont(Typography::micro(false));
-        g.drawText(entry.desc.manufacturerName, textLeft, 18, textW, 13, juce::Justification::centredLeft, true);
+        g.setFont(Typography::small(false));
+        g.drawText(entry.desc.manufacturerName, textLeft, 3 + nameH, textW,
+                   std::max(12, height - nameH - 5), juce::Justification::centredLeft, true);
     }
 }
 
@@ -442,18 +450,19 @@ void PluginPickerPopover::paint(juce::Graphics& g)
 
 void PluginPickerPopover::resized()
 {
+    listBox_.setRowHeight(std::max(40, Typography::scaledPx(42)));
     auto area = getLocalBounds().reduced(10);
 
     // Header row: title + optional Open UI / Remove buttons
-    auto header = area.removeFromTop(24);
+    auto header = area.removeFromTop(Typography::scaledPx(26));
     if (removeBtn_.isVisible())
     {
-        removeBtn_.setBounds(header.removeFromRight(62));
+        removeBtn_.setBounds(header.removeFromRight(Typography::scaledPx(68)));
         header.removeFromRight(4);
     }
     if (openUiBtn_.isVisible())
     {
-        openUiBtn_.setBounds(header.removeFromRight(60));
+        openUiBtn_.setBounds(header.removeFromRight(Typography::scaledPx(66)));
         header.removeFromRight(6);
     }
     titleLabel_.setBounds(header);
@@ -461,22 +470,22 @@ void PluginPickerPopover::resized()
     area.removeFromTop(6);
 
     // Search + format filters
-    auto searchRow = area.removeFromTop(26);
+    auto searchRow = area.removeFromTop(Typography::scaledPx(28));
 #if JUCE_MAC
-    filterAuBtn_.setBounds(searchRow.removeFromRight(32));
+    filterAuBtn_.setBounds(searchRow.removeFromRight(Typography::scaledPx(36)));
     searchRow.removeFromRight(3);
 #endif
-    filterVst3Btn_.setBounds(searchRow.removeFromRight(42));
+    filterVst3Btn_.setBounds(searchRow.removeFromRight(Typography::scaledPx(48)));
     searchRow.removeFromRight(3);
-    filterAllBtn_.setBounds(searchRow.removeFromRight(32));
+    filterAllBtn_.setBounds(searchRow.removeFromRight(Typography::scaledPx(36)));
     searchRow.removeFromRight(6);
     searchBox_.setBounds(searchRow);
 
     area.removeFromTop(8);
 
     // Footer row: status + Rescan button
-    auto footer = area.removeFromBottom(24);
-    scanBtn_.setBounds(footer.removeFromRight(66));
+    auto footer = area.removeFromBottom(Typography::scaledPx(26));
+    scanBtn_.setBounds(footer.removeFromRight(Typography::scaledPx(74)));
     footer.removeFromRight(6);
     statusLabel_.setBounds(footer);
     area.removeFromBottom(6);

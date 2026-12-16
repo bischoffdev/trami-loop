@@ -1,9 +1,11 @@
 #include "ui/WaveEditorPanel.h"
 
+#include "io/SampleImporter.h"
 #include "ui/TramiLookAndFeel.h"
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace trami
 {
@@ -153,6 +155,15 @@ WaveEditorPanel::WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& 
     clipScopeBtn_.setTooltip("Edit only the Selected Clip non-destructively (clip trim, clip gain, reverse, or make unique)");
     clipScopeBtn_.onClick = [this]() { setScope(Scope::SelectedClip); };
     addAndMakeVisible(clipScopeBtn_);
+
+    explorerScopeBtn_.setTooltip("Chopper mode: preview, zoom, and slice an Explorer audio file before importing it");
+    explorerScopeBtn_.onClick = [this]() { setScope(Scope::ExplorerFile); };
+    addChildComponent(explorerScopeBtn_);
+
+    explorerFileLabel_.setFont(Typography::body(true));
+    explorerFileLabel_.setColour(juce::Label::textColourId, Palette::accent);
+    explorerFileLabel_.setJustificationType(juce::Justification::centredLeft);
+    addChildComponent(explorerFileLabel_);
 
     trackSelector_.setTextWhenNoChoicesAvailable("No Tracks");
     trackSelector_.onChange = [this]()
@@ -440,9 +451,83 @@ void WaveEditorPanel::togglePreview()
     startPreviewFrom(playheadNorm_);
 }
 
+std::shared_ptr<const AudioData> WaveEditorPanel::activeRawAudio() const
+{
+    if (scope_ == Scope::ExplorerFile)
+        return explorerAudio_;
+    if (!sampleId_.isValid())
+        return nullptr;
+    return stretchCache_.getRawAudio(sampleId_);
+}
+
+void WaveEditorPanel::setExplorerFile(const juce::File& file, std::shared_ptr<const AudioData> preloadedAudio)
+{
+    stopPreview();
+    explorerFile_ = file;
+    explorerScopeBtn_.setVisible(file.existsAsFile());
+    selStartNorm_ = 0.0;
+    selEndNorm_ = 0.0;
+    playheadNorm_ = 0.0;
+    zoom_ = 1.0;
+    scrollNorm_ = 0.0;
+    syncZoomCorner();
+
+    if (preloadedAudio != nullptr && preloadedAudio->numFrames() > 0)
+    {
+        explorerLoadGen_.fetch_add(1, std::memory_order_acq_rel);
+        explorerLoading_ = false;
+        explorerAudio_ = std::move(preloadedAudio);
+        explorerFileLabel_.setText(file.getFileName() + " (select region -> Create track from selection)",
+                                   juce::dontSendNotification);
+        setScope(Scope::ExplorerFile);
+        return;
+    }
+
+    explorerAudio_.reset();
+    explorerLoading_ = true;
+    explorerFileLabel_.setText("Loading " + file.getFileName() + "...", juce::dontSendNotification);
+    setScope(Scope::ExplorerFile);
+
+    const std::uint64_t gen = explorerLoadGen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const double sr = engine_.sampleRate();
+    juce::Component::SafePointer<WaveEditorPanel> safeThis(this);
+    std::thread([safeThis, gen, file, sr]() {
+        SampleImporter imp;
+        std::shared_ptr<const AudioData> loaded;
+        try
+        {
+            if (auto opt = imp.loadAudioData(file.getFullPathName().toStdString(), sr))
+                loaded = std::make_shared<const AudioData>(std::move(*opt));
+        }
+        catch (...)
+        {
+            loaded.reset();
+        }
+        juce::MessageManager::callAsync([safeThis, gen, file, loaded = std::move(loaded)]() mutable {
+            if (safeThis == nullptr || gen != safeThis->explorerLoadGen_.load(std::memory_order_acquire))
+                return;
+            safeThis->explorerLoading_ = false;
+            safeThis->explorerAudio_ = std::move(loaded);
+            if (safeThis->explorerAudio_ != nullptr && safeThis->explorerAudio_->numFrames() > 0)
+            {
+                safeThis->explorerFileLabel_.setText(
+                    file.getFileName() + " (select region -> Create track from selection)",
+                    juce::dontSendNotification);
+            }
+            else
+            {
+                safeThis->explorerFileLabel_.setText("Could not decode " + file.getFileName(),
+                                                     juce::dontSendNotification);
+            }
+            safeThis->syncControlsFromModel();
+            safeThis->repaint();
+        });
+    }).detach();
+}
+
 void WaveEditorPanel::startPreviewFrom(double startPosNorm)
 {
-    auto raw = stretchCache_.getRawAudio(sampleId_);
+    auto raw = activeRawAudio();
     if (raw == nullptr || raw->numFrames() <= 0)
         return;
 
@@ -715,6 +800,12 @@ const Clip* WaveEditorPanel::findSelectedClip() const
 
 juce::String WaveEditorPanel::currentSummaryText() const
 {
+    if (scope_ == Scope::ExplorerFile)
+    {
+        if (explorerFile_.existsAsFile())
+            return "Explorer: " + explorerFile_.getFileName() + " (Chopper)";
+        return "Explorer File";
+    }
     if (!hasValidTrack())
         return "No track selected";
     const std::string name = song_.patternTrackName(patternId_, trackIndex_);
@@ -728,8 +819,15 @@ void WaveEditorPanel::setScope(Scope scope)
 {
     scope_ = scope;
     const bool isTrack = (scope_ == Scope::TrackSample);
+    const bool isClip = (scope_ == Scope::SelectedClip);
+    const bool isExplorer = (scope_ == Scope::ExplorerFile);
+
     trackScopeBtn_.setColour(juce::TextButton::buttonColourId, isTrack ? Palette::accent.withAlpha(0.32f) : Palette::surface);
-    clipScopeBtn_.setColour(juce::TextButton::buttonColourId, !isTrack ? juce::Colour(0xff22d3ee).withAlpha(0.32f) : Palette::surface);
+    clipScopeBtn_.setColour(juce::TextButton::buttonColourId, isClip ? juce::Colour(0xff22d3ee).withAlpha(0.32f) : Palette::surface);
+    explorerScopeBtn_.setColour(juce::TextButton::buttonColourId, isExplorer ? juce::Colour(0xfff59e0b).withAlpha(0.32f) : Palette::surface);
+
+    trackSelector_.setVisible(!isExplorer);
+    explorerFileLabel_.setVisible(isExplorer);
 
     for (juce::Component* c : std::initializer_list<juce::Component*>{
              &trimBtn_, &cutBtn_, &silenceBtn_, &normalizeBtn_, &fadeInBtn_, &fadeOutBtn_,
@@ -738,7 +836,7 @@ void WaveEditorPanel::setScope(Scope scope)
 
     for (juce::Component* c : std::initializer_list<juce::Component*>{
              &clipTrimBtn_, &clipReverseBtn_, &makeUniqueBtn_, &clipGainLabel_, &clipGainSlider_})
-        c->setVisible(!isTrack);
+        c->setVisible(isClip);
 
     syncControlsFromModel();
     resized();
@@ -805,27 +903,29 @@ void WaveEditorPanel::rebuildTrackSelector()
 void WaveEditorPanel::syncControlsFromModel()
 {
     isUpdating_ = true;
-    const bool hasAudio = sampleId_.isValid() && stretchCache_.getRawAudio(sampleId_) != nullptr;
+    const bool isExplorer = (scope_ == Scope::ExplorerFile);
+    const bool hasAudio = activeRawAudio() != nullptr;
+    const bool hasProjectAudio = !isExplorer && sampleId_.isValid() && stretchCache_.getRawAudio(sampleId_) != nullptr;
     const bool hasSel = hasSelection();
 
     if (playBtn_ != nullptr)
         playBtn_->setEnabled(hasAudio);
     if (loopBtn_ != nullptr)
         loopBtn_->setEnabled(hasAudio);
-    trimBtn_.setEnabled(hasAudio && hasSel);
-    cutBtn_.setEnabled(hasAudio && hasSel);
-    silenceBtn_.setEnabled(hasAudio && hasSel);
-    normalizeBtn_.setEnabled(hasAudio);
-    fadeInBtn_.setEnabled(hasAudio);
-    fadeOutBtn_.setEnabled(hasAudio);
-    gainSlider_.setEnabled(hasAudio);
-    applyGainBtn_.setEnabled(hasAudio);
+    trimBtn_.setEnabled(hasProjectAudio && hasSel);
+    cutBtn_.setEnabled(hasProjectAudio && hasSel);
+    silenceBtn_.setEnabled(hasProjectAudio && hasSel);
+    normalizeBtn_.setEnabled(hasProjectAudio);
+    fadeInBtn_.setEnabled(hasProjectAudio);
+    fadeOutBtn_.setEnabled(hasProjectAudio);
+    gainSlider_.setEnabled(hasProjectAudio);
+    applyGainBtn_.setEnabled(hasProjectAudio);
 
-    autoDetectBtn_.setEnabled(hasAudio);
-    beatGridBtn_.setEnabled(hasAudio);
-    clearMarkersBtn_.setEnabled(hasAudio);
+    autoDetectBtn_.setEnabled(hasProjectAudio);
+    beatGridBtn_.setEnabled(hasProjectAudio);
+    clearMarkersBtn_.setEnabled(hasProjectAudio);
     toNewTrackBtn_.setEnabled(hasAudio && hasSel);
-    beatsCombo_.setEnabled(hasAudio);
+    beatsCombo_.setEnabled(hasProjectAudio);
     if (const Sample* s = song_.findSample(sampleId_))
     {
         const int beats = std::max(1, static_cast<int>(std::round(s->loopCycleBeats())));
@@ -1153,12 +1253,13 @@ void WaveEditorPanel::applySampleFade(bool fadeIn)
 
 void WaveEditorPanel::extractSelectionToNewTrack()
 {
-    if (!hasSelection() || !sampleId_.isValid())
+    if (!hasSelection())
         return;
 
-    auto raw = stretchCache_.getRawAudio(sampleId_);
-    const Sample* srcSample = song_.findSample(sampleId_);
-    if (raw == nullptr || srcSample == nullptr || raw->numFrames() <= 0)
+    const bool isExplorer = (scope_ == Scope::ExplorerFile);
+    auto raw = activeRawAudio();
+    const Sample* srcSample = isExplorer ? nullptr : song_.findSample(sampleId_);
+    if (raw == nullptr || raw->numFrames() <= 0 || (!isExplorer && srcSample == nullptr))
         return;
 
     const std::int64_t total = raw->numFrames();
@@ -1178,8 +1279,12 @@ void WaveEditorPanel::extractSelectionToNewTrack()
     for (std::size_t ch = 0; ch < raw->channels.size(); ++ch)
         sliced.channels[ch].assign(raw->channels[ch].begin() + f0, raw->channels[ch].begin() + f1);
 
-    // Build a unique slice name based on the source sample name
-    std::string baseName = srcSample->name.empty() ? "Wave" : srcSample->name;
+    // Build a unique slice name based on the source sample or Explorer filename
+    std::string baseName = isExplorer
+                               ? explorerFile_.getFileNameWithoutExtension().toStdString()
+                               : (srcSample->name.empty() ? "Wave" : srcSample->name);
+    if (baseName.empty())
+        baseName = "Wave";
     std::string candidateName = baseName + " (slice)";
     int suffix = 2;
     auto nameExists = [&](const std::string& candidate)
@@ -1199,17 +1304,20 @@ void WaveEditorPanel::extractSelectionToNewTrack()
     newSample.loopBars = 1;
     newSample.loopBeats = 0.0;
     newSample.acidBpm = 0.0;
-    newSample.rootNote = srcSample->rootNote;
-    if (srcSample->durationSeconds > 0.0)
+    newSample.rootNote = (srcSample != nullptr) ? srcSample->rootNote : -1;
+    if (srcSample != nullptr && srcSample->durationSeconds > 0.0)
         newSample.durationSeconds = srcSample->durationSeconds * (static_cast<double>(newLen) / static_cast<double>(total));
     else
         newSample.durationSeconds = static_cast<double>(newLen) / std::max(8000.0, engine_.sampleRate());
 
     const double span = std::max(1e-6, selEndNorm_ - selStartNorm_);
-    for (double m : srcSample->stretchMarkers)
+    if (srcSample != nullptr)
     {
-        if (m > selStartNorm_ + 1e-4 && m < selEndNorm_ - 1e-4)
-            newSample.stretchMarkers.push_back((m - selStartNorm_) / span);
+        for (double m : srcSample->stretchMarkers)
+        {
+            if (m > selStartNorm_ + 1e-4 && m < selEndNorm_ - 1e-4)
+                newSample.stretchMarkers.push_back((m - selStartNorm_) / span);
+        }
     }
 
     const SampleId newSampleId = song_.addSample(newSample);
@@ -1928,19 +2036,36 @@ void WaveEditorPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::Mous
         return;
     }
 
-    if (e.mods.isShiftDown() || (std::abs(wheel.deltaX) > std::abs(wheel.deltaY) && zoom_ > 1.001))
+    if (e.mods.isAltDown() && std::abs(wheel.deltaY) > 1e-4f)
     {
-        const double vis = 1.0 / std::max(1.0, zoom_);
-        const double delta = (std::abs(wheel.deltaX) > 1e-4f ? -wheel.deltaX : -wheel.deltaY) * vis * 0.45;
-        scrollNorm_ = std::clamp(scrollNorm_ + delta, 0.0, std::max(0.0, 1.0 - vis));
+        const float factor = (wheel.deltaY > 0.0f) ? 1.15f : 0.87f;
+        verticalZoom_ = std::clamp(verticalZoom_ * factor, 1.0f, 4.0f);
+        syncZoomCorner();
         repaint();
         return;
     }
 
-    if (std::abs(wheel.deltaY) > 1e-4f)
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
     {
-        const double factor = std::pow(1.28, static_cast<double>(wheel.deltaY) * 3.0);
-        setZoom(zoom_ * factor, xToNorm(e.x));
+        const float delta = (std::abs(wheel.deltaY) > 1e-4f) ? wheel.deltaY : wheel.deltaX;
+        if (std::abs(delta) > 1e-4f)
+        {
+            const double factor = std::pow(1.28, static_cast<double>(delta) * 3.0);
+            setZoom(zoom_ * factor, xToNorm(e.x));
+        }
+        return;
+    }
+
+    // Plain / Shift / horizontal scroll pans horizontally when zoomed in (never zooms accidentally)
+    if (zoom_ > 1.001)
+    {
+        const double vis = 1.0 / std::max(1.0, zoom_);
+        const double rawDelta = (std::abs(wheel.deltaX) > std::abs(wheel.deltaY)) ? -wheel.deltaX : -wheel.deltaY;
+        if (std::abs(rawDelta) > 1e-4)
+        {
+            scrollNorm_ = std::clamp(scrollNorm_ + rawDelta * vis * 0.45, 0.0, std::max(0.0, 1.0 - vis));
+            repaint();
+        }
     }
 }
 
@@ -2017,8 +2142,8 @@ void WaveEditorPanel::paint(juce::Graphics& g)
     g.setColour(Palette::gridBeatLine);
     g.drawRoundedRectangle(waveformRect_.toFloat(), 4.0f, 1.0f);
 
-    const Sample* s = song_.findSample(sampleId_);
-    auto raw = stretchCache_.getRawAudio(sampleId_);
+    const Sample* s = (scope_ == Scope::ExplorerFile) ? nullptr : song_.findSample(sampleId_);
+    auto raw = activeRawAudio();
     const int x0 = waveformRect_.getX() + 4;
     const int w = std::max(1, waveformRect_.getWidth() - 8);
     const int y0 = waveformRect_.getY() + 18;
@@ -2191,9 +2316,11 @@ void WaveEditorPanel::paint(juce::Graphics& g)
     {
         g.setColour(Palette::textDim);
         g.setFont(Typography::label(false));
-        g.drawText(scope_ == Scope::SelectedClip
-                       ? "Select a clip on the timeline to edit it here (or switch to Track Sample)."
-                       : "No audio waveform on this track. Drag to select a range, double-click to add stretch markers.",
+        g.drawText(scope_ == Scope::ExplorerFile
+                       ? (explorerLoading_ ? "Loading audio file..." : "Select an audio file in Explorer and click Chop.")
+                       : (scope_ == Scope::SelectedClip
+                              ? "Select a clip on the timeline to edit it here (or switch to Track Sample)."
+                              : "No audio waveform on this track. Drag to select a range, double-click to add stretch markers."),
                    waveformRect_, juce::Justification::centred);
     }
 
@@ -2280,12 +2407,24 @@ void WaveEditorPanel::resized()
     if (loopBtn_ != nullptr)
         loopBtn_->setBounds(topBar.removeFromLeft(30));
     topBar.removeFromLeft(8);
-    trackScopeBtn_.setBounds(topBar.removeFromLeft(90));
+    trackScopeBtn_.setBounds(topBar.removeFromLeft(Typography::scaledPx(92)));
     topBar.removeFromLeft(3);
-    clipScopeBtn_.setBounds(topBar.removeFromLeft(90));
+    clipScopeBtn_.setBounds(topBar.removeFromLeft(Typography::scaledPx(92)));
+    if (explorerScopeBtn_.isVisible())
+    {
+        topBar.removeFromLeft(3);
+        explorerScopeBtn_.setBounds(topBar.removeFromLeft(Typography::scaledPx(92)));
+    }
     topBar.removeFromLeft(6);
-    trackSelector_.setBounds(topBar.removeFromLeft(std::clamp(topBar.getWidth() / 5, 110, 185)));
-    topBar.removeFromLeft(8);
+    if (scope_ == Scope::ExplorerFile)
+    {
+        explorerFileLabel_.setBounds(topBar);
+    }
+    else
+    {
+        trackSelector_.setBounds(topBar.removeFromLeft(std::clamp(topBar.getWidth() / 5, 110, 185)));
+        topBar.removeFromLeft(8);
+    }
 
     if (scope_ == Scope::TrackSample)
     {

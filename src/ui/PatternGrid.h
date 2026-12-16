@@ -283,6 +283,8 @@ class PatternGrid : public juce::Component,
     const Clip* findClipAt(juce::Point<int> pt) const;
     DragMode hitTestResize(juce::Point<int> pt, const Clip* targetClip = nullptr) const;
     int hitTestMarkerInRuler(juce::Point<int> pt) const noexcept;
+    std::optional<double> findNearestClipEdgeSnap(const Pattern& pat, double targetStep, double thresholdSteps) const;
+    bool hasOtherClipEdgeAt(const Pattern& pat, double step, double epsSteps = 0.002) const;
     juce::Colour sampleColour(SampleId id) const;
 
     const Song& song_;
@@ -304,6 +306,7 @@ class PatternGrid : public juce::Component,
     double splitHoverStep_ = -1.0;
     double playheadStep_ = -1.0;
     DragState drag_;
+    double alignGuideStep_ = -1.0;
     juce::String dragTooltipText_;
     juce::Point<int> dragCurrentMousePos_;
     int dragHoverTrack_ = -1;

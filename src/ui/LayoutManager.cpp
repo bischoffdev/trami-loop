@@ -84,27 +84,51 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
     p.explorerDirectory = v.getProperty("explorerDirectory", "").toString();
     p.explorerAutoPreview = static_cast<bool>(v.getProperty("explorerAutoPreview", p.explorerAutoPreview));
     p.explorerSyncPreview = static_cast<bool>(v.getProperty("explorerSyncPreview", p.explorerSyncPreview));
+    p.previewVolume = std::clamp(static_cast<float>(static_cast<double>(v.getProperty("previewVolume", static_cast<double>(p.previewVolume)))), 0.0f, 1.5f);
     p.explorerTreeWidth = std::clamp(static_cast<int>(v.getProperty("explorerTreeWidth", p.explorerTreeWidth)), 130, 600);
     p.skippedUpdateVersion = v.getProperty("skippedUpdateVersion", "").toString().trim();
     p.mmcEnabled = static_cast<bool>(v.getProperty("mmcEnabled", p.mmcEnabled));
 
     const auto bindingsVar = v.getProperty("midiRemoteBindings", {});
-    if (const auto* arr = bindingsVar.getArray())
+    auto parseBindingsArray = [](const juce::var& arrVar) {
+        std::vector<MidiRemoteBinding> out;
+        if (const auto* arr = arrVar.getArray())
+        {
+            for (const auto& item : *arr)
+            {
+                if (!item.isObject())
+                    continue;
+                const auto actionStr = item.getProperty("action", "").toString().toStdString();
+                if (auto act = MidiRemoteMapper::actionFromId(actionStr))
+                {
+                    MidiRemoteBinding b;
+                    b.action = *act;
+                    b.statusType = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("statusType", 0xB0)), 0x80, 0xEF));
+                    b.channel = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("channel", 0)), 0, 16));
+                    b.number = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("number", 0)), 0, 127));
+                    out.push_back(b);
+                }
+            }
+        }
+        return out;
+    };
+    p.midiRemoteBindings = parseBindingsArray(bindingsVar);
+
+    const auto profilesVar = v.getProperty("midiDeviceProfiles", {});
+    if (const auto* profArr = profilesVar.getArray())
     {
-        for (const auto& item : *arr)
+        for (const auto& item : *profArr)
         {
             if (!item.isObject())
                 continue;
-            const auto actionStr = item.getProperty("action", "").toString().toStdString();
-            if (auto act = MidiRemoteMapper::actionFromId(actionStr))
-            {
-                MidiRemoteBinding b;
-                b.action = *act;
-                b.statusType = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("statusType", 0xB0)), 0x80, 0xEF));
-                b.channel = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("channel", 0)), 0, 16));
-                b.number = static_cast<std::uint8_t>(std::clamp(static_cast<int>(item.getProperty("number", 0)), 0, 127));
-                p.midiRemoteBindings.push_back(b);
-            }
+            MidiDeviceProfile prof;
+            prof.deviceName = item.getProperty("deviceName", "").toString().toStdString();
+            if (prof.deviceName.empty())
+                continue;
+            prof.enableInstrument = static_cast<bool>(item.getProperty("enableInstrument", true));
+            prof.enableController = static_cast<bool>(item.getProperty("enableController", true));
+            prof.bindings = parseBindingsArray(item.getProperty("bindings", {}));
+            p.midiDeviceProfiles.push_back(std::move(prof));
         }
     }
     return p;
@@ -141,22 +165,40 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
         obj->setProperty("explorerDirectory", p.explorerDirectory);
     obj->setProperty("explorerAutoPreview", p.explorerAutoPreview);
     obj->setProperty("explorerSyncPreview", p.explorerSyncPreview);
+    obj->setProperty("previewVolume", static_cast<double>(p.previewVolume));
     obj->setProperty("explorerTreeWidth", p.explorerTreeWidth);
     if (p.skippedUpdateVersion.isNotEmpty())
         obj->setProperty("skippedUpdateVersion", p.skippedUpdateVersion);
     obj->setProperty("mmcEnabled", p.mmcEnabled);
 
-    juce::Array<juce::var> bindingsArr;
-    for (const auto& b : p.midiRemoteBindings)
+    auto serializeBindings = [](const std::vector<MidiRemoteBinding>& list) {
+        juce::Array<juce::var> arr;
+        for (const auto& b : list)
+        {
+            auto* bObj = new juce::DynamicObject();
+            bObj->setProperty("action", juce::String(MidiRemoteMapper::actionId(b.action)));
+            bObj->setProperty("statusType", static_cast<int>(b.statusType));
+            bObj->setProperty("channel", static_cast<int>(b.channel));
+            bObj->setProperty("number", static_cast<int>(b.number));
+            arr.add(juce::var(bObj));
+        }
+        return arr;
+    };
+    obj->setProperty("midiRemoteBindings", serializeBindings(p.midiRemoteBindings));
+
+    juce::Array<juce::var> profilesArr;
+    for (const auto& prof : p.midiDeviceProfiles)
     {
-        auto* bObj = new juce::DynamicObject();
-        bObj->setProperty("action", juce::String(MidiRemoteMapper::actionId(b.action)));
-        bObj->setProperty("statusType", static_cast<int>(b.statusType));
-        bObj->setProperty("channel", static_cast<int>(b.channel));
-        bObj->setProperty("number", static_cast<int>(b.number));
-        bindingsArr.add(juce::var(bObj));
+        if (prof.deviceName.empty())
+            continue;
+        auto* pObj = new juce::DynamicObject();
+        pObj->setProperty("deviceName", juce::String::fromUTF8(prof.deviceName.c_str()));
+        pObj->setProperty("enableInstrument", prof.enableInstrument);
+        pObj->setProperty("enableController", prof.enableController);
+        pObj->setProperty("bindings", serializeBindings(prof.bindings));
+        profilesArr.add(juce::var(pObj));
     }
-    obj->setProperty("midiRemoteBindings", bindingsArr);
+    obj->setProperty("midiDeviceProfiles", profilesArr);
 
     return prefsFile.replaceWithText(juce::JSON::toString(juce::var(obj), false));
 }

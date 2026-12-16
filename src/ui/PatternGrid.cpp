@@ -585,6 +585,63 @@ int PatternGrid::hitTestMarkerInRuler(juce::Point<int> pt) const noexcept
     return -1;
 }
 
+std::optional<double> PatternGrid::findNearestClipEdgeSnap(const Pattern& pat, double targetStep,
+                                                           double thresholdSteps) const
+{
+    double bestEdge = 0.0;
+    double bestDist = thresholdSteps;
+    bool found = false;
+
+    const int numTracks = static_cast<int>(pat.tracks.size());
+    for (int t = 0; t < numTracks; ++t)
+    {
+        for (const auto& c : pat.tracks[static_cast<std::size_t>(t)].clips)
+        {
+            if (drag_.find(c.id) != nullptr)
+                continue;
+
+            const double startEdge = c.startStep;
+            const double endEdge = c.startStep + clipSpan(c, t);
+
+            const double dStart = std::abs(targetStep - startEdge);
+            if (dStart <= bestDist)
+            {
+                bestDist = dStart;
+                bestEdge = startEdge;
+                found = true;
+            }
+            const double dEnd = std::abs(targetStep - endEdge);
+            if (dEnd <= bestDist)
+            {
+                bestDist = dEnd;
+                bestEdge = endEdge;
+                found = true;
+            }
+        }
+    }
+
+    if (found)
+        return bestEdge;
+    return std::nullopt;
+}
+
+bool PatternGrid::hasOtherClipEdgeAt(const Pattern& pat, double step, double epsSteps) const
+{
+    const int numTracks = static_cast<int>(pat.tracks.size());
+    for (int t = 0; t < numTracks; ++t)
+    {
+        for (const auto& c : pat.tracks[static_cast<std::size_t>(t)].clips)
+        {
+            if (drag_.find(c.id) != nullptr)
+                continue;
+            if (std::abs(c.startStep - step) <= epsSteps ||
+                std::abs((c.startStep + clipSpan(c, t)) - step) <= epsSteps)
+                return true;
+        }
+    }
+    return false;
+}
+
 void PatternGrid::mouseMove(const juce::MouseEvent& e)
 {
     if (drag_.active)
@@ -2197,6 +2254,33 @@ void PatternGrid::paint(juce::Graphics& g)
         g.drawVerticalLine(sx, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
     }
 
+    // Clip-edge magnetic alignment guide line across tracks
+    if (drag_.active && alignGuideStep_ >= 0.0)
+    {
+        const float gx = static_cast<float>(stepToX(alignGuideStep_)) + 0.5f;
+        const float topY = static_cast<float>(kRulerHeight);
+        const float botY = static_cast<float>(totalHeight);
+        const juce::Colour guideCol(0xff38bdf8);
+
+        // Soft outer glow
+        g.setColour(guideCol.withAlpha(0.22f));
+        g.drawLine(gx, topY, gx, botY, 4.0f);
+
+        // Crisp dashed alignment line
+        g.setColour(guideCol.withAlpha(0.95f));
+        const float dashLengths[2] = {5.0f, 3.0f};
+        g.drawDashedLine(juce::Line<float>(gx, topY, gx, botY), dashLengths, 2, 1.4f);
+
+        // Small diamond indicator at ruler bottom edge
+        juce::Path diamond;
+        diamond.startNewSubPath(gx, topY - 4.0f);
+        diamond.lineTo(gx + 4.0f, topY);
+        diamond.lineTo(gx, topY + 4.0f);
+        diamond.lineTo(gx - 4.0f, topY);
+        diamond.closeSubPath();
+        g.fillPath(diamond);
+    }
+
     // Active grid cursor / target cell (for paste and new clip insertion)
     if (cursorTrack_ >= 0 && cursorTrack_ < numTracks && cursorStep_ >= 0 && selectedClips_.empty())
     {
@@ -3658,10 +3742,16 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
         if (e.getDistanceFromDragStart() < 3)
             return;
 
+        const double prevAlignGuide = alignGuideStep_;
+        alignGuideStep_ = -1.0;
+
         const double deltaStepsRaw = xToStep(e.getPosition().x) - xToStep(drag_.startMousePos.x);
-        const bool disableSnap = isGridDisabled() || e.mods.isShiftDown();
+        const bool bypassAllSnap = e.mods.isShiftDown();
+        const bool disableGridSnap = isGridDisabled() || bypassAllSnap;
         const int effectiveRasterSteps = effectiveGridSnapSteps();
         const double raster = static_cast<double>(effectiveRasterSteps);
+        // Light 6px magnetic snap threshold to other clip start/end edges
+        const double edgeSnapThresholdSteps = 6.0 / std::max(1.0, stepWidth_);
 
         // Primary clip item
         const auto* primaryItem = drag_.find(drag_.primaryClipId);
@@ -3669,23 +3759,71 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
             primaryItem = &drag_.items[0];
 
         double effectiveDelta = 0.0;
+        bool snappedToClipEdge = false;
         if (primaryItem != nullptr)
         {
-            if (disableSnap)
+            const double rawStart = primaryItem->originalStartStep + deltaStepsRaw;
+            const double rawEnd = rawStart + primaryItem->originalLengthSteps;
+
+            // Check light magnetic snap to any other clip's start or end edge
+            double bestEdgeDelta = 0.0;
+            double bestEdgeDist = edgeSnapThresholdSteps + 1.0;
+            bool foundEdgeSnap = false;
+            if (!bypassAllSnap)
             {
-                effectiveDelta = deltaStepsRaw;
+                if (auto startSnap = findNearestClipEdgeSnap(*pat, rawStart, edgeSnapThresholdSteps))
+                {
+                    const double d = std::abs(*startSnap - rawStart);
+                    if (d < bestEdgeDist)
+                    {
+                        bestEdgeDist = d;
+                        bestEdgeDelta = *startSnap - primaryItem->originalStartStep;
+                        foundEdgeSnap = true;
+                    }
+                }
+                if (auto endSnap = findNearestClipEdgeSnap(*pat, rawEnd, edgeSnapThresholdSteps))
+                {
+                    const double d = std::abs(*endSnap - rawEnd);
+                    if (d < bestEdgeDist)
+                    {
+                        bestEdgeDist = d;
+                        bestEdgeDelta = (*endSnap - primaryItem->originalLengthSteps) - primaryItem->originalStartStep;
+                        foundEdgeSnap = true;
+                    }
+                }
+            }
+
+            if (disableGridSnap)
+            {
+                if (foundEdgeSnap)
+                {
+                    effectiveDelta = bestEdgeDelta;
+                    snappedToClipEdge = true;
+                }
+                else
+                {
+                    effectiveDelta = deltaStepsRaw;
+                }
             }
             else
             {
-                // Standard behavior: snap the dragged clip's start position to the visible grid
-                const double targetStart = primaryItem->originalStartStep + deltaStepsRaw;
-                const double snappedStart = std::round(targetStart / raster) * raster;
-                effectiveDelta = snappedStart - primaryItem->originalStartStep;
+                const double gridStart = std::round(rawStart / raster) * raster;
+                const double gridDist = std::abs(gridStart - rawStart);
+                const double tieBiasSteps = 1.0 / std::max(1.0, stepWidth_);
+                if (foundEdgeSnap && bestEdgeDist <= gridDist + tieBiasSteps)
+                {
+                    effectiveDelta = bestEdgeDelta;
+                    snappedToClipEdge = true;
+                }
+                else
+                {
+                    effectiveDelta = gridStart - primaryItem->originalStartStep;
+                }
             }
         }
         else
         {
-            effectiveDelta = disableSnap ? deltaStepsRaw : (std::round(deltaStepsRaw / raster) * raster);
+            effectiveDelta = disableGridSnap ? deltaStepsRaw : (std::round(deltaStepsRaw / raster) * raster);
         }
 
         double minDelta = -100000.0;
@@ -3721,7 +3859,7 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
         for (auto& item : drag_.items)
         {
             double newStep = item.originalStartStep + clampedDelta;
-            if (!disableSnap)
+            if (!disableGridSnap && !snappedToClipEdge)
             {
                 newStep = std::round(newStep / raster) * raster;
                 const double maxSnappedStep =
@@ -3739,6 +3877,17 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
                 anyChanged = true;
             }
         }
+
+        // Update alignment guide if primary clip's start or end aligns with another clip's edge
+        if (pat != nullptr && primaryItem != nullptr)
+        {
+            if (hasOtherClipEdgeAt(*pat, primaryItem->currentStartStep))
+                alignGuideStep_ = primaryItem->currentStartStep;
+            else if (hasOtherClipEdgeAt(*pat, primaryItem->currentStartStep + primaryItem->currentLengthSteps))
+                alignGuideStep_ = primaryItem->currentStartStep + primaryItem->currentLengthSteps;
+        }
+        if (std::abs(alignGuideStep_ - prevAlignGuide) > 0.001)
+            anyChanged = true;
 
         const int numTracks = static_cast<int>(pat->tracks.size());
         const int deltaY = e.getPosition().y - drag_.startMousePos.y;
@@ -3793,10 +3942,15 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
         if (e.getDistanceFromDragStart() < 3)
             return;
 
+        const double prevAlignGuide = alignGuideStep_;
+        alignGuideStep_ = -1.0;
+
         const double deltaStepsRaw = xToStep(e.getPosition().x) - xToStep(drag_.startMousePos.x);
-        const bool disableSnap = isGridDisabled() || e.mods.isShiftDown();
+        const bool bypassAllSnap = e.mods.isShiftDown();
+        const bool disableSnap = isGridDisabled() || bypassAllSnap;
         const int effectiveRasterSteps = effectiveGridSnapSteps();
         const double raster = static_cast<double>(effectiveRasterSteps);
+        const double edgeSnapThresholdSteps = 6.0 / std::max(1.0, stepWidth_);
 
         // Check if resizing outside current pattern boundaries -> automatically add bar(s)
         double maxTargetEnd = 0.0;
@@ -3815,20 +3969,27 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
         for (auto& item : drag_.items)
         {
             const double patLen = static_cast<double>(pat->lengthSteps());
+            const double targetEnd = item.originalStartStep + item.originalLengthSteps + deltaStepsRaw;
+            const auto edgeSnap = (!bypassAllSnap && pat != nullptr)
+                                      ? findNearestClipEdgeSnap(*pat, targetEnd, edgeSnapThresholdSteps)
+                                      : std::nullopt;
             double newLen = item.originalLengthSteps;
             if (disableSnap)
             {
-                // Without snapping: make them exactly as small or big as user wants (sub grid)!
                 const double maxLen = std::max(0.05, patLen - item.originalStartStep);
-                newLen = std::clamp(item.originalLengthSteps + deltaStepsRaw, 0.05, maxLen);
+                const double chosenEnd = edgeSnap.has_value() ? *edgeSnap : targetEnd;
+                newLen = std::clamp(chosenEnd - item.originalStartStep, 0.05, maxLen);
             }
             else
             {
-                // When resizing right: snap right edge to grid!
-                const double targetEnd = item.originalStartStep + item.originalLengthSteps + deltaStepsRaw;
                 const double snappedEnd = std::round(targetEnd / raster) * raster;
-                const double maxLen = std::max(raster, patLen - item.originalStartStep);
-                newLen = std::clamp(snappedEnd - item.originalStartStep, raster, maxLen);
+                const double tieBiasSteps = 1.0 / std::max(1.0, stepWidth_);
+                const bool useEdge = edgeSnap.has_value() &&
+                                     (std::abs(*edgeSnap - targetEnd) <= std::abs(snappedEnd - targetEnd) + tieBiasSteps);
+                const double chosenEnd = useEdge ? *edgeSnap : snappedEnd;
+                const double minLen = useEdge ? 0.05 : raster;
+                const double maxLen = std::max(minLen, patLen - item.originalStartStep);
+                newLen = std::clamp(chosenEnd - item.originalStartStep, minLen, maxLen);
             }
 
             if (std::abs(newLen - item.currentLengthSteps) > 0.001)
@@ -3837,6 +3998,18 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
                 anyChanged = true;
             }
         }
+
+        if (pat != nullptr && !drag_.items.empty())
+        {
+            const auto* primaryItem = drag_.find(drag_.primaryClipId);
+            if (!primaryItem)
+                primaryItem = &drag_.items[0];
+            const double endStep = primaryItem->currentStartStep + primaryItem->currentLengthSteps;
+            if (hasOtherClipEdgeAt(*pat, endStep))
+                alignGuideStep_ = endStep;
+        }
+        if (std::abs(alignGuideStep_ - prevAlignGuide) > 0.001)
+            anyChanged = true;
 
         if (anyChanged)
         {
@@ -3850,29 +4023,41 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
         if (e.getDistanceFromDragStart() < 3)
             return;
 
+        const double prevAlignGuide = alignGuideStep_;
+        alignGuideStep_ = -1.0;
+
         const double deltaStepsRaw = xToStep(e.getPosition().x) - xToStep(drag_.startMousePos.x);
-        const bool disableSnap = isGridDisabled() || e.mods.isShiftDown();
+        const bool bypassAllSnap = e.mods.isShiftDown();
+        const bool disableSnap = isGridDisabled() || bypassAllSnap;
         const int effectiveRasterSteps = effectiveGridSnapSteps();
         const double raster = static_cast<double>(effectiveRasterSteps);
+        const double edgeSnapThresholdSteps = 6.0 / std::max(1.0, stepWidth_);
 
         bool anyChanged = false;
         for (auto& item : drag_.items)
         {
             const double originalEndStep = item.originalStartStep + item.originalLengthSteps;
+            const double targetStart = item.originalStartStep + deltaStepsRaw;
+            const auto edgeSnap = (!bypassAllSnap && pat != nullptr)
+                                      ? findNearestClipEdgeSnap(*pat, targetStart, edgeSnapThresholdSteps)
+                                      : std::nullopt;
             double newStart = item.originalStartStep;
             double newLen = item.originalLengthSteps;
             double newOffset = item.originalOffsetSteps;
             if (disableSnap)
             {
-                // Without snapping: sub grid placement!
-                newStart = std::clamp(item.originalStartStep + deltaStepsRaw, 0.0, originalEndStep - 0.05);
+                const double chosenStart = edgeSnap.has_value() ? *edgeSnap : targetStart;
+                newStart = std::clamp(chosenStart, 0.0, originalEndStep - 0.05);
             }
             else
             {
-                // Snap start to the grid!
-                const double targetStart = item.originalStartStep + deltaStepsRaw;
                 const double snappedStart = std::round(targetStart / raster) * raster;
-                newStart = std::clamp(snappedStart, 0.0, originalEndStep - raster);
+                const double tieBiasSteps = 1.0 / std::max(1.0, stepWidth_);
+                const bool useEdge = edgeSnap.has_value() &&
+                                     (std::abs(*edgeSnap - targetStart) <= std::abs(snappedStart - targetStart) + tieBiasSteps);
+                const double chosenStart = useEdge ? *edgeSnap : snappedStart;
+                const double minLen = useEdge ? 0.05 : raster;
+                newStart = std::clamp(chosenStart, 0.0, originalEndStep - minLen);
             }
             const double delta = newStart - item.originalStartStep;
             newOffset = std::max(0.0, item.originalOffsetSteps + delta);
@@ -3888,6 +4073,17 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
                 anyChanged = true;
             }
         }
+
+        if (pat != nullptr && !drag_.items.empty())
+        {
+            const auto* primaryItem = drag_.find(drag_.primaryClipId);
+            if (!primaryItem)
+                primaryItem = &drag_.items[0];
+            if (hasOtherClipEdgeAt(*pat, primaryItem->currentStartStep))
+                alignGuideStep_ = primaryItem->currentStartStep;
+        }
+        if (std::abs(alignGuideStep_ - prevAlignGuide) > 0.001)
+            anyChanged = true;
 
         if (anyChanged)
         {
@@ -4287,6 +4483,7 @@ void PatternGrid::mouseUp(const juce::MouseEvent& e)
 
     drag_.active = false;
     drag_.mode = DragMode::None;
+    alignGuideStep_ = -1.0;
     dragTooltipText_ = {};
     mouseMove(e);
     repaint();

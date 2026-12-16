@@ -149,13 +149,17 @@ inline void setBaseSize(float pt) noexcept
     currentBaseSize = std::clamp(pt, kMinBaseSize, kMaxBaseSize);
 }
 
-// Dynamic tier sizes derived from baseSize() (at default 12pt: 10, 11, 12, 13, 14, 17)
-inline float microSize() noexcept   { return std::max(8.5f, currentBaseSize - 2.0f); }
-inline float smallSize() noexcept   { return std::max(9.5f, currentBaseSize - 1.0f); }
+// Dynamic tier sizes derived from baseSize() (at default 12pt: 10.5, 11.5, 12, 13, 14, 17)
+inline float microSize() noexcept   { return std::max(10.0f, currentBaseSize - 1.5f); }
+inline float smallSize() noexcept   { return std::max(10.5f, currentBaseSize - 0.5f); }
 inline float bodySize() noexcept    { return currentBaseSize; }
 inline float labelSize() noexcept   { return currentBaseSize + 1.0f; }
 inline float headingSize() noexcept { return currentBaseSize + 2.0f; }
 inline float displaySize() noexcept { return currentBaseSize + 5.0f; }
+inline int scaledPx(int designPx) noexcept
+{
+    return std::max(1, juce::roundToInt(static_cast<float>(designPx) * scale()));
+}
 
 inline juce::FontOptions regularRaw(float px)
 {
@@ -218,6 +222,14 @@ public:
     juce::Font getPopupMenuFont() override;
     void getIdealPopupMenuItemSize(const juce::String& text, bool isSeparator, int standardMenuItemHeight,
                                    int& idealWidth, int& idealHeight) override;
+
+    juce::Font getMenuBarFont(juce::MenuBarComponent&, int itemIndex, const juce::String& itemText) override;
+    int getMenuBarItemWidth(juce::MenuBarComponent&, int itemIndex, const juce::String& itemText) override;
+    void drawMenuBarBackground(juce::Graphics&, int width, int height, bool isMouseOverBar,
+                               juce::MenuBarComponent&) override;
+    void drawMenuBarItem(juce::Graphics&, int width, int height, int itemIndex, const juce::String& itemText,
+                         bool isMouseOverItem, bool isMenuOpen, bool isMouseOverBar,
+                         juce::MenuBarComponent&) override;
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
     void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
                             bool isSeparator, bool isActive, bool isHighlighted, bool isTicked,

@@ -105,14 +105,16 @@ public:
         }
 
         const int rowsPerCol = std::max(1, rowsPerColumn());
+        const int rowH = rowHeight();
+        const int colW = colWidth();
         const auto clip = g.getClipBounds();
 
         for (int i = 0; i < static_cast<int>(files_.size()); ++i)
         {
             const int col = i / rowsPerCol;
             const int row = i % rowsPerCol;
-            const juce::Rectangle<int> cell(kPadX + col * kColWidth, kPadY + row * kRowHeight,
-                                            kColWidth - 6, kRowHeight);
+            const juce::Rectangle<int> cell(kPadX + col * colW, kPadY + row * rowH,
+                                            colW - 6, rowH);
             if (!cell.intersects(clip))
                 continue;
 
@@ -244,22 +246,22 @@ public:
     }
 
 private:
-    static constexpr int kRowHeight = 24;
-    static constexpr int kColWidth = 240;
+    static int rowHeight() noexcept { return std::max(22, Typography::scaledPx(24)); }
+    static int colWidth() noexcept { return std::max(220, Typography::scaledPx(240)); }
     static constexpr int kPadX = 6;
     static constexpr int kPadY = 4;
 
     int rowsPerColumn() const
     {
-        return std::max(1, (viewH_ - kPadY * 2) / kRowHeight);
+        return std::max(1, (viewH_ - kPadY * 2) / rowHeight());
     }
 
     void updateLayoutSize()
     {
         const int rowsPerCol = rowsPerColumn();
         const int numCols = files_.empty() ? 1 : (static_cast<int>(files_.size()) + rowsPerCol - 1) / rowsPerCol;
-        const int contentW = std::max(viewW_, kPadX * 2 + numCols * kColWidth);
-        const int contentH = std::max(viewH_, kPadY * 2 + rowsPerCol * kRowHeight);
+        const int contentW = std::max(viewW_, kPadX * 2 + numCols * colWidth());
+        const int contentH = std::max(viewH_, kPadY * 2 + rowsPerCol * rowHeight());
         setSize(contentW, contentH);
     }
 
@@ -269,8 +271,8 @@ private:
             return -1;
 
         const int rowsPerCol = rowsPerColumn();
-        const int col = (pt.x - kPadX) / kColWidth;
-        const int row = (pt.y - kPadY) / kRowHeight;
+        const int col = (pt.x - kPadX) / colWidth();
+        const int row = (pt.y - kPadY) / rowHeight();
         if (row < 0 || row >= rowsPerCol || col < 0)
             return -1;
 
@@ -299,8 +301,8 @@ private:
 
         const int rowsPerCol = rowsPerColumn();
         const int col = selectedIndex_ / rowsPerCol;
-        const int xL = kPadX + col * kColWidth;
-        const int xR = xL + kColWidth;
+        const int xL = kPadX + col * colWidth();
+        const int xR = xL + colWidth();
         const int curX = vp->getViewPositionX();
         const int visW = vp->getViewWidth();
 
@@ -380,7 +382,7 @@ public:
 
     juce::String getUniqueName() const override { return dir_.getFullPathName(); }
 
-    int getItemHeight() const override { return 22; }
+    int getItemHeight() const override { return std::max(22, Typography::scaledPx(24)); }
 
     void itemOpennessChanged(bool isNowOpen) override
     {
@@ -615,9 +617,37 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
     syncPreviewToggle_.setTooltip("In-Sync Auditioning: Time-stretch loops to project BPM, conform to project Key, and beat-sync preview when playing");
     addAndMakeVisible(syncPreviewToggle_);
 
+    previewVolLabel_.setFont(Typography::small(true));
+    previewVolLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+    previewVolLabel_.setJustificationType(juce::Justification::centredRight);
+    addAndMakeVisible(previewVolLabel_);
+
+    previewVolumeSlider_.setRange(0.0, 1.5, 0.01);
+    previewVolumeSlider_.setValue(engine_.sequencer().previewGain(), juce::dontSendNotification);
+    previewVolumeSlider_.setDoubleClickReturnValue(true, 0.85);
+    previewVolumeSlider_.setTooltip("Preview / Audition Volume (double-click to reset)");
+    previewVolumeSlider_.onValueChange = [this]()
+    {
+        engine_.sequencer().setPreviewGain(static_cast<float>(previewVolumeSlider_.getValue()));
+    };
+    addAndMakeVisible(previewVolumeSlider_);
+
     previewButton_.setTooltip("Preview selected sample (Space)");
     previewButton_.onClick = [this]() { previewCurrentSelection(); };
     addAndMakeVisible(previewButton_);
+
+    chopButton_.setTooltip("Open in Wave Editor to zoom, preview a portion, and slice into a new track");
+    chopButton_.setEnabled(false);
+    chopButton_.onClick = [this]()
+    {
+        if (selectedFile_.existsAsFile() && onOpenInWaveEditor_)
+        {
+            const auto pathStr = selectedFile_.getFullPathName().toStdString();
+            auto preloaded = (selectedAudioPath_ == pathStr) ? selectedAudio_ : nullptr;
+            onOpenInWaveEditor_(selectedFile_, std::move(preloaded));
+        }
+    };
+    addAndMakeVisible(chopButton_);
 
     addLoopButton_.setTooltip("Add as Loop to New Track");
     addLoopButton_.onClick = [this]()
@@ -658,6 +688,7 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
     };
     addAndMakeVisible(addDiskButton_);
 
+    previewWorkerThread_ = std::thread([this]() { previewWorkerLoop(); });
     populateFilesForDirectory(root);
     startTimerHz(20);
 }
@@ -665,9 +696,122 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
 SampleBrowserPanel::~SampleBrowserPanel()
 {
     stopTimer();
+    previewGeneration_.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lk(previewMutex_);
+        stopPreviewWorker_ = true;
+        pendingPreviewJob_.reset();
+    }
+    previewCv_.notify_all();
+    if (previewWorkerThread_.joinable())
+        previewWorkerThread_.join();
     if (folderTree_ != nullptr)
         folderTree_->setRootItem(nullptr);
     folderTreeRoot_.reset();
+}
+
+void SampleBrowserPanel::previewWorkerLoop()
+{
+    SampleImporter workerImporter;
+    for (;;)
+    {
+        PreviewLoadJob job;
+        {
+            std::unique_lock<std::mutex> lk(previewMutex_);
+            previewCv_.wait(lk, [this]() { return stopPreviewWorker_ || pendingPreviewJob_.has_value(); });
+            if (stopPreviewWorker_)
+                return;
+            job = std::move(*pendingPreviewJob_);
+            pendingPreviewJob_.reset();
+        }
+
+        if (job.generation != previewGeneration_.load(std::memory_order_acquire))
+            continue;
+
+        const auto filePath = job.file.getFullPathName().toStdString();
+        auto acidMeta = AcidChunkReader::readFromFile(filePath);
+        std::shared_ptr<const AudioData> audioPtr;
+        try
+        {
+            if (auto audioOpt = workerImporter.loadAudioData(filePath, job.sampleRate))
+                audioPtr = std::make_shared<const AudioData>(std::move(*audioOpt));
+        }
+        catch (...)
+        {
+            audioPtr.reset();
+        }
+
+        if (job.generation != previewGeneration_.load(std::memory_order_acquire))
+            continue;
+
+        juce::Component::SafePointer<SampleBrowserPanel> safeThis(this);
+        juce::MessageManager::callAsync(
+            [safeThis, gen = job.generation, file = job.file, audioPtr = std::move(audioPtr),
+             acidMeta = std::move(acidMeta), autoPlay = job.autoPlay]() mutable
+            {
+                if (safeThis != nullptr)
+                    safeThis->applyLoadedPreview(gen, file, std::move(audioPtr), std::move(acidMeta), autoPlay);
+            });
+    }
+}
+
+void SampleBrowserPanel::applyLoadedPreview(std::uint64_t gen, const juce::File& file,
+                                            std::shared_ptr<const AudioData> audio,
+                                            std::optional<AcidMetadata> acidMeta,
+                                            bool autoPlay)
+{
+    if (gen != previewGeneration_.load(std::memory_order_acquire))
+        return;
+
+    previewLoading_ = false;
+    selectedAcidMeta_ = std::move(acidMeta);
+
+    if (audio != nullptr && audio->numFrames() > 0)
+    {
+        selectedAudio_ = std::move(audio);
+        selectedAudioPath_ = file.getFullPathName().toStdString();
+        previewDuration_ = static_cast<double>(selectedAudio_->numFrames()) / engine_.sampleRate();
+        juce::String acidInfo;
+        if (selectedAcidMeta_.has_value() && selectedAcidMeta_->isAcidized)
+        {
+            if (selectedAcidMeta_->isDiskBased)
+            {
+                acidInfo = " | Disk";
+            }
+            else if (selectedAcidMeta_->isOneShot)
+            {
+                acidInfo = " | One-Shot";
+            }
+            else
+            {
+                const double trueBpm = (selectedAcidMeta_->numBeats > 0 && previewDuration_ > 0.0)
+                    ? ((static_cast<double>(selectedAcidMeta_->numBeats) * 60.0) / previewDuration_)
+                    : selectedAcidMeta_->tempo;
+                acidInfo = " | Loop (" + juce::String(selectedAcidMeta_->numBeats) + "b, " +
+                           juce::String(trueBpm, 1) + " BPM";
+                if (selectedAcidMeta_->rootNote >= 0)
+                    acidInfo += juce::String(", ") + Sample::pitchClassName(selectedAcidMeta_->rootNote);
+                acidInfo += ")";
+            }
+        }
+        fileDetailsLabel_.setText(
+            juce::String(previewDuration_, 2) + "s | " +
+            juce::String(static_cast<int>(engine_.sampleRate())) + " Hz | " +
+            (selectedAudio_->numChannels() == 2 ? "Stereo" : "Mono") +
+            acidInfo,
+            juce::dontSendNotification);
+
+        if (autoPlay)
+            previewCurrentSelection(0.0, true);
+    }
+    else
+    {
+        selectedAudio_.reset();
+        selectedAudioPath_.clear();
+        previewDuration_ = 0.0;
+        fileDetailsLabel_.setText("Could not load audio details", juce::dontSendNotification);
+    }
+    repaint();
 }
 
 void SampleBrowserPanel::rebuildFolderTreeRoots()
@@ -879,55 +1023,38 @@ void SampleBrowserPanel::onAudioFileSelected(juce::File file)
         const auto filePath = file.getFullPathName().toStdString();
         pathLabel_.setText(file.getFullPathName(), juce::dontSendNotification);
         fileNameLabel_.setText(file.getFileName(), juce::dontSendNotification);
+        chopButton_.setEnabled(true);
 
-        selectedAcidMeta_ = AcidChunkReader::readFromFile(filePath);
-        auto audioOpt = importer_.loadAudioData(filePath, engine_.sampleRate());
-        if (audioOpt.has_value())
+        if (selectedAudio_ != nullptr && selectedAudioPath_ == filePath)
         {
-            selectedAudio_ = std::make_shared<const AudioData>(std::move(*audioOpt));
-            previewDuration_ = static_cast<double>(selectedAudio_->numFrames()) / engine_.sampleRate();
-            juce::String acidInfo;
-            if (selectedAcidMeta_.has_value() && selectedAcidMeta_->isAcidized)
-            {
-                if (selectedAcidMeta_->isDiskBased)
-                {
-                    acidInfo = " | Disk";
-                }
-                else if (selectedAcidMeta_->isOneShot)
-                {
-                    acidInfo = " | One-Shot";
-                }
-                else
-                {
-                    const double trueBpm = (selectedAcidMeta_->numBeats > 0 && previewDuration_ > 0.0)
-                        ? ((static_cast<double>(selectedAcidMeta_->numBeats) * 60.0) / previewDuration_)
-                        : selectedAcidMeta_->tempo;
-                    acidInfo = " | Loop (" + juce::String(selectedAcidMeta_->numBeats) + "b, " +
-                               juce::String(trueBpm, 1) + " BPM";
-                    if (selectedAcidMeta_->rootNote >= 0)
-                        acidInfo += juce::String(", ") + Sample::pitchClassName(selectedAcidMeta_->rootNote);
-                    acidInfo += ")";
-                }
-            }
-            fileDetailsLabel_.setText(
-                juce::String(previewDuration_, 2) + "s | " +
-                juce::String(static_cast<int>(engine_.sampleRate())) + " Hz | " +
-                (selectedAudio_->numChannels() == 2 ? "Stereo" : "Mono") +
-                acidInfo,
-                juce::dontSendNotification);
+            previewLoading_ = false;
+            if (autoPreviewToggle_.getToggleState())
+                previewCurrentSelection(0.0, true);
         }
         else
         {
+            // Non-blocking background decode so huge files / long CD tracks never freeze the UI
             selectedAudio_.reset();
+            selectedAudioPath_.clear();
+            selectedAcidMeta_.reset();
             previewDuration_ = 0.0;
-            fileDetailsLabel_.setText("Could not load audio details", juce::dontSendNotification);
-        }
+            previewLoading_ = true;
+            fileDetailsLabel_.setText("Loading preview...", juce::dontSendNotification);
 
-        if (autoPreviewToggle_.getToggleState())
-            previewCurrentSelection();
+            const std::uint64_t gen = previewGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
+            {
+                std::lock_guard<std::mutex> lk(previewMutex_);
+                pendingPreviewJob_ = PreviewLoadJob{gen, file, engine_.sampleRate(), autoPreviewToggle_.getToggleState()};
+            }
+            previewCv_.notify_one();
+        }
+    }
+    else
+    {
+        chopButton_.setEnabled(false);
     }
 
-    if (engine_.sequencer().isPreviewActive() && currentPreviewPath_ == file.getFullPathName().toStdString())
+    if (engine_.sequencer().isPreviewActive())
     {
         previewButton_.setIcon(IconButton::Icon::Stop);
         previewButton_.setLabel("Stop");
@@ -954,7 +1081,9 @@ void SampleBrowserPanel::onAudioFileDoubleClicked(juce::File file)
     if (file.existsAsFile())
     {
         selectedFile_ = file;
-        previewCurrentSelection();
+        const bool isSamePlaying = engine_.sequencer().isPreviewActive() &&
+                                   currentPreviewPath_ == file.getFullPathName().toStdString();
+        previewCurrentSelection(0.0, !isSamePlaying);
     }
 }
 
@@ -1089,17 +1218,9 @@ void SampleBrowserPanel::selectDirectory(juce::File dir)
     }
 }
 
-void SampleBrowserPanel::previewCurrentSelection()
+void SampleBrowserPanel::previewCurrentSelection(double startNorm, bool forceStart)
 {
-    const auto file = selectedFile_;
-    if (!file.existsAsFile())
-        return;
-
-    const auto filePath = file.getFullPathName().toStdString();
-    if (!importer_.isSupportedFormat(filePath))
-        return;
-
-    if (engine_.sequencer().isPreviewActive() && currentPreviewPath_ == filePath)
+    if (!forceStart && engine_.sequencer().isPreviewActive())
     {
         engine_.sequencer().stopPreview();
         currentPreviewPath_.clear();
@@ -1111,13 +1232,27 @@ void SampleBrowserPanel::previewCurrentSelection()
         return;
     }
 
-    if (selectedAudio_ == nullptr || selectedAudio_->numFrames() == 0 || currentPreviewPath_ != filePath)
+    const auto file = selectedFile_;
+    if (!file.existsAsFile())
+        return;
+
+    const auto filePath = file.getFullPathName().toStdString();
+    if (!importer_.isSupportedFormat(filePath))
+        return;
+
+    // If still decoding asynchronously on background worker, request auto-play on completion instead of blocking UI
+    if (selectedAudio_ == nullptr || selectedAudio_->numFrames() == 0 || selectedAudioPath_ != filePath)
     {
-        selectedAcidMeta_ = AcidChunkReader::readFromFile(filePath);
-        auto audioOpt = importer_.loadAudioData(filePath, engine_.sampleRate());
-        if (!audioOpt.has_value())
-            return;
-        selectedAudio_ = std::make_shared<const AudioData>(std::move(*audioOpt));
+        previewLoading_ = true;
+        fileDetailsLabel_.setText("Loading preview...", juce::dontSendNotification);
+        const std::uint64_t gen = previewGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        {
+            std::lock_guard<std::mutex> lk(previewMutex_);
+            pendingPreviewJob_ = PreviewLoadJob{gen, file, engine_.sampleRate(), true};
+        }
+        previewCv_.notify_one();
+        repaint();
+        return;
     }
 
     currentPreviewPath_ = filePath;
@@ -1127,11 +1262,12 @@ void SampleBrowserPanel::previewCurrentSelection()
     bool loopPreview = false;
 
     const bool hasAcid = (selectedAcidMeta_.has_value() && selectedAcidMeta_->isAcidized);
-    const bool isLoopCandidate = hasAcid
-        ? (!selectedAcidMeta_->isOneShot && !selectedAcidMeta_->isDiskBased)
-        : (rawDur >= 0.35 && rawDur <= 16.0);
+    // Only sync-stretch short/medium loops (<= 30s) so huge files/songs preview instantaneously
+    const bool isLoopCandidate = (rawDur <= 30.0) &&
+        (hasAcid ? (!selectedAcidMeta_->isOneShot && !selectedAcidMeta_->isDiskBased)
+                 : (rawDur >= 0.35 && rawDur <= 16.0));
 
-    if (syncPreviewToggle_.getToggleState() && isLoopCandidate && rawDur > 0.05 && song_.bpm() > 20.0)
+    if (syncPreviewToggle_.getToggleState() && isLoopCandidate && rawDur > 0.05 && song_.bpm() > 20.0 && startNorm <= 0.001)
     {
         double loopBeats = 4.0;
         if (hasAcid && selectedAcidMeta_->numBeats > 0)
@@ -1174,13 +1310,32 @@ void SampleBrowserPanel::previewCurrentSelection()
         }
     }
 
+    const std::int64_t initialFrame = std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(std::llround(std::clamp(startNorm, 0.0, 0.999) * static_cast<double>(audioToPlay->numFrames()))),
+        0, std::max<std::int64_t>(0, audioToPlay->numFrames() - 1));
+
     previewDuration_ = static_cast<double>(audioToPlay->numFrames()) / engine_.sampleRate();
-    previewProgress_ = 0.0;
+    previewProgress_ = std::clamp(startNorm, 0.0, 1.0);
     previewButton_.setIcon(IconButton::Icon::Stop);
     previewButton_.setLabel("Stop");
     previewButton_.setToggleState(true, juce::dontSendNotification);
-    engine_.sequencer().triggerPreview(audioToPlay, startDelaySamples, loopPreview);
+    engine_.sequencer().triggerPreview(audioToPlay, startDelaySamples, loopPreview, initialFrame);
     repaint();
+}
+
+void SampleBrowserPanel::mouseDown(const juce::MouseEvent& e)
+{
+    if (!waveformRect_.isEmpty() && waveformRect_.contains(e.getPosition()) &&
+        selectedAudio_ != nullptr && selectedAudio_->numFrames() > 0)
+    {
+        const double norm = std::clamp(
+            static_cast<double>(e.getPosition().x - waveformRect_.getX()) /
+                static_cast<double>(std::max(1, waveformRect_.getWidth())),
+            0.0, 0.995);
+        previewCurrentSelection(norm, true);
+        return;
+    }
+    juce::Component::mouseDown(e);
 }
 
 void SampleBrowserPanel::timerCallback()
@@ -1200,6 +1355,12 @@ void SampleBrowserPanel::timerCallback()
     }
     else
     {
+        if (previewButton_.getLabel() != "Stop")
+        {
+            previewButton_.setIcon(IconButton::Icon::Stop);
+            previewButton_.setLabel("Stop");
+            previewButton_.setToggleState(true, juce::dontSendNotification);
+        }
         previewProgress_ = std::clamp(engine_.sequencer().previewProgress(), 0.0, 1.0);
         repaint(waveformRect_);
     }
@@ -1307,9 +1468,17 @@ void SampleBrowserPanel::paint(juce::Graphics& g)
         {
             g.setColour(Palette::textDim.withAlpha(0.55f));
             g.setFont(Typography::small(false));
-            g.drawText("Waveform Preview", waveformRect_, juce::Justification::centred, false);
+            g.drawText(previewLoading_ ? "Loading waveform..." : "Waveform Preview (click to seek)",
+                       waveformRect_, juce::Justification::centred, false);
         }
     }
+}
+
+void SampleBrowserPanel::setPreviewVolume(float gain)
+{
+    const float clamped = std::clamp(gain, 0.0f, 1.5f);
+    previewVolumeSlider_.setValue(clamped, juce::dontSendNotification);
+    engine_.sequencer().setPreviewGain(clamped);
 }
 
 void SampleBrowserPanel::applyToolPreferences(const juce::String& dirPath, bool autoPrev, bool syncPrev, int treeW)
@@ -1367,9 +1536,14 @@ void SampleBrowserPanel::resized()
         auto ctrlRow = strip.removeFromTop(24);
         previewButton_.setBounds(ctrlRow.removeFromLeft(68));
         ctrlRow.removeFromLeft(4);
+        chopButton_.setBounds(ctrlRow.removeFromLeft(48));
+        ctrlRow.removeFromLeft(4);
         autoPreviewToggle_.setBounds(ctrlRow.removeFromLeft(54));
         ctrlRow.removeFromLeft(4);
         syncPreviewToggle_.setBounds(ctrlRow.removeFromLeft(54));
+        ctrlRow.removeFromLeft(4);
+        previewVolLabel_.setBounds(ctrlRow.removeFromLeft(28));
+        previewVolumeSlider_.setBounds(ctrlRow.withWidth(std::min(90, ctrlRow.getWidth())));
 
         strip.removeFromTop(2);
         fileNameLabel_.setBounds(strip.removeFromTop(14));
@@ -1408,11 +1582,16 @@ void SampleBrowserPanel::resized()
     previewStripRect_ = juce::Rectangle<int>(0, kTopBarH + contentH, getWidth(), kStripH);
 
     auto strip = previewStripRect_.reduced(8, 4);
-    previewButton_.setBounds(strip.removeFromLeft(74));
-    strip.removeFromLeft(6);
-    autoPreviewToggle_.setBounds(strip.removeFromLeft(56));
+    previewButton_.setBounds(strip.removeFromLeft(Typography::scaledPx(74)));
     strip.removeFromLeft(4);
-    syncPreviewToggle_.setBounds(strip.removeFromLeft(56));
+    chopButton_.setBounds(strip.removeFromLeft(Typography::scaledPx(52)));
+    strip.removeFromLeft(6);
+    autoPreviewToggle_.setBounds(strip.removeFromLeft(Typography::scaledPx(56)));
+    strip.removeFromLeft(4);
+    syncPreviewToggle_.setBounds(strip.removeFromLeft(Typography::scaledPx(56)));
+    strip.removeFromLeft(6);
+    previewVolLabel_.setBounds(strip.removeFromLeft(Typography::scaledPx(30)));
+    previewVolumeSlider_.setBounds(strip.removeFromLeft(Typography::scaledPx(82)));
     strip.removeFromLeft(8);
 
     auto infoCol = strip.removeFromLeft(std::min(280, std::max(140, strip.getWidth() / 2)));

@@ -10,6 +10,9 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace trami
 {
@@ -64,6 +67,17 @@ public:
     MidiRemoteMapper& midiRemote() noexcept { return midiRemote_; }
     const MidiRemoteMapper& midiRemote() const noexcept { return midiRemote_; }
 
+    /// Per-device MIDI roles (Instrument vs Controller) and saved per-keyboard controller mappings.
+    void setMidiDeviceProfiles(const std::vector<MidiDeviceProfile>& profiles);
+    std::vector<MidiDeviceProfile> midiDeviceProfiles() const;
+    MidiDeviceProfile midiDeviceProfile(const juce::String& deviceName) const;
+    void setMidiDeviceRoles(const juce::String& deviceName, bool enableInstrument, bool enableController);
+    void deleteMidiDeviceProfile(const juce::String& deviceName);
+    /// Returns the dedicated MidiRemoteMapper for `deviceName` (or global `midiRemote()` when empty).
+    MidiRemoteMapper& midiRemoteForDevice(const juce::String& deviceName);
+    /// Monotonic revision across global + all per-device remote mappers.
+    std::uint64_t totalRemoteBindingRevision() const noexcept;
+
     /// Invoked on the message thread when a mapped MIDI remote control or MMC command fires.
     std::function<void(const MidiRemoteEvent&)> onRemoteAction;
     /// Invoked on the message thread whenever a MIDI Learn binding is captured or modified.
@@ -104,11 +118,20 @@ private:
             sequencer_->collectPreviewGarbage();
     }
 
+    struct DeviceProfileEntry
+    {
+        bool enableInstrument = true;
+        bool enableController = true;
+        std::shared_ptr<MidiRemoteMapper> mapper;
+    };
+
     juce::AudioDeviceManager deviceManager_;
     SnapshotExchange exchange_;
     PluginHost pluginHost_;
     MidiInputQueue midiInputQueue_;
     MidiRemoteMapper midiRemote_;
+    mutable juce::SpinLock midiProfilesLock_;
+    std::unordered_map<std::string, DeviceProfileEntry> midiDeviceEntries_;
     std::uint64_t lastNotifiedRemoteRev_ = 1;
     std::atomic<bool> deviceConfigChanged_{false};
     double sampleRate_ = 0.0;

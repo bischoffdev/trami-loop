@@ -3,6 +3,18 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-16
+
+### Added
+- **Per-Device MIDI Roles (`Notes` / `Control`)**: Each MIDI input device in **Settings → MIDI Settings...** now has independent **Notes** (play armed MIDI instruments) and **Control** (DAW remote/MMC) toggles, preventing controller/DAW ports from triggering synth sounds.
+- **Per-Keyboard MIDI Controller Profiles**: Save, switch, and delete learned MIDI remote control mappings per connected MIDI keyboard/controller (plus `All Devices (Global)`), persisted automatically across sessions.
+- **Async Cancelable ACID Project Import**: Opening `.acd` / `.acd-zip` projects now runs on a background thread with a live progress dialog and instant **Cancel**, gracefully skipping unreadable sectors on old/scratched CD-ROMs instead of freezing the UI.
+- **Non-Blocking Explorer Preview, Preview Volume Slider, Click-to-Seek & Wave Editor Chopper**: Explorer audio previews now decode asynchronously on a background worker (never blocking on huge files or CD tracks), include a real-time **Vol** slider (persisted across sessions and applied to both Explorer and Wave Editor auditioning), support click-to-seek directly on the preview waveform strip, and include a **Chop** button to open any disk file directly in the Wave Editor (`Explorer File` scope) to zoom, loop-preview, and slice only the selected portion into a new track.
+- **Light Magnetic Clip-Edge Alignment Guides**: Dragging or resizing clips in the timeline now lightly snaps (`6 px` threshold, bypassed with `Shift`) to nearby clip start/end edges across tracks and displays a vertical dashed alignment guide line when aligned.
+
+### Changed
+- **Consistent Readable Typography, Header Scaling & Windows Menu Bar**: Raised minimum readable text sizes across Instrument/FX pickers and control labels, scaled top header toolbar buttons and widths with `Typography::scaledPx`, added recursive dynamic re-layout on **Settings → Base Font Size** changes, and added custom dark/light themed Windows menu bar rendering.
+
 ## [1.2.0] - 2026-12-14
 
 ### Added

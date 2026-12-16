@@ -6610,7 +6610,7 @@ void PatternView::paint(juce::Graphics& g)
 {
     g.fillAll(Palette::background);
 
-    constexpr int kToolbarHeight = 42;
+    const int kToolbarHeight = std::max(42, Typography::scaledPx(42));
     // Sleek dark brushed-metal unified workspace toolbar
     juce::ColourGradient barGrad(Palette::tone(0xff38383f), 0.0f, 0.0f, Palette::tone(0xff232328), 0.0f,
                                  static_cast<float>(kToolbarHeight), false);
@@ -6658,7 +6658,7 @@ void PatternView::paintOverChildren(juce::Graphics& g)
 
 void PatternView::resized()
 {
-    constexpr int kToolbarHeight = 42;
+    const int kToolbarHeight = std::max(42, Typography::scaledPx(42));
     auto toolbar = juce::Rectangle<int>(0, 0, getWidth(), kToolbarHeight).reduced(10, 5);
     toolbarGroupRects_.clear();
     toolbarSepXs_.clear();
@@ -6673,9 +6673,9 @@ void PatternView::resized()
 
     // Group 0: Project File Actions (Open / Save / Save As)
     {
-        constexpr int kOpenW = 76;
-        constexpr int kSaveW = 58;
-        constexpr int kSaveAsW = 74;
+        const int kOpenW = Typography::scaledPx(78);
+        const int kSaveW = Typography::scaledPx(60);
+        const int kSaveAsW = Typography::scaledPx(78);
         auto g = makeTrough(kOpenW + 1 + kSaveW + 1 + kSaveAsW);
         openProjectButton_.setVisible(true);
         openProjectButton_.setBounds(g.removeFromLeft(kOpenW));
@@ -6691,10 +6691,10 @@ void PatternView::resized()
 
     // Group 1: Cursor Tools (Select / Paint / Erase / Split — Sky Cyan active)
     {
-        constexpr int kSelectW = 64;
-        constexpr int kPaintW = 58;
-        constexpr int kEraseW = 62;
-        constexpr int kSplitW = 56;
+        const int kSelectW = Typography::scaledPx(68);
+        const int kPaintW = Typography::scaledPx(62);
+        const int kEraseW = Typography::scaledPx(64);
+        const int kSplitW = Typography::scaledPx(58);
         auto g = makeTrough(kSelectW + 1 + kPaintW + 1 + kEraseW + 1 + kSplitW);
         selectToolButton_.setBounds(g.removeFromLeft(kSelectW));
         toolbarGroupRects_.back().dividerXs.push_back(g.getX());
@@ -6710,13 +6710,14 @@ void PatternView::resized()
 
     // Group 2: Marker action (Join remains available via J shortcut and clip right-click menu)
     {
-        auto g = makeTrough(68);
-        markerButton_.setBounds(g.removeFromLeft(68));
+        const int kMarkerW = Typography::scaledPx(72);
+        auto g = makeTrough(kMarkerW);
+        markerButton_.setBounds(g.removeFromLeft(kMarkerW));
     }
     joinButton_.setVisible(false);
 
     // Group 3: Compact Options dropdown (Edit Modes + Waveform Scale)
-    optionsButton_.setBounds(toolbar.removeFromLeft(82).reduced(0, 2));
+    optionsButton_.setBounds(toolbar.removeFromLeft(Typography::scaledPx(86)).reduced(0, 2));
 
     // Keep legacy inline controls hidden (accessible via Options menu)
     autoCrossfadeToggle_.setVisible(false);
@@ -6727,8 +6728,8 @@ void PatternView::resized()
 
     // View toggles (Keys + Follow)
     {
-        constexpr int kKeysW = 62;
-        constexpr int kFollowW = 68;
+        const int kKeysW = Typography::scaledPx(64);
+        const int kFollowW = Typography::scaledPx(72);
         auto pill = toolbar.removeFromRight(kKeysW + 1 + kFollowW + 6);
         toolbarGroupRects_.push_back({pill, {}});
         auto g = pill.reduced(3, 2);
@@ -6743,9 +6744,9 @@ void PatternView::resized()
     toolbar.removeFromRight(8);
 
     // Grid / Snap (clean borderless dropdown)
-    rasterCombo_.setBounds(toolbar.removeFromRight(64).reduced(0, 2));
+    rasterCombo_.setBounds(toolbar.removeFromRight(Typography::scaledPx(68)).reduced(0, 2));
     toolbar.removeFromRight(3);
-    rasterLabel_.setBounds(toolbar.removeFromRight(32));
+    rasterLabel_.setBounds(toolbar.removeFromRight(Typography::scaledPx(38)));
 
     // Content area below toolbar
     const int contentY = kToolbarHeight;

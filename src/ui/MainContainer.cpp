@@ -740,6 +740,7 @@ void MainContainer::restoreLastSessionLayout()
     engine_.pluginHost().setMultiCoreEnabled(prefs.multiCoreMidi);
     engine_.midiRemote().setMmcEnabled(prefs.mmcEnabled);
     engine_.midiRemote().setAllBindings(prefs.midiRemoteBindings);
+    engine_.setMidiDeviceProfiles(prefs.midiDeviceProfiles);
     song_.setAutoCrossfadeEnabled(prefs.autoCrossfade);
     song_.setEnvelopeLockEnabled(prefs.envelopeLock);
     song_.setRippleEditEnabled(prefs.rippleEdit);
@@ -762,6 +763,7 @@ void MainContainer::restoreLastSessionLayout()
             dock->explorer().applyToolPreferences(
                 prefs.explorerDirectory, prefs.explorerAutoPreview,
                 prefs.explorerSyncPreview, prefs.explorerTreeWidth);
+            dock->explorer().setPreviewVolume(prefs.previewVolume);
         }
     }
 
@@ -791,6 +793,7 @@ void MainContainer::saveLastSessionLayout()
     prefs.multiCoreMidi = engine_.pluginHost().isMultiCoreEnabled();
     prefs.mmcEnabled = engine_.midiRemote().isMmcEnabled();
     prefs.midiRemoteBindings = engine_.midiRemote().allBindings();
+    prefs.midiDeviceProfiles = engine_.midiDeviceProfiles();
     prefs.autoCrossfade = song_.autoCrossfadeEnabled();
     prefs.envelopeLock = song_.envelopeLockEnabled();
     prefs.rippleEdit = song_.rippleEditEnabled();
@@ -819,6 +822,7 @@ void MainContainer::saveLastSessionLayout()
             prefs.explorerAutoPreview = exp.isAutoPreviewEnabled();
             prefs.explorerSyncPreview = exp.isSyncPreviewEnabled();
             prefs.explorerTreeWidth = exp.treeWidth();
+            prefs.previewVolume = exp.previewVolume();
         }
     }
     LayoutManager::savePreferences(prefs);
@@ -1198,12 +1202,18 @@ void MainContainer::setBaseFontSize(float pt)
     for (int i = 0; i < desktop.getNumComponents(); ++i)
         if (auto* top = desktop.getComponent(i))
             rescaleComponentFonts(*top, ratio);
+    auto relayoutTree = [](auto& self, juce::Component& comp) -> void {
+        comp.resized();
+        for (int ci = 0; ci < comp.getNumChildComponents(); ++ci)
+            if (auto* child = comp.getChildComponent(ci))
+                self(self, *child);
+    };
     for (int i = 0; i < desktop.getNumComponents(); ++i)
     {
         if (auto* top = desktop.getComponent(i))
         {
             top->sendLookAndFeelChange();
-            top->resized();
+            relayoutTree(relayoutTree, *top);
             top->repaint();
         }
     }
@@ -1631,6 +1641,8 @@ void MainContainer::openProjectFile(const std::filesystem::path& chosen)
         return;
 
     // Check if chosen file is an ACID project (.acd or .acd-zip)
+    // Run asynchronously with a cancelable progress dialog so slow/partially unreadable
+    // media (e.g. scratched CD-ROMs) never freeze the UI.
     if (AcidProjectReader::isAcidProject(chosen))
     {
         if (engine_.recorder().state() != RecordState::Idle)
@@ -1639,51 +1651,189 @@ void MainContainer::openProjectFile(const std::filesystem::path& chosen)
         engine_.sequencer().requestRewind();
         engine_.sequencer().stopPreview();
 
-        std::filesystem::path extractedDir;
-        if (auto loaded = AcidProjectReader::loadProject(chosen, stretchCache_, importer_, engine_.sampleRate(), &extractedDir))
+        struct AsyncAcidState
         {
-            song_ = std::move(*loaded);
-            currentProjectDir_ = chosen.parent_path();
-            currentProjectName_ = juce::String::fromUTF8(chosen.stem().string().c_str());
-            currentProjectIsAcidImport_ = true;
-            history_.clear();
-            undoAudioStack_.clear();
-            redoAudioStack_.clear();
-            engine_.pluginHost().clearAllChains();
-            engine_.sequencer().resetTrackMix();
-            engine_.sequencer().setMasterVolume(song_.masterVolume());
-            if (patternView_ != nullptr && !song_.patterns().empty())
-                patternView_->setPattern(song_.patterns().front().id, true);
-            updateAllViews();
-            markDirty(false);
-            addRecentProject(chosen);
-            updateWindowTitle();
-            if (patternView_ != nullptr)
-                patternView_->fitZoomToProject(8, 32);
-            int missingAudio = 0;
-            if (!song_.patterns().empty())
+            std::atomic<bool> cancel{false};
+            std::atomic<bool> done{false};
+            std::atomic<float> progress{0.0f};
+            std::mutex statusMtx;
+            std::string status = "Opening ACID project...";
+            std::optional<Song> song;
+            SampleBank rawBank;
+            std::filesystem::path extractedDir;
+        };
+
+        auto state = std::make_shared<AsyncAcidState>();
+        const double sr = engine_.sampleRate();
+
+        // Spawn detached worker thread: if user cancels while OS optical-drive I/O is blocked,
+        // the UI returns immediately without waiting for the kernel read timeout.
+        std::thread([state, chosen, sr]() {
+            StretchCache tempCache;
+            SampleImporter tempImporter;
+            auto loaded = AcidProjectReader::loadProject(
+                chosen, tempCache, tempImporter, sr, &state->extractedDir,
+                [state](float p, const std::string& msg) {
+                    state->progress.store(p, std::memory_order_relaxed);
+                    std::lock_guard<std::mutex> lk(state->statusMtx);
+                    state->status = msg;
+                },
+                &state->cancel);
+            if (!state->cancel.load(std::memory_order_acquire) && loaded.has_value())
             {
-                const auto& pat = song_.patterns().front();
-                for (const auto& trk : pat.tracks)
+                state->rawBank = tempCache.getRawBank();
+                state->song = std::move(*loaded);
+            }
+            state->done.store(true, std::memory_order_release);
+        }).detach();
+
+        class AcidProgressPanel final : public juce::Component, private juce::Timer
+        {
+        public:
+            AcidProgressPanel(std::shared_ptr<AsyncAcidState> st,
+                              juce::Component::SafePointer<MainContainer> owner,
+                              std::filesystem::path projectPath)
+                : state_(std::move(st)), owner_(owner), path_(std::move(projectPath))
+            {
+                titleLabel_.setText("Opening ACID Project: " + juce::String::fromUTF8(path_.filename().string().c_str()),
+                                    juce::dontSendNotification);
+                titleLabel_.setFont(Typography::heading(true));
+                titleLabel_.setColour(juce::Label::textColourId, Palette::ink());
+                addAndMakeVisible(titleLabel_);
+
+                statusLabel_.setText("Reading project file...", juce::dontSendNotification);
+                statusLabel_.setFont(Typography::body(false));
+                statusLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+                addAndMakeVisible(statusLabel_);
+
+                cancelBtn_.onClick = [this]() {
+                    state_->cancel.store(true, std::memory_order_release);
+                    stopTimer();
+                    if (owner_ != nullptr)
+                        owner_->showToast("ACID project import cancelled");
+                    if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+                        dw->exitModalState(0);
+                };
+                addAndMakeVisible(cancelBtn_);
+
+                setSize(Typography::scaledPx(420), Typography::scaledPx(140));
+                startTimerHz(20);
+            }
+
+            void paint(juce::Graphics& g) override
+            {
+                g.fillAll(Palette::panelBackground);
+                auto bar = barRect_.toFloat();
+                g.setColour(Palette::background);
+                g.fillRoundedRectangle(bar, 4.0f);
+                g.setColour(Palette::gridLine);
+                g.drawRoundedRectangle(bar, 4.0f, 1.0f);
+                const float p = std::clamp(state_->progress.load(std::memory_order_relaxed), 0.0f, 1.0f);
+                if (p > 0.0f)
                 {
-                    if (const auto* s = song_.findSample(trk.sampleId))
-                    {
-                        if (s->missing || s->durationSeconds <= 0.0)
-                            missingAudio++;
-                    }
+                    g.setColour(Palette::accent);
+                    g.fillRoundedRectangle(bar.withWidth(std::max(8.0f, bar.getWidth() * p)), 4.0f);
                 }
             }
-            if (missingAudio > 0)
-                showToast("Opened project: " + juce::String(chosen.stem().string()) + " (" + juce::String(missingAudio) + " missing samples)");
-            else
-                showToast("Opened project: " + juce::String(chosen.stem().string()));
-            return;
-        }
-        else
-        {
-            showToast("Failed to open project", true);
-            return;
-        }
+
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced(16);
+                titleLabel_.setBounds(r.removeFromTop(Typography::scaledPx(24)));
+                r.removeFromTop(6);
+                statusLabel_.setBounds(r.removeFromTop(Typography::scaledPx(22)));
+                r.removeFromTop(10);
+                barRect_ = r.removeFromTop(12);
+                auto bot = r.removeFromBottom(Typography::scaledPx(28));
+                cancelBtn_.setBounds(bot.removeFromRight(Typography::scaledPx(88)));
+            }
+
+        private:
+            void timerCallback() override
+            {
+                {
+                    std::lock_guard<std::mutex> lk(state_->statusMtx);
+                    statusLabel_.setText(juce::String::fromUTF8(state_->status.c_str()), juce::dontSendNotification);
+                }
+                repaint();
+
+                if (!state_->done.load(std::memory_order_acquire))
+                    return;
+
+                stopTimer();
+                if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+                    dw->exitModalState(1);
+
+                if (owner_ == nullptr || state_->cancel.load(std::memory_order_acquire))
+                    return;
+
+                if (state_->song.has_value())
+                {
+                    owner_->stretchCache_.clear();
+                    for (const auto& [sid, audioPtr] : state_->rawBank)
+                        if (audioPtr != nullptr)
+                            owner_->stretchCache_.setRawAudio(sid, audioPtr);
+
+                    owner_->song_ = std::move(*state_->song);
+                    owner_->currentProjectDir_ = path_.parent_path();
+                    owner_->currentProjectName_ = juce::String::fromUTF8(path_.stem().string().c_str());
+                    owner_->currentProjectIsAcidImport_ = true;
+                    owner_->history_.clear();
+                    owner_->undoAudioStack_.clear();
+                    owner_->redoAudioStack_.clear();
+                    owner_->engine_.pluginHost().clearAllChains();
+                    owner_->engine_.sequencer().resetTrackMix();
+                    owner_->engine_.sequencer().setMasterVolume(owner_->song_.masterVolume());
+                    if (owner_->patternView_ != nullptr && !owner_->song_.patterns().empty())
+                        owner_->patternView_->setPattern(owner_->song_.patterns().front().id, true);
+                    owner_->updateAllViews();
+                    owner_->markDirty(false);
+                    owner_->addRecentProject(path_);
+                    owner_->updateWindowTitle();
+                    if (owner_->patternView_ != nullptr)
+                        owner_->patternView_->fitZoomToProject(8, 32);
+
+                    int missingAudio = 0;
+                    if (!owner_->song_.patterns().empty())
+                    {
+                        const auto& pat = owner_->song_.patterns().front();
+                        for (const auto& trk : pat.tracks)
+                        {
+                            if (const auto* s = owner_->song_.findSample(trk.sampleId))
+                                if (s->missing || s->durationSeconds <= 0.0)
+                                    ++missingAudio;
+                        }
+                    }
+                    if (missingAudio > 0)
+                        owner_->showToast("Opened project: " + juce::String::fromUTF8(path_.stem().string().c_str()) +
+                                          " (" + juce::String(missingAudio) + " missing/unreadable samples)");
+                    else
+                        owner_->showToast("Opened project: " + juce::String::fromUTF8(path_.stem().string().c_str()));
+                }
+                else
+                {
+                    owner_->showToast("Failed to open ACID project (file unreadable or corrupted)", true);
+                }
+            }
+
+            std::shared_ptr<AsyncAcidState> state_;
+            juce::Component::SafePointer<MainContainer> owner_;
+            std::filesystem::path path_;
+            juce::Label titleLabel_;
+            juce::Label statusLabel_;
+            juce::TextButton cancelBtn_{"Cancel"};
+            juce::Rectangle<int> barRect_;
+        };
+
+        juce::DialogWindow::LaunchOptions opt;
+        opt.content.setOwned(new AcidProgressPanel(state, juce::Component::SafePointer<MainContainer>(this), chosen));
+        opt.dialogTitle = "Opening ACID Project";
+        opt.dialogBackgroundColour = Palette::panelBackground;
+        opt.escapeKeyTriggersCloseButton = false;
+        opt.useNativeTitleBar = true;
+        opt.resizable = false;
+        opt.launchAsync();
+        return;
     }
 
     std::filesystem::path projectPath;
@@ -1974,6 +2124,7 @@ void MainContainer::saveMidiRemotePreferences()
     auto prefs = LayoutManager::loadPreferences();
     prefs.mmcEnabled = engine_.midiRemote().isMmcEnabled();
     prefs.midiRemoteBindings = engine_.midiRemote().allBindings();
+    prefs.midiDeviceProfiles = engine_.midiDeviceProfiles();
     LayoutManager::savePreferences(prefs);
 }
 
@@ -2039,14 +2190,18 @@ void MainContainer::showMidiSettingsDialog()
             titleLabel_.setColour(juce::Label::textColourId, Palette::text);
             addAndMakeVisible(titleLabel_);
 
-            hintLabel_.setText("Enable MIDI keyboards/controllers to play armed MIDI tracks and trigger remote controls.",
+            hintLabel_.setText("Choose per-device roles: Notes (play instruments) and Control (DAW remote/MMC). Uncheck Notes on controller-only ports.",
                                juce::dontSendNotification);
             hintLabel_.setFont(Typography::small(false));
             hintLabel_.setColour(juce::Label::textColourId, Palette::textDim);
             addAndMakeVisible(hintLabel_);
 
             refreshButton_.setButtonText("Refresh Devices");
-            refreshButton_.onClick = [this]() { rebuildDeviceList(); };
+            refreshButton_.onClick = [this]()
+            {
+                rebuildDeviceList();
+                rebuildProfileSelector();
+            };
             addAndMakeVisible(refreshButton_);
 
             deviceViewport_.setViewedComponent(&deviceListContainer_, false);
@@ -2068,17 +2223,53 @@ void MainContainer::showMidiSettingsDialog()
             remoteHeaderLabel_.setColour(juce::Label::textColourId, Palette::text);
             addAndMakeVisible(remoteHeaderLabel_);
 
-            remoteHintLabel_.setText("Click Learn and press a button, pad, knob, or fader on your MIDI controller (you can also right-click Transport buttons).",
+            profileLabel_.setText("Profile:", juce::dontSendNotification);
+            profileLabel_.setFont(Typography::small(true));
+            profileLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+            profileLabel_.setJustificationType(juce::Justification::centredRight);
+            addAndMakeVisible(profileLabel_);
+
+            profileCombo_.setTooltip("Select which MIDI keyboard/controller profile to edit and save learned mappings for");
+            profileCombo_.onChange = [this]()
+            {
+                activeMapper().cancelLearn();
+                const int idx = profileCombo_.getSelectedId() - 1;
+                if (idx >= 0 && idx < static_cast<int>(profileNames_.size()))
+                    selectedProfileDevice_ = profileNames_[static_cast<std::size_t>(idx)];
+                else
+                    selectedProfileDevice_.clear();
+                syncRemoteRows();
+            };
+            addAndMakeVisible(profileCombo_);
+
+            deleteProfileBtn_.setButtonText("Delete Profile");
+            deleteProfileBtn_.setTooltip("Remove the saved mapping profile for this keyboard/controller");
+            deleteProfileBtn_.onClick = [this]()
+            {
+                if (selectedProfileDevice_.isEmpty())
+                    return;
+                activeMapper().cancelLearn();
+                engine_.deleteMidiDeviceProfile(selectedProfileDevice_);
+                selectedProfileDevice_.clear();
+                if (onBindingsSaved_)
+                    onBindingsSaved_();
+                rebuildDeviceList();
+                rebuildProfileSelector();
+                syncRemoteRows();
+            };
+            addAndMakeVisible(deleteProfileBtn_);
+
+            remoteHintLabel_.setText("Mapped buttons/pads are automatically blocked from triggering instrument sounds. Profiles save per keyboard.",
                                      juce::dontSendNotification);
             remoteHintLabel_.setFont(Typography::small(false));
             remoteHintLabel_.setColour(juce::Label::textColourId, Palette::textDim);
             addAndMakeVisible(remoteHintLabel_);
 
-            clearAllBtn_.setButtonText("Clear All Mappings");
+            clearAllBtn_.setButtonText("Clear Mappings");
             clearAllBtn_.onClick = [this]()
             {
-                engine_.midiRemote().cancelLearn();
-                engine_.midiRemote().clearAllBindings();
+                activeMapper().cancelLearn();
+                activeMapper().clearAllBindings();
                 if (onBindingsSaved_)
                     onBindingsSaved_();
                 syncRemoteRows();
@@ -2090,11 +2281,13 @@ void MainContainer::showMidiSettingsDialog()
             addAndMakeVisible(remoteViewport_);
 
             lastActivityCount_ = engine_.midiActivityCount();
-            lastBindingRev_ = engine_.midiRemote().bindingRevision();
+            lastBindingRev_ = engine_.totalRemoteBindingRevision();
             rebuildDeviceList();
+            rebuildProfileSelector();
             buildRemoteRows();
             syncRemoteRows();
-            setSize(560, 560);
+            setSize(std::clamp(Typography::scaledPx(640), 580, 820),
+                    std::clamp(Typography::scaledPx(600), 560, 780));
             startTimerHz(20);
         }
 
@@ -2102,6 +2295,9 @@ void MainContainer::showMidiSettingsDialog()
         {
             stopTimer();
             engine_.midiRemote().cancelLearn();
+            for (const auto& name : profileNames_)
+                if (name.isNotEmpty())
+                    engine_.midiRemoteForDevice(name).cancelLearn();
         }
 
         void paint(juce::Graphics& g) override
@@ -2130,7 +2326,7 @@ void MainContainer::showMidiSettingsDialog()
             g.drawRoundedRectangle(deviceViewport_.getBounds().toFloat(), 4.0f, 1.0f);
             g.drawRoundedRectangle(remoteViewport_.getBounds().toFloat(), 4.0f, 1.0f);
 
-            if (deviceToggles_.empty())
+            if (deviceRows_.empty())
             {
                 g.setColour(Palette::textDim);
                 g.setFont(Typography::body(false));
@@ -2142,23 +2338,33 @@ void MainContainer::showMidiSettingsDialog()
         void resized() override
         {
             auto r = getLocalBounds().reduced(16);
-            auto topRow = r.removeFromTop(22);
+            auto topRow = r.removeFromTop(Typography::scaledPx(24));
             titleLabel_.setBounds(topRow.withTrimmedRight(110));
-            hintLabel_.setBounds(r.removeFromTop(18));
+            hintLabel_.setBounds(r.removeFromTop(Typography::scaledPx(20)));
             r.removeFromTop(6);
 
-            deviceViewport_.setBounds(r.removeFromTop(104));
+            deviceViewport_.setBounds(r.removeFromTop(Typography::scaledPx(116)));
             r.removeFromTop(6);
 
-            auto devFooter = r.removeFromTop(24);
-            refreshButton_.setBounds(devFooter.removeFromRight(124));
+            auto devFooter = r.removeFromTop(Typography::scaledPx(26));
+            refreshButton_.setBounds(devFooter.removeFromRight(Typography::scaledPx(132)));
             mmcToggle_.setBounds(devFooter);
 
             r.removeFromTop(12);
-            auto remHeaderRow = r.removeFromTop(24);
-            clearAllBtn_.setBounds(remHeaderRow.removeFromRight(136));
+            auto remHeaderRow = r.removeFromTop(Typography::scaledPx(26));
+            clearAllBtn_.setBounds(remHeaderRow.removeFromRight(Typography::scaledPx(120)));
+            remHeaderRow.removeFromRight(6);
+            deleteProfileBtn_.setBounds(remHeaderRow.removeFromRight(Typography::scaledPx(112)));
             remoteHeaderLabel_.setBounds(remHeaderRow);
-            remoteHintLabel_.setBounds(r.removeFromTop(18));
+
+            r.removeFromTop(6);
+            auto profileRow = r.removeFromTop(Typography::scaledPx(26));
+            profileLabel_.setBounds(profileRow.removeFromLeft(Typography::scaledPx(58)));
+            profileRow.removeFromLeft(6);
+            profileCombo_.setBounds(profileRow);
+
+            r.removeFromTop(4);
+            remoteHintLabel_.setBounds(r.removeFromTop(Typography::scaledPx(20)));
             r.removeFromTop(6);
 
             remoteViewport_.setBounds(r);
@@ -2167,6 +2373,15 @@ void MainContainer::showMidiSettingsDialog()
         }
 
     private:
+        struct DeviceRow
+        {
+            juce::String identifier;
+            juce::String name;
+            std::unique_ptr<juce::ToggleButton> enableToggle;
+            std::unique_ptr<juce::ToggleButton> notesToggle;
+            std::unique_ptr<juce::ToggleButton> controlToggle;
+        };
+
         struct RemoteRow
         {
             MidiRemoteAction action = MidiRemoteAction::PlayToggle;
@@ -2175,6 +2390,11 @@ void MainContainer::showMidiSettingsDialog()
             std::unique_ptr<juce::TextButton> learnButton;
             std::unique_ptr<juce::TextButton> clearButton;
         };
+
+        MidiRemoteMapper& activeMapper()
+        {
+            return engine_.midiRemoteForDevice(selectedProfileDevice_);
+        }
 
         void timerCallback() override
         {
@@ -2192,8 +2412,8 @@ void MainContainer::showMidiSettingsDialog()
                     repaint();
             }
 
-            const auto rev = engine_.midiRemote().bindingRevision();
-            const auto learning = engine_.midiRemote().learningAction();
+            const auto rev = engine_.totalRemoteBindingRevision();
+            const auto learning = activeMapper().learningAction();
             if (rev != lastBindingRev_ || learning != lastLearning_)
             {
                 lastBindingRev_ = rev;
@@ -2204,36 +2424,123 @@ void MainContainer::showMidiSettingsDialog()
 
         void rebuildDeviceList()
         {
-            deviceToggles_.clear();
+            deviceRows_.clear();
             deviceListContainer_.removeAllChildren();
 
             const auto devices = engine_.availableMidiInputs();
             for (const auto& info : devices)
             {
-                auto toggle = std::make_unique<juce::ToggleButton>(info.name);
-                toggle->setToggleState(engine_.isMidiInputEnabled(info.identifier), juce::dontSendNotification);
+                DeviceRow row;
+                row.identifier = info.identifier;
+                row.name = info.name;
+
+                const bool enabled = engine_.isMidiInputEnabled(info.identifier);
+                const auto prof = engine_.midiDeviceProfile(info.name);
+
+                row.enableToggle = std::make_unique<juce::ToggleButton>(info.name);
+                row.enableToggle->setToggleState(enabled, juce::dontSendNotification);
+                row.notesToggle = std::make_unique<juce::ToggleButton>("Notes");
+                row.notesToggle->setTooltip("Route MIDI notes & expression from this device to armed MIDI instrument tracks");
+                row.notesToggle->setToggleState(prof.enableInstrument, juce::dontSendNotification);
+                row.notesToggle->setEnabled(enabled);
+
+                row.controlToggle = std::make_unique<juce::ToggleButton>("Control");
+                row.controlToggle->setTooltip("Allow this device to trigger learned DAW remote controls & MMC transport");
+                row.controlToggle->setToggleState(prof.enableController, juce::dontSendNotification);
+                row.controlToggle->setEnabled(enabled);
+
                 const juce::String id = info.identifier;
-                toggle->onClick = [this, id, btn = toggle.get()]() {
-                    engine_.setMidiInputEnabled(id, btn->getToggleState());
+                const juce::String devName = info.name;
+                auto* enBtn = row.enableToggle.get();
+                auto* notesBtn = row.notesToggle.get();
+                auto* ctrlBtn = row.controlToggle.get();
+
+                enBtn->onClick = [this, id, enBtn, notesBtn, ctrlBtn]() {
+                    const bool on = enBtn->getToggleState();
+                    engine_.setMidiInputEnabled(id, on);
+                    notesBtn->setEnabled(on);
+                    ctrlBtn->setEnabled(on);
                 };
-                deviceListContainer_.addAndMakeVisible(toggle.get());
-                deviceToggles_.push_back(std::move(toggle));
+                auto saveRoles = [this, devName, notesBtn, ctrlBtn]() {
+                    engine_.setMidiDeviceRoles(devName, notesBtn->getToggleState(), ctrlBtn->getToggleState());
+                    if (onBindingsSaved_)
+                        onBindingsSaved_();
+                };
+                notesBtn->onClick = saveRoles;
+                ctrlBtn->onClick = saveRoles;
+
+                deviceListContainer_.addAndMakeVisible(enBtn);
+                deviceListContainer_.addAndMakeVisible(notesBtn);
+                deviceListContainer_.addAndMakeVisible(ctrlBtn);
+                deviceRows_.push_back(std::move(row));
             }
             layoutDeviceRows();
             repaint();
         }
 
+        void rebuildProfileSelector()
+        {
+            profileCombo_.clear(juce::dontSendNotification);
+            profileNames_.clear();
+
+            profileNames_.push_back(juce::String()); // Global
+            profileCombo_.addItem("All Devices (Global)", 1);
+
+            std::unordered_set<std::string> connectedNames;
+            for (const auto& info : engine_.availableMidiInputs())
+                connectedNames.insert(info.name.toStdString());
+
+            std::unordered_set<std::string> seen;
+            int id = 2;
+            for (const auto& info : engine_.availableMidiInputs())
+            {
+                const std::string nm = info.name.toStdString();
+                if (nm.empty() || !seen.insert(nm).second)
+                    continue;
+                profileNames_.push_back(info.name);
+                profileCombo_.addItem(info.name, id++);
+            }
+
+            for (const auto& prof : engine_.midiDeviceProfiles())
+            {
+                if (prof.deviceName.empty() || !seen.insert(prof.deviceName).second)
+                    continue;
+                const juce::String jName = juce::String::fromUTF8(prof.deviceName.c_str());
+                profileNames_.push_back(jName);
+                const bool online = connectedNames.count(prof.deviceName) > 0;
+                profileCombo_.addItem(online ? jName : (jName + " (saved)"), id++);
+            }
+
+            int selectIdx = 0;
+            for (std::size_t i = 0; i < profileNames_.size(); ++i)
+            {
+                if (profileNames_[i] == selectedProfileDevice_)
+                {
+                    selectIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+            profileCombo_.setSelectedId(selectIdx + 1, juce::dontSendNotification);
+        }
+
         void layoutDeviceRows()
         {
-            constexpr int kRowH = 26;
-            const int w = std::max(200, deviceViewport_.getWidth() - 16);
-            const int totalH = std::max(deviceViewport_.getHeight(), static_cast<int>(deviceToggles_.size()) * kRowH + 8);
+            const int rowH = std::max(26, Typography::scaledPx(28));
+            const int w = std::max(240, deviceViewport_.getWidth() - 16);
+            const int totalH = std::max(deviceViewport_.getHeight(), static_cast<int>(deviceRows_.size()) * rowH + 8);
             deviceListContainer_.setSize(w, totalH);
             int y = 4;
-            for (auto& t : deviceToggles_)
+            const int ctrlW = Typography::scaledPx(78);
+            const int notesW = Typography::scaledPx(70);
+            for (auto& row : deviceRows_)
             {
-                t->setBounds(6, y, w - 12, kRowH - 2);
-                y += kRowH;
+                auto r = juce::Rectangle<int>(6, y, w - 12, rowH - 2);
+                row.controlToggle->setBounds(r.removeFromRight(ctrlW));
+                r.removeFromRight(4);
+                row.notesToggle->setBounds(r.removeFromRight(notesW));
+                r.removeFromRight(6);
+                row.enableToggle->setBounds(r);
+                y += rowH;
             }
         }
 
@@ -2281,7 +2588,7 @@ void MainContainer::showMidiSettingsDialog()
                 row.learnButton = std::make_unique<juce::TextButton>("Learn");
                 row.learnButton->onClick = [this, act]()
                 {
-                    auto& rem = engine_.midiRemote();
+                    auto& rem = activeMapper();
                     if (rem.learningAction() == act)
                         rem.cancelLearn();
                     else
@@ -2294,7 +2601,7 @@ void MainContainer::showMidiSettingsDialog()
                 row.clearButton->setTooltip("Clear MIDI mapping");
                 row.clearButton->onClick = [this, act]()
                 {
-                    engine_.midiRemote().clearBinding(act);
+                    activeMapper().clearBinding(act);
                     if (onBindingsSaved_)
                         onBindingsSaved_();
                     syncRemoteRows();
@@ -2307,11 +2614,12 @@ void MainContainer::showMidiSettingsDialog()
 
         void syncRemoteRows()
         {
-            const auto learning = engine_.midiRemote().learningAction();
+            auto& rem = activeMapper();
+            const auto learning = rem.learningAction();
             for (auto& row : remoteRows_)
             {
                 const bool isLearning = (learning == row.action);
-                const auto binding = engine_.midiRemote().bindingFor(row.action);
+                const auto binding = rem.bindingFor(row.action);
 
                 if (isLearning)
                 {
@@ -2334,28 +2642,29 @@ void MainContainer::showMidiSettingsDialog()
                 row.learnButton->setToggleState(isLearning, juce::dontSendNotification);
                 row.clearButton->setEnabled(binding.has_value());
             }
-            clearAllBtn_.setEnabled(!engine_.midiRemote().allBindings().empty());
+            clearAllBtn_.setEnabled(!rem.allBindings().empty());
+            deleteProfileBtn_.setEnabled(selectedProfileDevice_.isNotEmpty());
         }
 
         void layoutRemoteRows()
         {
-            constexpr int kRowH = 30;
+            const int rowH = std::max(30, Typography::scaledPx(32));
             const int w = std::max(280, remoteViewport_.getWidth() - 16);
-            const int totalH = std::max(remoteViewport_.getHeight(), static_cast<int>(remoteRows_.size()) * kRowH + 8);
+            const int totalH = std::max(remoteViewport_.getHeight(), static_cast<int>(remoteRows_.size()) * rowH + 8);
             remoteListContainer_.setSize(w, totalH);
 
             int y = 4;
             for (auto& row : remoteRows_)
             {
-                auto r = juce::Rectangle<int>(8, y, w - 16, kRowH - 4);
-                row.clearButton->setBounds(r.removeFromRight(24));
+                auto r = juce::Rectangle<int>(8, y, w - 16, rowH - 4);
+                row.clearButton->setBounds(r.removeFromRight(Typography::scaledPx(26)));
                 r.removeFromRight(4);
-                row.learnButton->setBounds(r.removeFromRight(68));
+                row.learnButton->setBounds(r.removeFromRight(Typography::scaledPx(72)));
                 r.removeFromRight(8);
-                row.bindingLabel->setBounds(r.removeFromRight(145));
+                row.bindingLabel->setBounds(r.removeFromRight(Typography::scaledPx(155)));
                 r.removeFromRight(8);
                 row.nameLabel->setBounds(r);
-                y += kRowH;
+                y += rowH;
             }
         }
 
@@ -2367,9 +2676,14 @@ void MainContainer::showMidiSettingsDialog()
         juce::ToggleButton mmcToggle_;
         juce::Viewport deviceViewport_;
         juce::Component deviceListContainer_;
-        std::vector<std::unique_ptr<juce::ToggleButton>> deviceToggles_;
+        std::vector<DeviceRow> deviceRows_;
 
         juce::Label remoteHeaderLabel_;
+        juce::Label profileLabel_;
+        juce::ComboBox profileCombo_;
+        juce::TextButton deleteProfileBtn_;
+        juce::String selectedProfileDevice_;
+        std::vector<juce::String> profileNames_;
         juce::Label remoteHintLabel_;
         juce::TextButton clearAllBtn_;
         juce::Viewport remoteViewport_;
@@ -2832,7 +3146,7 @@ void MainContainer::resized()
 #if JUCE_MAC
     constexpr int kMenuBarHeight = 0;
 #else
-    constexpr int kMenuBarHeight = 24;
+    const int kMenuBarHeight = std::max(26, Typography::scaledPx(26));
 #endif
     constexpr int kBottomBarHeight = 48;
     const int mainW = getWidth();

@@ -518,21 +518,24 @@ void Sequencer::handlePreviewRequests() noexcept
         previewProgress_.store(0.0, std::memory_order_relaxed);
     }
 
-    if (PreviewItem* next = pendingPreview_.exchange(nullptr, std::memory_order_acq_rel))
+    if (pendingPreview_.load(std::memory_order_acquire) != nullptr)
     {
-        if (currentPreview_ != nullptr)
-            retirePreview(currentPreview_);
-
-        currentPreview_ = next;
-        previewLooping_ = currentPreview_->loopPreview;
-        const std::int64_t totalFrames = currentPreview_->audio->numFrames();
-        const std::int64_t startPos = std::clamp<std::int64_t>(currentPreview_->initialReadPosition, 0,
-                                                               std::max<std::int64_t>(0, totalFrames - 1));
-        previewVoice_ = Voice{currentPreview_->audio.get(), nullptr, startPos, 0, totalFrames,
-                              currentPreview_->startDelaySamples, 0.85f, 0.85f, 0.85f, 0.85f, true, -1, 0, 0, 0};
         previewPlaying_.store(true, std::memory_order_release);
-        previewProgress_.store(totalFrames > 0 ? static_cast<double>(startPos) / static_cast<double>(totalFrames) : 0.0,
-                               std::memory_order_relaxed);
+        if (PreviewItem* next = pendingPreview_.exchange(nullptr, std::memory_order_acq_rel))
+        {
+            if (currentPreview_ != nullptr)
+                retirePreview(currentPreview_);
+
+            currentPreview_ = next;
+            previewLooping_ = currentPreview_->loopPreview;
+            const std::int64_t totalFrames = currentPreview_->audio->numFrames();
+            const std::int64_t startPos = std::clamp<std::int64_t>(currentPreview_->initialReadPosition, 0,
+                                                                   std::max<std::int64_t>(0, totalFrames - 1));
+            previewVoice_ = Voice{currentPreview_->audio.get(), nullptr, startPos, 0, totalFrames,
+                                  currentPreview_->startDelaySamples, 1.0f, 1.0f, 1.0f, 1.0f, true, -1, 0, 0, 0};
+            previewProgress_.store(totalFrames > 0 ? static_cast<double>(startPos) / static_cast<double>(totalFrames) : 0.0,
+                                   std::memory_order_relaxed);
+        }
     }
 }
 
@@ -544,6 +547,7 @@ void Sequencer::renderPreview(float* left, float* right, int numSamples) noexcep
     const float* srcL = previewVoice_.audio->left();
     const float* srcR = previewVoice_.audio->right();
     const std::int64_t frames = previewVoice_.audio->numFrames();
+    const float pGain = previewGain_.load(std::memory_order_relaxed);
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -573,8 +577,8 @@ void Sequencer::renderPreview(float* left, float* right, int numSamples) noexcep
             }
         }
 
-        left[i] += srcL[previewVoice_.readPosition] * previewVoice_.gainLeft;
-        right[i] += srcR[previewVoice_.readPosition] * previewVoice_.gainRight;
+        left[i] += srcL[previewVoice_.readPosition] * previewVoice_.gainLeft * pGain;
+        right[i] += srcR[previewVoice_.readPosition] * previewVoice_.gainRight * pGain;
         ++previewVoice_.readPosition;
     }
 

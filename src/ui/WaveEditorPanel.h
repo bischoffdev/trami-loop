@@ -21,7 +21,8 @@ public:
     enum class Scope
     {
         TrackSample = 0,
-        SelectedClip = 1
+        SelectedClip = 1,
+        ExplorerFile = 2
     };
 
     WaveEditorPanel(Song& song, AudioEngine& engine, StretchCache& stretchCache, PatternId patternId,
@@ -31,6 +32,7 @@ public:
     void setPattern(PatternId patternId);
     void setTrack(PatternId patternId, int trackIndex);
     void setSelectedClip(ClipId clipId, int trackIndex);
+    void setExplorerFile(const juce::File& file, std::shared_ptr<const AudioData> preloadedAudio = nullptr);
     void setScope(Scope scope);
     void refreshFromModel();
     void togglePreview();
@@ -63,6 +65,7 @@ private:
     class IconButton;
     void timerCallback() override;
     void startPreviewFrom(double startPosNorm);
+    std::shared_ptr<const AudioData> activeRawAudio() const;
     bool hasValidTrack() const;
     const Clip* findSelectedClip() const;
     void rebuildTrackSelector();
@@ -112,7 +115,13 @@ private:
     std::unique_ptr<IconButton> loopBtn_;
     juce::TextButton trackScopeBtn_{"Track Sample"};
     juce::TextButton clipScopeBtn_{"Selected Clip"};
+    juce::TextButton explorerScopeBtn_{"Explorer File"};
+    juce::Label explorerFileLabel_;
     juce::ComboBox trackSelector_;
+    juce::File explorerFile_;
+    std::shared_ptr<const AudioData> explorerAudio_;
+    std::atomic<std::uint64_t> explorerLoadGen_{0};
+    bool explorerLoading_ = false;
 
     // Track-sample edit controls
     juce::TextButton trimBtn_{"Trim"};

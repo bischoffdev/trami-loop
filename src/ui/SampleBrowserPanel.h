@@ -9,7 +9,12 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <functional>
+#include <mutex>
+#include <optional>
+#include <thread>
 #include <vector>
 
 namespace trami
@@ -21,17 +26,20 @@ class SampleBrowserPanel : public juce::Component,
 public:
     using SampleImportedCallback = std::function<void(SampleId newSampleId)>;
     using AddToNewTrackCallback = std::function<void(const juce::String& filePath, SampleKind kind)>;
+    using OpenInWaveEditorCallback = std::function<void(const juce::File& file, std::shared_ptr<const AudioData> audio)>;
 
     SampleBrowserPanel(Song& song, AudioEngine& engine, StretchCache& stretchCache,
                        SampleImportedCallback onImported);
     ~SampleBrowserPanel() override;
 
     void setOnAddToNewTrack(AddToNewTrackCallback cb) { onAddToNewTrack_ = std::move(cb); }
+    void setOnOpenInWaveEditor(OpenInWaveEditorCallback cb) { onOpenInWaveEditor_ = std::move(cb); }
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void mouseDown(const juce::MouseEvent& e) override;
 
-    void previewCurrentSelection();
+    void previewCurrentSelection(double startNorm = 0.0, bool forceStart = false);
     void importCurrentSelection(SampleKind kind, int loopBars = 1);
     void refreshDrives();
     void setProjectDirectory(const juce::File& projectDir);
@@ -40,6 +48,8 @@ public:
     juce::String currentDirectoryPath() const { return currentDirectory_.getFullPathName(); }
     bool isAutoPreviewEnabled() const noexcept { return autoPreviewToggle_.getToggleState(); }
     bool isSyncPreviewEnabled() const noexcept { return syncPreviewToggle_.getToggleState(); }
+    float previewVolume() const noexcept { return static_cast<float>(previewVolumeSlider_.getValue()); }
+    void setPreviewVolume(float gain);
     int treeWidth() const noexcept { return treeWidth_; }
     void applyToolPreferences(const juce::String& dirPath, bool autoPrev, bool syncPrev, int treeW);
 
@@ -55,6 +65,11 @@ private:
     void onAudioFileSelected(juce::File file);
     void onAudioFileDoubleClicked(juce::File file);
     void startSampleDrag(const juce::File& file);
+    void previewWorkerLoop();
+    void applyLoadedPreview(std::uint64_t gen, const juce::File& file,
+                            std::shared_ptr<const AudioData> audio,
+                            std::optional<AcidMetadata> acidMeta,
+                            bool autoPlay);
     void timerCallback() override;
 
     Song& song_;
@@ -62,6 +77,7 @@ private:
     StretchCache& stretchCache_;
     SampleImportedCallback onImported_;
     AddToNewTrackCallback onAddToNewTrack_;
+    OpenInWaveEditorCallback onOpenInWaveEditor_;
 
     SampleImporter importer_;
 
@@ -85,8 +101,11 @@ private:
     std::vector<juce::File> driveList_;
 
     IconButton previewButton_{"Preview", IconButton::Icon::Play, "Preview"};
+    juce::TextButton chopButton_{"Chop"};
     juce::ToggleButton autoPreviewToggle_{"Auto"};
     juce::ToggleButton syncPreviewToggle_{"Sync"};
+    juce::Label previewVolLabel_{"PrevVol", "Vol:"};
+    juce::Slider previewVolumeSlider_{juce::Slider::LinearHorizontal, juce::Slider::NoTextBox};
     IconButton addLoopButton_{"AddLoop", IconButton::Icon::Duplicate, "+ Loop"};
     IconButton addOneShotButton_{"AddOneShot", IconButton::Icon::Duplicate, "+ One-Shot"};
     IconButton addDiskButton_{"AddDisk", IconButton::Icon::Duplicate, "+ Disk"};
@@ -98,13 +117,30 @@ private:
     juce::File projectDirectory_;
     juce::File currentDirectory_;
     juce::File selectedFile_;
+    std::string selectedAudioPath_;
     std::shared_ptr<const AudioData> selectedAudio_;
     std::optional<AcidMetadata> selectedAcidMeta_;
     std::string currentPreviewPath_;
+    bool previewLoading_ = false;
     double previewDuration_ = 0.0;
     double previewProgress_ = 0.0;
     juce::Rectangle<int> waveformRect_;
     juce::Rectangle<int> previewStripRect_;
+
+    // Persistent background worker for non-blocking preview loading (huge WAV/FLAC/MP3/CD tracks)
+    struct PreviewLoadJob
+    {
+        std::uint64_t generation = 0;
+        juce::File file;
+        double sampleRate = 48000.0;
+        bool autoPlay = false;
+    };
+    std::atomic<std::uint64_t> previewGeneration_{0};
+    std::mutex previewMutex_;
+    std::condition_variable previewCv_;
+    std::optional<PreviewLoadJob> pendingPreviewJob_;
+    bool stopPreviewWorker_ = false;
+    std::thread previewWorkerThread_;
 };
 
 } // namespace trami
