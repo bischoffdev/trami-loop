@@ -5,25 +5,184 @@
 #include "engine/SnapshotExchange.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <lame.h>
 
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
+#include <unordered_set>
 #include <vector>
 
 namespace trami
 {
 
-bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, const ExportOptions& options,
-                                const std::filesystem::path& outputFile, ProgressCallback progress,
-                                AudioPluginProcessor* pluginProcessor)
+namespace
 {
-    if (song.patterns().empty() && song.lengthBars() == 0)
-        return false;
 
-    auto bank = stretchCache.getOrUpdateSync(song, options.sampleRate);
+std::string sanitizeFilePart(const std::string& raw, const std::string& fallback)
+{
+    std::string out;
+    out.reserve(raw.size());
+    for (char ch : raw)
+    {
+        if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' ||
+            ch == '"' || ch == '<' || ch == '>' || ch == '|')
+            out.push_back('_');
+        else if (static_cast<unsigned char>(ch) >= 32)
+            out.push_back(ch);
+    }
+    while (!out.empty() && (out.front() == ' ' || out.front() == '.'))
+        out.erase(out.begin());
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.'))
+        out.pop_back();
+    return out.empty() ? fallback : out;
+}
+
+class Mp3FileWriter final
+{
+public:
+    ~Mp3FileWriter()
+    {
+        close();
+    }
+
+    bool open(const juce::File& jFile, double sampleRate, int bitrateKbps)
+    {
+        jFile.deleteFile();
+        stream_ = std::make_unique<juce::FileOutputStream>(jFile);
+        if (!stream_->openedOk())
+        {
+            stream_.reset();
+            return false;
+        }
+
+        lame_ = lame_init();
+        if (lame_ == nullptr)
+        {
+            stream_.reset();
+            return false;
+        }
+
+        const int inSr = std::max(8000, static_cast<int>(std::llround(sampleRate)));
+        lame_set_in_samplerate(lame_, inSr);
+        // MPEG-1 Layer III supports up to 48 kHz; resample 88.2 -> 44.1 and 96 -> 48 automatically
+        if (inSr > 48000)
+            lame_set_out_samplerate(lame_, (inSr == 88200) ? 44100 : 48000);
+        lame_set_num_channels(lame_, 2);
+        lame_set_mode(lame_, JOINT_STEREO);
+        lame_set_VBR(lame_, vbr_off);
+        lame_set_brate(lame_, std::clamp(bitrateKbps, 64, 320));
+        lame_set_quality(lame_, 2); // High quality psychoacoustic model
+
+        if (lame_init_params(lame_) < 0)
+        {
+            close();
+            return false;
+        }
+        mp3Buf_.resize(16384);
+        return true;
+    }
+
+    bool writeBlock(const float* left, const float* right, int numFrames)
+    {
+        if (lame_ == nullptr || stream_ == nullptr || numFrames <= 0)
+            return false;
+        const std::size_t needed = static_cast<std::size_t>(numFrames) * 2 + 7200;
+        if (mp3Buf_.size() < needed)
+            mp3Buf_.resize(needed);
+
+        const int bytes = lame_encode_buffer_ieee_float(
+            lame_, left, right, numFrames, mp3Buf_.data(), static_cast<int>(mp3Buf_.size()));
+        if (bytes < 0)
+            return false;
+        if (bytes > 0)
+            return stream_->write(mp3Buf_.data(), static_cast<std::size_t>(bytes));
+        return true;
+    }
+
+    bool finish()
+    {
+        if (lame_ == nullptr || stream_ == nullptr)
+            return false;
+        const int bytes = lame_encode_flush(lame_, mp3Buf_.data(), static_cast<int>(mp3Buf_.size()));
+        bool ok = (bytes >= 0);
+        if (bytes > 0)
+            ok = stream_->write(mp3Buf_.data(), static_cast<std::size_t>(bytes));
+        stream_->flush();
+        close();
+        return ok;
+    }
+
+    void close()
+    {
+        if (lame_ != nullptr)
+        {
+            lame_close(lame_);
+            lame_ = nullptr;
+        }
+        stream_.reset();
+    }
+
+private:
+    lame_t lame_ = nullptr;
+    std::unique_ptr<juce::FileOutputStream> stream_;
+    std::vector<unsigned char> mp3Buf_;
+};
+
+std::unique_ptr<juce::AudioFormatWriter> createWriterForFormat(const ExportOptions& options,
+                                                               const juce::File& jFile)
+{
+    jFile.deleteFile();
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(jFile);
+    if (auto* fos = dynamic_cast<juce::FileOutputStream*>(stream.get()); fos == nullptr || !fos->openedOk())
+        return nullptr;
+
+    auto writerOpts = juce::AudioFormatWriterOptions{}
+                          .withSampleRate(options.sampleRate)
+                          .withNumChannels(2);
+
+    switch (options.format)
+    {
+        case ExportFormat::Flac:
+        {
+            juce::FlacAudioFormat flac;
+            const int bits = (options.bitsPerSample <= 16) ? 16 : 24;
+            return flac.createWriterFor(stream, writerOpts.withBitsPerSample(bits)
+                                                    .withQualityOptionIndex(std::clamp(options.qualityOptionIndex, 0, 8)));
+        }
+        case ExportFormat::Aiff:
+        {
+            juce::AiffAudioFormat aiff;
+            const int bits = (options.bitsPerSample <= 16) ? 16 : 24;
+            return aiff.createWriterFor(stream, writerOpts.withBitsPerSample(bits));
+        }
+        case ExportFormat::OggVorbis:
+        {
+            juce::OggVorbisAudioFormat ogg;
+            return ogg.createWriterFor(stream, writerOpts.withBitsPerSample(16)
+                                                   .withQualityOptionIndex(std::clamp(options.qualityOptionIndex, 0, 10)));
+        }
+        case ExportFormat::Wav:
+        default:
+        {
+            juce::WavAudioFormat wav;
+            const int bits = (options.bitsPerSample == 16 || options.bitsPerSample == 24 || options.bitsPerSample == 32)
+                                 ? options.bitsPerSample
+                                 : 24;
+            return wav.createWriterFor(stream, writerOpts.withBitsPerSample(bits));
+        }
+    }
+}
+
+bool renderSongToFile(const Song& songToRender, const SampleBank& bank, StretchCache& stretchCache,
+                      const ExportOptions& options, const std::filesystem::path& outputFile,
+                      WavExporter::ProgressCallback progress, AudioPluginProcessor* pluginProcessor,
+                      std::atomic<bool>* cancelRequested)
+{
     std::unique_ptr<PlaybackSnapshot> snapshot;
 
     bool hasArrangementBlocks = false;
-    for (const auto& track : song.arrangement())
+    for (const auto& track : songToRender.arrangement())
     {
         if (!track.blocks.empty())
         {
@@ -33,40 +192,60 @@ bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, co
     }
 
     if (hasArrangementBlocks)
-        snapshot = SnapshotBuilder::buildArrangement(song, bank, options.sampleRate, 0, 0, nullptr, &stretchCache);
-    else if (!song.patterns().empty())
-        snapshot = SnapshotBuilder::buildPattern(song, song.patterns().front().id, bank, options.sampleRate, 0, 0, nullptr, nullptr, &stretchCache);
+        snapshot = SnapshotBuilder::buildArrangement(songToRender, bank, options.sampleRate, 0, 0, nullptr, &stretchCache);
+    else if (!songToRender.patterns().empty())
+        snapshot = SnapshotBuilder::buildPattern(songToRender, songToRender.patterns().front().id, bank, options.sampleRate,
+                                                 0, 0, nullptr, nullptr, &stretchCache);
 
     if (snapshot == nullptr || snapshot->lengthSamples <= 0)
         return false;
 
     snapshot->looping = false;
 
-    const std::int64_t totalFrames = snapshot->lengthSamples;
+    std::int64_t renderStartSample = 0;
+    std::int64_t totalFrames = snapshot->lengthSamples;
+    if (options.range == ExportRange::LoopRegion &&
+        options.loopEndStep > options.loopStartStep &&
+        options.loopStartStep >= 0)
+    {
+        const Timing timing(songToRender.bpm(), options.sampleRate, songToRender.swing());
+        renderStartSample = std::clamp<std::int64_t>(
+            timing.stepToSample(options.loopStartStep), 0, snapshot->lengthSamples);
+        const std::int64_t renderEndSample = std::clamp<std::int64_t>(
+            timing.stepToSample(options.loopEndStep), renderStartSample, snapshot->lengthSamples);
+        totalFrames = std::max<std::int64_t>(1, renderEndSample - renderStartSample);
+    }
 
     juce::File jFile(juce::String::fromUTF8(outputFile.string().c_str()));
-    jFile.deleteFile();
-
-    juce::WavAudioFormat wav;
-    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(jFile);
-    auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions{}
-                                                  .withSampleRate(options.sampleRate)
-                                                  .withNumChannels(2)
-                                                  .withBitsPerSample(options.bitsPerSample));
-    if (writer == nullptr)
-        return false;
+    std::unique_ptr<juce::AudioFormatWriter> writer;
+    std::unique_ptr<Mp3FileWriter> mp3Writer;
+    if (options.format == ExportFormat::Mp3)
+    {
+        mp3Writer = std::make_unique<Mp3FileWriter>();
+        if (!mp3Writer->open(jFile, options.sampleRate, options.mp3BitrateKbps))
+            return false;
+    }
+    else
+    {
+        writer = createWriterForFormat(options, jFile);
+        if (writer == nullptr)
+            return false;
+    }
 
     SnapshotExchange exchange;
     exchange.publish(std::move(snapshot));
     Sequencer sequencer(exchange, options.sampleRate);
     sequencer.setPluginProcessor(pluginProcessor);
-    sequencer.setMasterVolume(song.masterVolume());
-    sequencer.setPdcEnabled(song.pdcEnabled());
-    sequencer.setProjectLatencySamples(song.projectLatencySamples());
+    sequencer.setMasterVolume(songToRender.masterVolume());
+    sequencer.setPdcEnabled(songToRender.pdcEnabled());
+    sequencer.setProjectLatencySamples(songToRender.projectLatencySamples());
+    sequencer.setLoopingEnabled(false);
+    if (renderStartSample > 0)
+        sequencer.requestSeek(renderStartSample);
     sequencer.requestPlaying(true);
 
-    const std::int64_t pdcPrerollFrames = (!song.patterns().empty())
-        ? static_cast<std::int64_t>(std::max(0, song.totalProjectLatencySamples(song.patterns().front().id)))
+    const std::int64_t pdcPrerollFrames = (!songToRender.patterns().empty())
+        ? static_cast<std::int64_t>(std::max(0, songToRender.totalProjectLatencySamples(songToRender.patterns().front().id)))
         : 0;
 
     constexpr int kBlockSize = 512;
@@ -80,6 +259,15 @@ bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, co
     std::int64_t rendered = 0;
     while (rendered < totalFrames)
     {
+        if (cancelRequested != nullptr && cancelRequested->load(std::memory_order_acquire))
+        {
+            writer.reset();
+            if (mp3Writer != nullptr)
+                mp3Writer->close();
+            jFile.deleteFile();
+            return false;
+        }
+
         const std::int64_t remainingPreroll = pdcPrerollFrames - skippedPreroll;
         const int numFrames = static_cast<int>(std::min<std::int64_t>(
             kBlockSize, (totalFrames - rendered) + remainingPreroll));
@@ -95,10 +283,17 @@ bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, co
 
         if (writeFrames > 0)
         {
-            std::copy_n(left.data() + dropInBlock, writeFrames, channelData[0]);
-            std::copy_n(right.data() + dropInBlock, writeFrames, channelData[1]);
-
-            writer->writeFromAudioSampleBuffer(tempBuffer, 0, writeFrames);
+            if (mp3Writer != nullptr)
+            {
+                if (!mp3Writer->writeBlock(left.data() + dropInBlock, right.data() + dropInBlock, writeFrames))
+                    return false;
+            }
+            else
+            {
+                std::copy_n(left.data() + dropInBlock, writeFrames, channelData[0]);
+                std::copy_n(right.data() + dropInBlock, writeFrames, channelData[1]);
+                writer->writeFromAudioSampleBuffer(tempBuffer, 0, writeFrames);
+            }
             rendered += writeFrames;
 
             if (progress)
@@ -106,6 +301,219 @@ bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, co
         }
     }
 
+    if (mp3Writer != nullptr)
+        return mp3Writer->finish();
+
+    return true;
+}
+
+Song makeIsolatedSong(const Song& srcSong, const std::unordered_set<int>& keepTracks)
+{
+    Song copy = srcSong;
+    if (copy.patterns().empty())
+        return copy;
+
+    const PatternId patId = copy.patterns().front().id;
+    Pattern* pat = copy.findPattern(patId);
+    if (pat == nullptr)
+        return copy;
+
+    // Identify shared MIDI instrument host tracks needed by any kept track
+    std::unordered_set<int> neededMidiHosts;
+    for (int idx : keepTracks)
+    {
+        if (idx >= 0 && idx < static_cast<int>(pat->tracks.size()))
+        {
+            const int host = pat->tracks[static_cast<std::size_t>(idx)].instrumentTargetTrack;
+            if (host >= 0 && host < static_cast<int>(pat->tracks.size()) && keepTracks.count(host) == 0)
+                neededMidiHosts.insert(host);
+        }
+    }
+
+    for (int t = 0; t < static_cast<int>(pat->tracks.size()); ++t)
+    {
+        auto& trk = pat->tracks[static_cast<std::size_t>(t)];
+        trk.solo = false;
+        if (keepTracks.count(t) > 0)
+        {
+            // Keep its original muted state (callers only include non-muted tracks)
+            trk.muted = false;
+        }
+        else if (neededMidiHosts.count(t) > 0)
+        {
+            // Keep host instrument audio path alive for child MIDI tracks, but clear host's own clips
+            trk.muted = false;
+            trk.clips.clear();
+        }
+        else
+        {
+            trk.muted = true;
+        }
+    }
+
+    for (auto& bus : pat->buses)
+        bus.solo = false;
+
+    return copy;
+}
+
+} // namespace
+
+std::string WavExporter::fileExtension(ExportFormat format)
+{
+    switch (format)
+    {
+        case ExportFormat::Flac:      return ".flac";
+        case ExportFormat::Aiff:      return ".aiff";
+        case ExportFormat::OggVorbis: return ".ogg";
+        case ExportFormat::Mp3:       return ".mp3";
+        case ExportFormat::Wav:
+        default:                      return ".wav";
+    }
+}
+
+bool WavExporter::exportMixdown(const Song& song, StretchCache& stretchCache, const ExportOptions& options,
+                                const std::filesystem::path& outputFile, ProgressCallback progress,
+                                AudioPluginProcessor* pluginProcessor)
+{
+    if (song.patterns().empty() && song.lengthBars() == 0)
+        return false;
+
+    auto bank = stretchCache.getOrUpdateSync(song, options.sampleRate);
+    return renderSongToFile(song, bank, stretchCache, options, outputFile, std::move(progress), pluginProcessor, nullptr);
+}
+
+bool WavExporter::exportAudio(const Song& song, StretchCache& stretchCache, const ExportOptions& options,
+                              const std::filesystem::path& outputDir, const std::string& baseName,
+                              ProgressCallback progress, StatusCallback status,
+                              AudioPluginProcessor* pluginProcessor, std::atomic<bool>* cancelRequested,
+                              std::vector<std::filesystem::path>* writtenFiles)
+{
+    if (song.patterns().empty() && song.lengthBars() == 0)
+        return false;
+
+    std::error_code ec;
+    std::filesystem::create_directories(outputDir, ec);
+
+    const std::string cleanBase = sanitizeFilePart(baseName, "mixdown");
+    const std::string ext = fileExtension(options.format);
+    auto bank = stretchCache.getOrUpdateSync(song, options.sampleRate);
+
+    if (options.mode == ExportMode::MasterMix || song.patterns().empty())
+    {
+        const auto dest = outputDir / (cleanBase + ext);
+        if (status)
+            status("Exporting " + dest.filename().string() + "...");
+        const bool ok = renderSongToFile(song, bank, stretchCache, options, dest, progress, pluginProcessor, cancelRequested);
+        if (ok && writtenFiles != nullptr)
+            writtenFiles->push_back(dest);
+        return ok;
+    }
+
+    const Pattern& pat = song.patterns().front();
+
+    // Respect active solo state if any track is soloed
+    const bool anyTrackSolo = std::any_of(pat.tracks.begin(), pat.tracks.end(),
+                                          [](const PatternTrack& t) { return t.solo; });
+    auto isTrackAudible = [&](const PatternTrack& t) -> bool
+    {
+        if (t.muted)
+            return false;
+        if (anyTrackSolo && !t.solo)
+            return false;
+        return true;
+    };
+
+    struct StemJob
+    {
+        std::string fileLabel;
+        std::unordered_set<int> trackIndices;
+    };
+    std::vector<StemJob> jobs;
+
+    if (options.mode == ExportMode::IndividualTracks)
+    {
+        for (int t = 0; t < static_cast<int>(pat.tracks.size()); ++t)
+        {
+            const auto& trk = pat.tracks[static_cast<std::size_t>(t)];
+            if (!isTrackAudible(trk))
+                continue;
+            std::ostringstream oss;
+            oss << std::setw(2) << std::setfill('0') << (t + 1) << " "
+                << sanitizeFilePart(trk.name, "Track " + std::to_string(t + 1));
+            jobs.push_back({oss.str(), {t}});
+        }
+    }
+    else if (options.mode == ExportMode::FolderGroups)
+    {
+        // 1. One merged stem per folder that contains at least one audible track
+        std::unordered_set<int> handledFolderIds;
+        for (const auto& folder : pat.folders)
+        {
+            std::unordered_set<int> members;
+            for (int t = 0; t < static_cast<int>(pat.tracks.size()); ++t)
+            {
+                const auto& trk = pat.tracks[static_cast<std::size_t>(t)];
+                if (trk.folderId == folder.id && isTrackAudible(trk))
+                    members.insert(t);
+            }
+            if (!members.empty())
+            {
+                handledFolderIds.insert(folder.id);
+                const std::string fName = sanitizeFilePart(folder.name, "Folder " + std::to_string(folder.id));
+                jobs.push_back({fName, std::move(members)});
+            }
+        }
+
+        // 2. Ungrouped audible tracks exported individually
+        for (int t = 0; t < static_cast<int>(pat.tracks.size()); ++t)
+        {
+            const auto& trk = pat.tracks[static_cast<std::size_t>(t)];
+            if (trk.folderId != 0 && handledFolderIds.count(trk.folderId) > 0)
+                continue;
+            if (!isTrackAudible(trk))
+                continue;
+            std::ostringstream oss;
+            oss << std::setw(2) << std::setfill('0') << (t + 1) << " "
+                << sanitizeFilePart(trk.name, "Track " + std::to_string(t + 1));
+            jobs.push_back({oss.str(), {t}});
+        }
+    }
+
+    if (jobs.empty())
+        return false;
+
+    const int totalJobs = static_cast<int>(jobs.size());
+    for (int i = 0; i < totalJobs; ++i)
+    {
+        if (cancelRequested != nullptr && cancelRequested->load(std::memory_order_acquire))
+            return false;
+
+        const auto& job = jobs[static_cast<std::size_t>(i)];
+        const auto dest = outputDir / (cleanBase + " - " + job.fileLabel + ext);
+
+        if (status)
+        {
+            status("Exporting (" + std::to_string(i + 1) + "/" + std::to_string(totalJobs) + "): " +
+                   dest.filename().string());
+        }
+
+        Song isolated = makeIsolatedSong(song, job.trackIndices);
+        auto stemProgress = [&](float p)
+        {
+            if (progress)
+                progress((static_cast<float>(i) + p) / static_cast<float>(totalJobs));
+        };
+
+        if (!renderSongToFile(isolated, bank, stretchCache, options, dest, stemProgress, pluginProcessor, cancelRequested))
+            return false;
+
+        if (writtenFiles != nullptr)
+            writtenFiles->push_back(dest);
+    }
+
+    if (progress)
+        progress(1.0f);
     return true;
 }
 

@@ -85,6 +85,8 @@ private:
     std::unique_ptr<juce::TreeView> folderTree_;
     std::unique_ptr<FolderTreeRootItem> folderTreeRoot_;
     bool suppressTreeSelection_ = false;
+    std::atomic<std::uint64_t> treeGeneration_{0};
+    std::atomic<std::uint64_t> dirScanGeneration_{0};
 
     // Resizable vertical divider between folder tree and multi-column file list
     std::unique_ptr<FolderTreeSplitter> paneSplitter_;
@@ -101,7 +103,7 @@ private:
     std::vector<juce::File> driveList_;
 
     IconButton previewButton_{"Preview", IconButton::Icon::Play, "Preview"};
-    juce::TextButton chopButton_{"Chop"};
+    juce::TextButton chopButton_{"Wave Edit"};
     juce::ToggleButton autoPreviewToggle_{"Auto"};
     juce::ToggleButton syncPreviewToggle_{"Sync"};
     juce::Label previewVolLabel_{"PrevVol", "Vol:"};

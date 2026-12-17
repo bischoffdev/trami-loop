@@ -305,6 +305,10 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addSeparator();
         menu.addItem(kMenuEditAddTrack, "Add Audio Track");
         menu.addItem(kMenuEditAddMidiTrack, "Add MIDI Track");
+        menu.addSeparator();
+        menu.addItem(kMenuEditAutoCrossfade, "Auto-Crossfade", true, song_.autoCrossfadeEnabled());
+        menu.addItem(kMenuEditEnvelopeLock, "Envelope Lock", true, song_.envelopeLockEnabled());
+        menu.addItem(kMenuEditRippleEdit, "Ripple Edit", true, song_.rippleEditEnabled());
     }
     else if (topLevelMenuIndex == 2) // View
     {
@@ -313,8 +317,44 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         const bool vkbOpen = (virtualKeyboardWindow_ != nullptr && virtualKeyboardWindow_->isVisible());
         menu.addItem(kMenuViewDock, "Bottom Dock\tB", true, dockVisible);
         menu.addItem(kMenuViewFollow, "Follow Playhead\tF", true, followOn);
-        menu.addSeparator();
         menu.addItem(kMenuViewVirtualKeyboard, "Virtual MIDI Keyboard\t" + mod + "K", true, vkbOpen);
+
+        // Waveform Scale submenu
+        {
+            juce::PopupMenu waveMenu;
+            const double curGain = (patternView_ != nullptr) ? static_cast<double>(patternView_->waveformScale()) : 1.0;
+            static constexpr double kScales[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
+            for (int i = 0; i < static_cast<int>(std::size(kScales)); ++i)
+            {
+                const juce::String lbl = juce::String(kScales[i], 1) + "x" + (kScales[i] == 1.0 ? " (Default)" : "");
+                waveMenu.addItem(kMenuViewWaveScaleBase + i, lbl, patternView_ != nullptr, std::abs(curGain - kScales[i]) < 0.08);
+            }
+            menu.addSubMenu("Waveform Scale", waveMenu);
+        }
+
+        menu.addSeparator();
+        menu.addItem(kMenuSettingsTheme, "Light Theme", true, Palette::isLight());
+
+        juce::PopupMenu fontMenu;
+        const int curPt = juce::roundToInt(Typography::baseSize());
+        static constexpr std::pair<int, const char*> kFontPresets[] = {
+            {10, "Compact (10 pt)"},
+            {11, "Small (11 pt)"},
+            {12, "Default (12 pt)"},
+            {13, "Medium (13 pt)"},
+            {14, "Large (14 pt)"},
+            {15, "Extra Large (15 pt)"},
+            {16, "Maximum (16 pt)"}
+        };
+        for (const auto& [pt, label] : kFontPresets)
+            fontMenu.addItem(kMenuSettingsFontSizeBase + (pt - 10), label, true, curPt == pt);
+        fontMenu.addSeparator();
+        fontMenu.addItem(kMenuSettingsFontSizeInc, "Increase Font Size", curPt < static_cast<int>(Typography::kMaxBaseSize));
+        fontMenu.addItem(kMenuSettingsFontSizeDec, "Decrease Font Size", curPt > static_cast<int>(Typography::kMinBaseSize));
+        fontMenu.addItem(kMenuSettingsFontSizeReset, "Reset to Default (12 pt)", curPt != static_cast<int>(Typography::kDefaultBaseSize));
+        menu.addSubMenu("Base Font Size", fontMenu);
+
+        menu.addSeparator();
 
         // Multi-zone Dockable Panels submenu
         juce::PopupMenu panelsMenu;
@@ -335,7 +375,6 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addSubMenu("Panels", panelsMenu);
 
         // Stored User View Layouts submenu
-        menu.addSeparator();
         juce::PopupMenu layoutsMenu;
         const auto activeName = layoutManager_.activeLayoutName();
         const auto& userLayouts = layoutManager_.userLayouts();
@@ -367,27 +406,6 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
     {
         menu.addItem(kMenuSettingsAudio, "Audio Settings...\t" + mod + ",");
         menu.addItem(kMenuSettingsMidi, "MIDI Settings...");
-        menu.addSeparator();
-        menu.addItem(kMenuSettingsTheme, "Light Theme", true, Palette::isLight());
-
-        juce::PopupMenu fontMenu;
-        const int curPt = juce::roundToInt(Typography::baseSize());
-        static constexpr std::pair<int, const char*> kFontPresets[] = {
-            {10, "Compact (10 pt)"},
-            {11, "Small (11 pt)"},
-            {12, "Default (12 pt)"},
-            {13, "Medium (13 pt)"},
-            {14, "Large (14 pt)"},
-            {15, "Extra Large (15 pt)"},
-            {16, "Maximum (16 pt)"}
-        };
-        for (const auto& [pt, label] : kFontPresets)
-            fontMenu.addItem(kMenuSettingsFontSizeBase + (pt - 10), label, true, curPt == pt);
-        fontMenu.addSeparator();
-        fontMenu.addItem(kMenuSettingsFontSizeInc, "Increase Font Size", curPt < static_cast<int>(Typography::kMaxBaseSize));
-        fontMenu.addItem(kMenuSettingsFontSizeDec, "Decrease Font Size", curPt > static_cast<int>(Typography::kMinBaseSize));
-        fontMenu.addItem(kMenuSettingsFontSizeReset, "Reset to Default (12 pt)", curPt != static_cast<int>(Typography::kDefaultBaseSize));
-        menu.addSubMenu("Base Font Size", fontMenu);
     }
     else if (topLevelMenuIndex == 4) // Help
     {
@@ -423,6 +441,39 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
             if (patternView_ != nullptr)
                 patternView_->addMidiTrack();
             break;
+        case kMenuEditAutoCrossfade:
+        {
+            const bool on = !song_.autoCrossfadeEnabled();
+            song_.setAutoCrossfadeEnabled(on);
+            if (patternView_ != nullptr)
+            {
+                patternView_->syncToolbarTogglesFromSong();
+                patternView_->repaintGrid();
+            }
+            showToast(on ? "Auto-Crossfade: ON" : "Auto-Crossfade: OFF");
+            menuItemsChanged();
+            break;
+        }
+        case kMenuEditEnvelopeLock:
+        {
+            const bool on = !song_.envelopeLockEnabled();
+            song_.setEnvelopeLockEnabled(on);
+            if (patternView_ != nullptr)
+                patternView_->syncToolbarTogglesFromSong();
+            showToast(on ? "Envelope Lock: ON" : "Envelope Lock: OFF");
+            menuItemsChanged();
+            break;
+        }
+        case kMenuEditRippleEdit:
+        {
+            const bool on = !song_.rippleEditEnabled();
+            song_.setRippleEditEnabled(on);
+            if (patternView_ != nullptr)
+                patternView_->syncToolbarTogglesFromSong();
+            showToast(on ? "Ripple Edit: ON" : "Ripple Edit: OFF");
+            menuItemsChanged();
+            break;
+        }
         case kMenuViewDock:
             if (patternView_ != nullptr)
                 patternView_->setDockVisible(!patternView_->isDockVisible());
@@ -467,7 +518,16 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuFileRecentClear: clearRecentProjects(); break;
         default:
         {
-            if (menuItemID >= kMenuFileRecentBase && menuItemID < kMenuFileRecentBase + 16)
+            if (menuItemID >= kMenuViewWaveScaleBase && menuItemID < kMenuViewWaveScaleBase + 6)
+            {
+                static constexpr float kScales[] = {0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f};
+                const float v = kScales[menuItemID - kMenuViewWaveScaleBase];
+                if (patternView_ != nullptr)
+                    patternView_->setWaveformScale(v);
+                showToast("Waveform Scale: " + juce::String(v, 1) + "x");
+                menuItemsChanged();
+            }
+            else if (menuItemID >= kMenuFileRecentBase && menuItemID < kMenuFileRecentBase + 16)
             {
                 const int idx = menuItemID - kMenuFileRecentBase;
                 if (idx >= 0 && idx < static_cast<int>(recentProjects_.size()))
@@ -2817,29 +2877,653 @@ void MainContainer::collectAllAndSave()
 
 void MainContainer::showExportDialog()
 {
-    fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Export Mixdown WAV",
-        juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("mixdown.wav"), "*.wav", true);
-
-    fileChooser_->launchAsync(
-        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-        [this](const juce::FileChooser& fc) {
-            const auto result = fc.getResult();
-            if (result != juce::File{})
+    class ExportAudioDialogContent final : public juce::Component
+    {
+    public:
+        ExportAudioDialogContent(MainContainer& owner, const Song& song, StretchCache& stretchCache,
+                                 AudioEngine& engine, const juce::File& initialDir,
+                                 const juce::String& initialName, int loopStartStep, int loopEndStep)
+            : owner_(owner), song_(song), stretchCache_(stretchCache), engine_(engine),
+              outputDir_(initialDir), loopStartStep_(loopStartStep), loopEndStep_(loopEndStep),
+              progressBar_(progressVal_)
+        {
+            auto styleLabel = [](juce::Label& lbl, bool bold = false, bool dim = false)
             {
-                ExportOptions opt;
-                opt.sampleRate = engine_.sampleRate();
-                opt.bitsPerSample = 24;
+                lbl.setFont(bold ? Typography::body(true) : Typography::label(false));
+                lbl.setColour(juce::Label::textColourId, dim ? Palette::textDim : Palette::text);
+                lbl.setJustificationType(juce::Justification::centredLeft);
+            };
 
-                const std::filesystem::path dest(result.getFullPathName().toStdString());
-                if (WavExporter::exportMixdown(song_, stretchCache_, opt, dest, nullptr, &engine_.pluginHost()))
+            styleLabel(destHeader_, true);
+            styleLabel(nameLabel_, false, true);
+            styleLabel(folderLabel_, false, true);
+            styleLabel(contentHeader_, true);
+            styleLabel(modeLabel_, false, true);
+            styleLabel(rangeLabel_, false, true);
+            styleLabel(formatHeader_, true);
+            styleLabel(formatLabel_, false, true);
+            styleLabel(rateLabel_, false, true);
+            styleLabel(qualityLabel_, false, true);
+
+            summaryLabel_.setFont(Typography::small(false));
+            summaryLabel_.setColour(juce::Label::textColourId, Palette::accent);
+            summaryLabel_.setJustificationType(juce::Justification::centredLeft);
+
+            statusLabel_.setFont(Typography::small(false));
+            statusLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+            statusLabel_.setJustificationType(juce::Justification::centredLeft);
+
+            addAndMakeVisible(destHeader_);
+            addAndMakeVisible(nameLabel_);
+            addAndMakeVisible(folderLabel_);
+            addAndMakeVisible(contentHeader_);
+            addAndMakeVisible(modeLabel_);
+            addAndMakeVisible(rangeLabel_);
+            addAndMakeVisible(formatHeader_);
+            addAndMakeVisible(formatLabel_);
+            addAndMakeVisible(rateLabel_);
+            addAndMakeVisible(qualityLabel_);
+            addAndMakeVisible(summaryLabel_);
+            addAndMakeVisible(statusLabel_);
+
+            nameEditor_.setText(initialName.isNotEmpty() ? initialName : "mixdown", false);
+            nameEditor_.setFont(Typography::body(false));
+            nameEditor_.onTextChange = [this]() { updateSummary(); };
+            addAndMakeVisible(nameEditor_);
+
+            folderPathLabel_.setFont(Typography::body(false));
+            folderPathLabel_.setColour(juce::Label::textColourId, Palette::text);
+            folderPathLabel_.setColour(juce::Label::backgroundColourId, Palette::background);
+            folderPathLabel_.setColour(juce::Label::outlineColourId, Palette::gridLine);
+            folderPathLabel_.setText(outputDir_.getFullPathName(), juce::dontSendNotification);
+            addAndMakeVisible(folderPathLabel_);
+
+            browseButton_.onClick = [this]()
+            {
+                dirChooser_ = std::make_unique<juce::FileChooser>(
+                    "Choose Export Destination Folder", outputDir_, "*", true);
+                dirChooser_->launchAsync(
+                    juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                    [this](const juce::FileChooser& fc)
+                    {
+                        const auto chosen = fc.getResult();
+                        if (chosen.isDirectory())
+                        {
+                            outputDir_ = chosen;
+                            folderPathLabel_.setText(outputDir_.getFullPathName(), juce::dontSendNotification);
+                            updateSummary();
+                        }
+                    });
+            };
+            addAndMakeVisible(browseButton_);
+
+            // Export Mode
+            modeCombo_.addItem("Master Mix (Single File)", 1);
+            modeCombo_.addItem("Individual Tracks (Stems)", 2);
+            modeCombo_.addItem("Folders Merged + Ungrouped Tracks", 3);
+            modeCombo_.setSelectedId(1, juce::dontSendNotification);
+            modeCombo_.onChange = [this]() { updateSummary(); };
+            addAndMakeVisible(modeCombo_);
+
+            // Range
+            const int spb = std::max(1, song_.stepsPerBar());
+            const int totalBars = song_.patterns().empty() ? std::max(1, song_.lengthBars())
+                                                           : std::max(1, song_.patterns().front().lengthBars);
+            const double beatsPerBar = static_cast<double>(spb) / static_cast<double>(std::max(1, song_.stepsPerBeat()));
+            const double secPerBar = (60.0 / std::max(20.0, song_.bpm())) * beatsPerBar;
+            auto fmtDur = [](double sec) -> juce::String
+            {
+                const int m = static_cast<int>(sec) / 60;
+                const double s = sec - static_cast<double>(m * 60);
+                return juce::String::formatted("%d:%04.1f", m, s);
+            };
+            rangeCombo_.addItem("Entire Song (" + juce::String(totalBars) + " bars, " + fmtDur(totalBars * secPerBar) + ")", 1);
+            const bool hasLoop = (loopEndStep_ > loopStartStep_);
+            if (hasLoop)
+            {
+                const double loopBars = static_cast<double>(loopEndStep_ - loopStartStep_) / static_cast<double>(spb);
+                const int bStart = loopStartStep_ / spb + 1;
+                const int bEnd = (loopEndStep_ + spb - 1) / spb + 1;
+                rangeCombo_.addItem("Loop Region (Bar " + juce::String(bStart) + " - " + juce::String(bEnd) +
+                                        ", " + fmtDur(loopBars * secPerBar) + ")",
+                                    2);
+            }
+            else
+            {
+                rangeCombo_.addItem("Loop Region (No loop set)", 2);
+                rangeCombo_.setItemEnabled(2, false);
+            }
+            rangeCombo_.setSelectedId(1, juce::dontSendNotification);
+            rangeCombo_.onChange = [this]() { updateSummary(); };
+            addAndMakeVisible(rangeCombo_);
+
+            // Format
+            formatCombo_.addItem("WAV (Uncompressed PCM)", 1);
+            formatCombo_.addItem("MP3 (LAME Compressed)", 5);
+            formatCombo_.addItem("FLAC (Lossless Compressed)", 2);
+            formatCombo_.addItem("AIFF (Uncompressed PCM)", 3);
+            formatCombo_.addItem("Ogg Vorbis (Compressed)", 4);
+            formatCombo_.setSelectedId(1, juce::dontSendNotification);
+            formatCombo_.onChange = [this]()
+            {
+                rebuildQualityOptions();
+                updateSummary();
+            };
+            addAndMakeVisible(formatCombo_);
+
+            // Sample Rate
+            rateCombo_.addItem("44.1 kHz", 44100);
+            rateCombo_.addItem("48 kHz", 48000);
+            rateCombo_.addItem("88.2 kHz", 88200);
+            rateCombo_.addItem("96 kHz", 96000);
+            const int engSr = static_cast<int>(std::llround(engine_.sampleRate()));
+            rateCombo_.setSelectedId((engSr == 44100 || engSr == 48000 || engSr == 88200 || engSr == 96000) ? engSr : 44100,
+                                     juce::dontSendNotification);
+            addAndMakeVisible(rateCombo_);
+
+            addAndMakeVisible(qualityCombo_);
+            rebuildQualityOptions();
+
+            progressBar_.setPercentageDisplay(true);
+            progressBar_.setVisible(false);
+            addAndMakeVisible(progressBar_);
+
+            exportButton_.setColour(juce::TextButton::buttonColourId, Palette::accent);
+            exportButton_.setColour(juce::TextButton::textColourOffId, Palette::onColour(Palette::accent));
+            exportButton_.onClick = [this]() { startExport(); };
+            addAndMakeVisible(exportButton_);
+
+            cancelButton_.onClick = [this]()
+            {
+                if (exporting_)
                 {
-                    juce::AlertWindow::showMessageBoxAsync(
-                        juce::MessageBoxIconType::InfoIcon, "Export Complete",
-                        "Successfully exported WAV mixdown to:\n" + result.getFullPathName());
+                    cancelFlag_->store(true, std::memory_order_release);
+                    statusLabel_.setText("Canceling export...", juce::dontSendNotification);
+                }
+                else if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+                {
+                    dw->exitModalState(0);
+                }
+            };
+            addAndMakeVisible(cancelButton_);
+
+            updateSummary();
+            setSize(Typography::scaledPx(560), Typography::scaledPx(455));
+        }
+
+        ~ExportAudioDialogContent() override
+        {
+            cancelFlag_->store(true, std::memory_order_release);
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(Palette::surface);
+            g.setColour(Palette::gridLine.withAlpha(0.6f));
+            for (int y : dividerYs_)
+                g.drawHorizontalLine(y, 16.0f, static_cast<float>(getWidth() - 16));
+        }
+
+        void resized() override
+        {
+            dividerYs_.clear();
+            auto area = getLocalBounds().reduced(18, 14);
+            const int rowH = std::max(26, Typography::scaledPx(28));
+            const int hdrH = std::max(20, Typography::scaledPx(22));
+            const int lblW = Typography::scaledPx(125);
+            const int gap = 8;
+
+            auto layoutRow = [&](juce::Label& lbl, juce::Component& ctrl)
+            {
+                auto r = area.removeFromTop(rowH);
+                lbl.setBounds(r.removeFromLeft(lblW));
+                r.removeFromLeft(8);
+                ctrl.setBounds(r);
+                area.removeFromTop(gap);
+            };
+
+            // Section 1: Destination
+            destHeader_.setBounds(area.removeFromTop(hdrH));
+            area.removeFromTop(4);
+            layoutRow(nameLabel_, nameEditor_);
+            {
+                auto r = area.removeFromTop(rowH);
+                folderLabel_.setBounds(r.removeFromLeft(lblW));
+                r.removeFromLeft(8);
+                browseButton_.setBounds(r.removeFromRight(Typography::scaledPx(86)));
+                r.removeFromRight(6);
+                folderPathLabel_.setBounds(r);
+                area.removeFromTop(gap);
+            }
+
+            dividerYs_.push_back(area.getY() + 2);
+            area.removeFromTop(10);
+
+            // Section 2: Export Content
+            contentHeader_.setBounds(area.removeFromTop(hdrH));
+            area.removeFromTop(4);
+            layoutRow(modeLabel_, modeCombo_);
+            layoutRow(rangeLabel_, rangeCombo_);
+
+            dividerYs_.push_back(area.getY() + 2);
+            area.removeFromTop(10);
+
+            // Section 3: Audio Format
+            formatHeader_.setBounds(area.removeFromTop(hdrH));
+            area.removeFromTop(4);
+            layoutRow(formatLabel_, formatCombo_);
+            {
+                auto r = area.removeFromTop(rowH);
+                rateLabel_.setBounds(r.removeFromLeft(lblW));
+                r.removeFromLeft(8);
+                const int halfW = (r.getWidth() - 12) / 2;
+                rateCombo_.setBounds(r.removeFromLeft(halfW));
+                r.removeFromLeft(12);
+                qualityLabel_.setBounds(r.removeFromLeft(Typography::scaledPx(68)));
+                qualityCombo_.setBounds(r);
+                area.removeFromTop(gap);
+            }
+
+            // Summary & Progress
+            summaryLabel_.setBounds(area.removeFromTop(hdrH));
+            area.removeFromTop(4);
+            statusLabel_.setBounds(area.removeFromTop(hdrH - 2));
+            area.removeFromTop(4);
+            progressBar_.setBounds(area.removeFromTop(18));
+
+            // Bottom buttons
+            auto btnRow = getLocalBounds().reduced(18, 12).removeFromBottom(rowH);
+            exportButton_.setBounds(btnRow.removeFromRight(Typography::scaledPx(110)));
+            btnRow.removeFromRight(8);
+            cancelButton_.setBounds(btnRow.removeFromRight(Typography::scaledPx(90)));
+        }
+
+    private:
+        ExportFormat selectedFormat() const noexcept
+        {
+            switch (formatCombo_.getSelectedId())
+            {
+                case 2: return ExportFormat::Flac;
+                case 3: return ExportFormat::Aiff;
+                case 4: return ExportFormat::OggVorbis;
+                case 5: return ExportFormat::Mp3;
+                default: return ExportFormat::Wav;
+            }
+        }
+
+        ExportMode selectedMode() const noexcept
+        {
+            switch (modeCombo_.getSelectedId())
+            {
+                case 2: return ExportMode::IndividualTracks;
+                case 3: return ExportMode::FolderGroups;
+                default: return ExportMode::MasterMix;
+            }
+        }
+
+        void rebuildQualityOptions()
+        {
+            qualityCombo_.clear(juce::dontSendNotification);
+            const auto fmt = selectedFormat();
+            if (fmt == ExportFormat::Mp3)
+            {
+                qualityLabel_.setText("Bitrate:", juce::dontSendNotification);
+                qualityCombo_.addItem("128 kbps", 128);
+                qualityCombo_.addItem("192 kbps", 192);
+                qualityCombo_.addItem("256 kbps", 256);
+                qualityCombo_.addItem("320 kbps (High)", 320);
+                qualityCombo_.setSelectedId(320, juce::dontSendNotification);
+            }
+            else if (fmt == ExportFormat::OggVorbis)
+            {
+                qualityLabel_.setText("Quality:", juce::dontSendNotification);
+                qualityCombo_.addItem("Standard (~192 kbps)", 6);
+                qualityCombo_.addItem("High (~256 kbps)", 8);
+                qualityCombo_.addItem("Maximum (~320 kbps)", 10);
+                qualityCombo_.setSelectedId(8, juce::dontSendNotification);
+            }
+            else if (fmt == ExportFormat::Wav)
+            {
+                qualityLabel_.setText("Bit Depth:", juce::dontSendNotification);
+                qualityCombo_.addItem("16-bit PCM", 16);
+                qualityCombo_.addItem("24-bit PCM", 24);
+                qualityCombo_.addItem("32-bit Float", 32);
+                qualityCombo_.setSelectedId(24, juce::dontSendNotification);
+            }
+            else
+            {
+                qualityLabel_.setText("Bit Depth:", juce::dontSendNotification);
+                qualityCombo_.addItem("16-bit", 16);
+                qualityCombo_.addItem("24-bit", 24);
+                qualityCombo_.setSelectedId(24, juce::dontSendNotification);
+            }
+        }
+
+        void updateSummary()
+        {
+            const juce::String base = nameEditor_.getText().trim().isNotEmpty() ? nameEditor_.getText().trim() : "mixdown";
+            const juce::String ext = juce::String::fromUTF8(WavExporter::fileExtension(selectedFormat()).c_str());
+            const auto mode = selectedMode();
+
+            if (mode == ExportMode::MasterMix || song_.patterns().empty())
+            {
+                summaryLabel_.setText("Will write: " + base + ext, juce::dontSendNotification);
+                return;
+            }
+
+            const auto& pat = song_.patterns().front();
+            const bool anySolo = std::any_of(pat.tracks.begin(), pat.tracks.end(), [](const PatternTrack& t) { return t.solo; });
+            auto isAudible = [&](const PatternTrack& t) { return !t.muted && (!anySolo || t.solo); };
+
+            if (mode == ExportMode::IndividualTracks)
+            {
+                int count = 0;
+                for (const auto& t : pat.tracks)
+                    if (isAudible(t))
+                        ++count;
+                summaryLabel_.setText("Will write " + juce::String(count) + " individual track stem" +
+                                          (count == 1 ? "" : "s") + " (" + base + " - 01 ... " + ext + ")",
+                                      juce::dontSendNotification);
+            }
+            else
+            {
+                int folderFiles = 0;
+                int ungroupedFiles = 0;
+                std::unordered_set<int> handledFolders;
+                for (const auto& f : pat.folders)
+                {
+                    bool any = false;
+                    for (const auto& t : pat.tracks)
+                        if (t.folderId == f.id && isAudible(t))
+                            any = true;
+                    if (any)
+                    {
+                        handledFolders.insert(f.id);
+                        ++folderFiles;
+                    }
+                }
+                for (const auto& t : pat.tracks)
+                {
+                    if ((t.folderId == 0 || handledFolders.count(t.folderId) == 0) && isAudible(t))
+                        ++ungroupedFiles;
+                }
+                const int total = folderFiles + ungroupedFiles;
+                summaryLabel_.setText("Will write " + juce::String(total) + " file" + (total == 1 ? "" : "s") +
+                                          " (" + juce::String(folderFiles) + " merged folder" + (folderFiles == 1 ? "" : "s") +
+                                          ", " + juce::String(ungroupedFiles) + " ungrouped track" + (ungroupedFiles == 1 ? "" : "s") + ")",
+                                      juce::dontSendNotification);
+            }
+        }
+
+        std::vector<juce::File> plannedOutputFiles(const ExportOptions& opt, const juce::String& base) const
+        {
+            std::vector<juce::File> files;
+            auto sanitize = [](const juce::String& raw, const juce::String& fb)
+            {
+                auto clean = juce::File::createLegalFileName(raw).trim();
+                return clean.isNotEmpty() ? clean : fb;
+            };
+            const juce::String cleanBase = sanitize(base, "mixdown");
+            const juce::String ext = juce::String::fromUTF8(WavExporter::fileExtension(opt.format).c_str());
+
+            if (opt.mode == ExportMode::MasterMix || song_.patterns().empty())
+            {
+                files.push_back(outputDir_.getChildFile(cleanBase + ext));
+                return files;
+            }
+
+            const auto& pat = song_.patterns().front();
+            const bool anySolo = std::any_of(pat.tracks.begin(), pat.tracks.end(), [](const PatternTrack& t) { return t.solo; });
+            auto isAudible = [&](const PatternTrack& t) { return !t.muted && (!anySolo || t.solo); };
+
+            if (opt.mode == ExportMode::IndividualTracks)
+            {
+                for (int t = 0; t < static_cast<int>(pat.tracks.size()); ++t)
+                {
+                    const auto& trk = pat.tracks[static_cast<std::size_t>(t)];
+                    if (!isAudible(trk))
+                        continue;
+                    const juce::String num = juce::String::formatted("%02d ", t + 1);
+                    const juce::String tName = sanitize(juce::String::fromUTF8(trk.name.c_str()), "Track " + juce::String(t + 1));
+                    files.push_back(outputDir_.getChildFile(cleanBase + " - " + num + tName + ext));
                 }
             }
-        });
+            else if (opt.mode == ExportMode::FolderGroups)
+            {
+                std::unordered_set<int> handledFolders;
+                for (const auto& f : pat.folders)
+                {
+                    bool any = false;
+                    for (const auto& t : pat.tracks)
+                        if (t.folderId == f.id && isAudible(t))
+                            any = true;
+                    if (any)
+                    {
+                        handledFolders.insert(f.id);
+                        const juce::String fName = sanitize(juce::String::fromUTF8(f.name.c_str()), "Folder " + juce::String(f.id));
+                        files.push_back(outputDir_.getChildFile(cleanBase + " - " + fName + ext));
+                    }
+                }
+                for (int t = 0; t < static_cast<int>(pat.tracks.size()); ++t)
+                {
+                    const auto& trk = pat.tracks[static_cast<std::size_t>(t)];
+                    if ((trk.folderId != 0 && handledFolders.count(trk.folderId) > 0) || !isAudible(trk))
+                        continue;
+                    const juce::String num = juce::String::formatted("%02d ", t + 1);
+                    const juce::String tName = sanitize(juce::String::fromUTF8(trk.name.c_str()), "Track " + juce::String(t + 1));
+                    files.push_back(outputDir_.getChildFile(cleanBase + " - " + num + tName + ext));
+                }
+            }
+            return files;
+        }
+
+        void startExport()
+        {
+            if (exporting_)
+                return;
+
+            ExportOptions opt;
+            opt.format = selectedFormat();
+            opt.sampleRate = static_cast<double>(std::max(8000, rateCombo_.getSelectedId()));
+            if (opt.format == ExportFormat::Mp3)
+            {
+                opt.bitsPerSample = 16;
+                opt.mp3BitrateKbps = std::clamp(qualityCombo_.getSelectedId(), 64, 320);
+            }
+            else if (opt.format == ExportFormat::OggVorbis)
+            {
+                opt.bitsPerSample = 16;
+                opt.qualityOptionIndex = std::clamp(qualityCombo_.getSelectedId(), 0, 10);
+            }
+            else
+            {
+                opt.bitsPerSample = qualityCombo_.getSelectedId() > 0 ? qualityCombo_.getSelectedId() : 24;
+                opt.qualityOptionIndex = 5;
+            }
+            opt.range = (rangeCombo_.getSelectedId() == 2) ? ExportRange::LoopRegion : ExportRange::FullSong;
+            opt.loopStartStep = loopStartStep_;
+            opt.loopEndStep = loopEndStep_;
+            opt.mode = selectedMode();
+
+            const juce::String baseJ = nameEditor_.getText().trim().isNotEmpty() ? nameEditor_.getText().trim() : "mixdown";
+            const auto planned = plannedOutputFiles(opt, baseJ);
+            std::vector<juce::File> existing;
+            for (const auto& f : planned)
+                if (f.existsAsFile())
+                    existing.push_back(f);
+
+            if (!existing.empty())
+            {
+                const juce::String title = (existing.size() == 1) ? "Overwrite Existing File?" : "Overwrite Existing Files?";
+                const juce::String msg = (existing.size() == 1)
+                    ? ("The file already exists:\n" + existing.front().getFileName() + "\n\nDo you want to overwrite it?")
+                    : (juce::String(static_cast<int>(existing.size())) + " export files already exist in:\n" +
+                       outputDir_.getFullPathName() + "\n(e.g. " + existing.front().getFileName() + ")\n\nDo you want to overwrite them?");
+
+                juce::Component::SafePointer<ExportAudioDialogContent> safeThis(this);
+                const std::filesystem::path destDir(outputDir_.getFullPathName().toStdString());
+                const std::string baseName = baseJ.toStdString();
+                juce::AlertWindow::showOkCancelBox(
+                    juce::MessageBoxIconType::WarningIcon, title, msg, "Overwrite", "Cancel", this,
+                    juce::ModalCallbackFunction::create([safeThis, opt, destDir, baseName](int result)
+                    {
+                        if (result == 1 && safeThis != nullptr)
+                            safeThis->beginExportRun(opt, destDir, baseName);
+                    }));
+                return;
+            }
+
+            beginExportRun(opt, std::filesystem::path(outputDir_.getFullPathName().toStdString()), baseJ.toStdString());
+        }
+
+        void beginExportRun(const ExportOptions& opt, const std::filesystem::path& destDir, const std::string& baseName)
+        {
+            if (exporting_)
+                return;
+
+            // Pause live transport during offline bounce
+            engine_.sequencer().requestPlaying(false);
+
+            exporting_ = true;
+            cancelFlag_->store(false, std::memory_order_release);
+            progressVal_ = 0.0;
+            progressBar_.setVisible(true);
+            exportButton_.setEnabled(false);
+            nameEditor_.setEnabled(false);
+            browseButton_.setEnabled(false);
+            modeCombo_.setEnabled(false);
+            rangeCombo_.setEnabled(false);
+            formatCombo_.setEnabled(false);
+            rateCombo_.setEnabled(false);
+            qualityCombo_.setEnabled(false);
+            statusLabel_.setText("Preparing export...", juce::dontSendNotification);
+
+            Song songCopy = song_;
+            auto cancelFlag = cancelFlag_;
+            juce::Component::SafePointer<ExportAudioDialogContent> safeThis(this);
+            juce::Component::SafePointer<MainContainer> safeOwner(&owner_);
+
+            std::thread([safeThis, safeOwner, songCopy = std::move(songCopy), opt, destDir, baseName,
+                         cancelFlag, &sc = stretchCache_, &ph = engine_.pluginHost()]() mutable
+            {
+                std::vector<std::filesystem::path> written;
+                const bool ok = WavExporter::exportAudio(
+                    songCopy, sc, opt, destDir, baseName,
+                    [safeThis](float p)
+                    {
+                        juce::MessageManager::callAsync([safeThis, p]()
+                        {
+                            if (safeThis != nullptr)
+                                safeThis->progressVal_ = static_cast<double>(std::clamp(p, 0.0f, 1.0f));
+                        });
+                    },
+                    [safeThis](const std::string& msg)
+                    {
+                        const juce::String jMsg = juce::String::fromUTF8(msg.c_str());
+                        juce::MessageManager::callAsync([safeThis, jMsg]()
+                        {
+                            if (safeThis != nullptr)
+                                safeThis->statusLabel_.setText(jMsg, juce::dontSendNotification);
+                        });
+                    },
+                    &ph, cancelFlag.get(), &written);
+
+                const bool wasCanceled = cancelFlag->load(std::memory_order_acquire);
+                juce::MessageManager::callAsync([safeThis, safeOwner, ok, wasCanceled, written = std::move(written), destDir]()
+                {
+                    if (safeThis != nullptr)
+                    {
+                        safeThis->exporting_ = false;
+                        if (auto* dw = safeThis->findParentComponentOfClass<juce::DialogWindow>())
+                            dw->exitModalState(ok ? 1 : 0);
+                    }
+                    if (safeOwner != nullptr)
+                    {
+                        if (wasCanceled)
+                        {
+                            safeOwner->showToast("Export canceled");
+                        }
+                        else if (ok)
+                        {
+                            const juce::String msg = (written.size() == 1)
+                                ? ("Exported:\n" + juce::String::fromUTF8(written.front().string().c_str()))
+                                : ("Exported " + juce::String(static_cast<int>(written.size())) + " files to:\n" +
+                                   juce::String::fromUTF8(destDir.string().c_str()));
+                            juce::AlertWindow::showMessageBoxAsync(
+                                juce::MessageBoxIconType::InfoIcon, "Export Complete", msg);
+                        }
+                        else
+                        {
+                            juce::AlertWindow::showMessageBoxAsync(
+                                juce::MessageBoxIconType::WarningIcon, "Export Failed",
+                                "Could not export audio. Check that at least one track is unmuted and the destination folder is writable.");
+                        }
+                    }
+                });
+            }).detach();
+        }
+
+        MainContainer& owner_;
+        const Song& song_;
+        StretchCache& stretchCache_;
+        AudioEngine& engine_;
+        juce::File outputDir_;
+        int loopStartStep_ = 0;
+        int loopEndStep_ = 0;
+
+        juce::Label destHeader_{"DestHdr", "Destination"};
+        juce::Label nameLabel_{"NameLbl", "File Name / Prefix:"};
+        juce::TextEditor nameEditor_;
+        juce::Label folderLabel_{"DirLbl", "Output Folder:"};
+        juce::Label folderPathLabel_;
+        juce::TextButton browseButton_{"Browse..."};
+        std::unique_ptr<juce::FileChooser> dirChooser_;
+
+        juce::Label contentHeader_{"ContHdr", "Export Content"};
+        juce::Label modeLabel_{"ModeLbl", "Export Mode:"};
+        juce::ComboBox modeCombo_;
+        juce::Label rangeLabel_{"RangeLbl", "Time Range:"};
+        juce::ComboBox rangeCombo_;
+
+        juce::Label formatHeader_{"FmtHdr", "Audio Format"};
+        juce::Label formatLabel_{"FmtLbl", "Format:"};
+        juce::ComboBox formatCombo_;
+        juce::Label rateLabel_{"RateLbl", "Sample Rate:"};
+        juce::ComboBox rateCombo_;
+        juce::Label qualityLabel_{"QualLbl", "Bit Depth:"};
+        juce::ComboBox qualityCombo_;
+
+        juce::Label summaryLabel_;
+        juce::Label statusLabel_;
+        double progressVal_ = 0.0;
+        juce::ProgressBar progressBar_;
+        juce::TextButton exportButton_{"Export"};
+        juce::TextButton cancelButton_{"Cancel"};
+
+        std::vector<int> dividerYs_;
+        bool exporting_ = false;
+        std::shared_ptr<std::atomic<bool>> cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
+    };
+
+    juce::File initialDir = currentProjectDir_.has_value()
+                                ? juce::File(juce::String::fromUTF8(currentProjectDir_->string().c_str()))
+                                : juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+    if (!initialDir.isDirectory())
+        initialDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+
+    const int lStart = (patternView_ != nullptr) ? patternView_->loopStartStep() : 0;
+    const int lEnd = (patternView_ != nullptr) ? patternView_->loopEndStep() : 0;
+
+    auto* content = new ExportAudioDialogContent(*this, song_, stretchCache_, engine_,
+                                                 initialDir, activeProjectDisplayName(), lStart, lEnd);
+    juce::DialogWindow::LaunchOptions opts;
+    opts.content.setOwned(content);
+    opts.dialogTitle = "Export Audio";
+    opts.dialogBackgroundColour = Palette::surface;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+    opts.launchAsync();
 }
 
 void MainContainer::checkForUpdates(bool manualTrigger)

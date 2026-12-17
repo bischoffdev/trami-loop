@@ -258,6 +258,8 @@ private:
         bool reversed = false;
         bool hasClipFx = false;
         int clipLatencySamples = 0;
+        std::int64_t clipFxTailSamples = 0;
+        std::int64_t clipFxSilentSamples = 0;
         float fxSend = 0.0f;
         std::array<PlaybackEnvelopeNode, kMaxPlaybackEnvNodes> volEnv{};
         int volEnvCount = 0;

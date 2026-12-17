@@ -2233,6 +2233,33 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         if (track.folderId > 0)
             m.addItem(52, "Remove from Folder");
         m.addSeparator();
+        const bool canAddBus = static_cast<int>(pat->buses.size()) < kMaxBuses;
+        m.addItem(60, multiSelected ? ("Add Bus for Selected Tracks (" + juce::String(selCount) + ")")
+                                    : "Add Bus for Track",
+                  canAddBus);
+        {
+            juce::PopupMenu routeMenu;
+            bool allMaster = !targets.empty();
+            for (int ti : targets)
+                if (ti >= 0 && ti < static_cast<int>(pat->tracks.size()) && pat->tracks[static_cast<std::size_t>(ti)].outputBus >= 0)
+                    allMaster = false;
+            routeMenu.addItem(400, "Master", true, allMaster);
+            for (int b = 0; b < static_cast<int>(pat->buses.size()); ++b)
+            {
+                const auto& bus = pat->buses[static_cast<std::size_t>(b)];
+                const juce::String bName = bus.name.empty() ? ("Bus " + juce::String(b + 1))
+                                                            : juce::String::fromUTF8(bus.name.c_str());
+                bool allThisBus = !targets.empty();
+                for (int ti : targets)
+                    if (ti >= 0 && ti < static_cast<int>(pat->tracks.size()) && pat->tracks[static_cast<std::size_t>(ti)].outputBus != b)
+                        allThisBus = false;
+                routeMenu.addItem(401 + b, bName, true, allThisBus);
+            }
+            m.addSubMenu(multiSelected ? ("Route " + juce::String(selCount) + " Tracks Output to")
+                                       : "Route Output to",
+                         routeMenu);
+        }
+        m.addSeparator();
         m.addItem(5, multiSelected ? ("Delete " + juce::String(selCount) + " Tracks") : "Delete Track", pat->tracks.size() > 1);
 
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
@@ -2404,6 +2431,18 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                                 updateFromModel();
                                 if (onFoldersChanged_)
                                     onFoldersChanged_();
+                            }
+                            else if (result == 60 && onCreateBusForTracks_)
+                            {
+                                onCreateBusForTracks_(targetTracksFor(t));
+                            }
+                            else if (result == 400 && onRouteTracksToBus_)
+                            {
+                                onRouteTracksToBus_(targetTracksFor(t), -1);
+                            }
+                            else if (result >= 401 && result < 401 + kMaxBuses && onRouteTracksToBus_)
+                            {
+                                onRouteTracksToBus_(targetTracksFor(t), result - 401);
                             }
                             else if (result == 5)
                             {

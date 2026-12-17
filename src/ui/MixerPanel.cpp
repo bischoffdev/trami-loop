@@ -1001,6 +1001,7 @@ public:
         fxButton_.setTooltip(tip);
 
         const int outBus = (trk.outputBus >= 0 && trk.outputBus < static_cast<int>(pat->buses.size())) ? trk.outputBus : -1;
+        outputBus_ = outBus;
         if (outBus >= 0)
         {
             const auto& bus = pat->buses[static_cast<std::size_t>(outBus)];
@@ -1031,11 +1032,87 @@ public:
         lastHandledMouseTime_ = e.eventTime;
 
         const bool isChildClick = (e.eventComponent != this);
-        if (isChildClick && e.mods.isPopupMenu())
+        if (e.mods.isPopupMenu())
+        {
+            if (isChildClick && (e.eventComponent == &fxButton_ || e.eventComponent == &inserts_ ||
+                                 inserts_.isParentOf(e.eventComponent)))
+                return;
+
+            // Preserve multi-selection when right-clicking an already-selected strip; otherwise select this strip
+            if (owner_.selectedTracks_.count(trackIndex_) == 0)
+            {
+                owner_.selectedTracks_.clear();
+                owner_.selectedTracks_.insert(trackIndex_);
+                owner_.lastClickedTrack_ = trackIndex_;
+                owner_.selectedTrack_ = trackIndex_;
+                for (auto& s : owner_.strips_)
+                    s->setSelected(owner_.selectedTracks_.count(s->trackIndex()) > 0);
+                if (owner_.onTracksSelected)
+                    owner_.onTracksSelected(owner_.selectedTracks_, trackIndex_);
+                if (owner_.onTrackSelected)
+                    owner_.onTrackSelected(trackIndex_);
+            }
+
+            const auto* pat = owner_.song_.findPattern(owner_.patternId_);
+            if (pat == nullptr)
+                return;
+
+            const auto targets = owner_.targetTracksFor(trackIndex_);
+            const bool multiSelected = targets.size() > 1;
+            const int selCount = static_cast<int>(targets.size());
+            const bool canAddBus = static_cast<int>(pat->buses.size()) < kMaxBuses;
+
+            juce::PopupMenu m;
+            m.addItem(1, multiSelected ? ("Add Bus for Selected Tracks (" + juce::String(selCount) + ")")
+                                       : "Add Bus for Track",
+                      canAddBus);
+
+            juce::PopupMenu routeMenu;
+            bool allMaster = !targets.empty();
+            for (int ti : targets)
+                if (ti >= 0 && ti < static_cast<int>(pat->tracks.size()) && pat->tracks[static_cast<std::size_t>(ti)].outputBus >= 0)
+                    allMaster = false;
+            routeMenu.addItem(100, "Master", true, allMaster);
+            for (int b = 0; b < static_cast<int>(pat->buses.size()); ++b)
+            {
+                const auto& bus = pat->buses[static_cast<std::size_t>(b)];
+                const juce::String bName = bus.name.empty() ? ("Bus " + juce::String(b + 1))
+                                                            : juce::String::fromUTF8(bus.name.c_str());
+                bool allThisBus = !targets.empty();
+                for (int ti : targets)
+                    if (ti >= 0 && ti < static_cast<int>(pat->tracks.size()) && pat->tracks[static_cast<std::size_t>(ti)].outputBus != b)
+                        allThisBus = false;
+                routeMenu.addItem(101 + b, bName, true, allThisBus);
+            }
+            m.addSubMenu(multiSelected ? ("Route " + juce::String(selCount) + " Tracks Output to")
+                                       : "Route Output to",
+                         routeMenu);
+
+            m.addSeparator();
+            m.addItem(2, "Open Track FX");
+
+            m.showMenuAsync(
+                juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
+                    juce::Rectangle<int>(e.getScreenX(), e.getScreenY(), 1, 1)),
+                [this, targets](int res)
+                {
+                    if (res == 1 && owner_.onCreateBusForTracks)
+                        owner_.onCreateBusForTracks(targets);
+                    else if (res == 100 && owner_.onRouteTracksToBus)
+                        owner_.onRouteTracksToBus(targets, -1);
+                    else if (res >= 101 && res < 101 + kMaxBuses && owner_.onRouteTracksToBus)
+                        owner_.onRouteTracksToBus(targets, res - 101);
+                    else if (res == 2 && owner_.onTrackFxClicked)
+                        owner_.onTrackFxClicked(trackIndex_);
+                });
             return;
+        }
         const bool hasMod = e.mods.isCommandDown() || e.mods.isCtrlDown() || e.mods.isShiftDown();
         if (isChildClick && !hasMod && owner_.selectedTracks_.count(trackIndex_) > 0)
             return;
+
+        if (owner_.selectedBus_ >= 0)
+            owner_.setSelectedBus(-1);
 
         if (e.mods.isCommandDown() || e.mods.isCtrlDown())
         {
@@ -1075,9 +1152,27 @@ public:
         const auto b = getLocalBounds();
         g.setColour(selected_ ? Palette::surface.brighter(0.10f) : Palette::panelBackground);
         g.fillRect(b);
+        const bool busHighlightMode = (owner_.selectedBus_ >= 0);
+        const bool belongsToSelectedBus = busHighlightMode && (outputBus_ == owner_.selectedBus_);
+        juce::Colour selectedBusCol(0xff14b8a6);
+        if (belongsToSelectedBus)
+        {
+            if (const auto* pat = owner_.song_.findPattern(owner_.patternId_))
+            {
+                if (owner_.selectedBus_ < static_cast<int>(pat->buses.size()) &&
+                    pat->buses[static_cast<std::size_t>(owner_.selectedBus_)].colorArgb != 0)
+                    selectedBusCol = juce::Colour(pat->buses[static_cast<std::size_t>(owner_.selectedBus_)].colorArgb);
+            }
+        }
+
         if (selected_)
         {
             g.setColour(accent_.withAlpha(0.14f));
+            g.fillRect(b);
+        }
+        if (belongsToSelectedBus)
+        {
+            g.setColour(selectedBusCol.withAlpha(0.16f));
             g.fillRect(b);
         }
 
@@ -1089,7 +1184,13 @@ public:
         g.setColour(Palette::gridLine);
         g.drawVerticalLine(b.getWidth() - 1, 0.0f, static_cast<float>(b.getHeight()));
 
-        if (selected_)
+        if (belongsToSelectedBus)
+        {
+            g.setColour(selectedBusCol.withAlpha(0.95f));
+            g.drawRect(b.reduced(0, 0), 2);
+            g.fillRect(0, b.getHeight() - 3, b.getWidth(), 3);
+        }
+        else if (selected_)
         {
             g.setColour(accent_.withAlpha(0.85f));
             g.drawRect(b.reduced(0, 0), 2);
@@ -1104,6 +1205,15 @@ public:
         // Meter
         if (!meterRect_.isEmpty())
             drawVerticalStereoMeter(g, meterRect_, peakL_, peakR_, armed_, monoInput_);
+    }
+
+    void paintOverChildren(juce::Graphics& g) override
+    {
+        if (owner_.selectedBus_ >= 0 && outputBus_ != owner_.selectedBus_)
+        {
+            g.setColour(juce::Colours::black.withAlpha(0.32f));
+            g.fillRect(getLocalBounds());
+        }
     }
 
     void resized() override
@@ -1251,6 +1361,7 @@ private:
 
     MixerPanel& owner_;
     int trackIndex_ = 0;
+    int outputBus_ = -1;
     bool selected_ = false;
     bool armed_ = false;
     bool monoInput_ = false;
@@ -1406,9 +1517,18 @@ public:
         addAndMakeVisible(volLabel_);
 
         syncFromModel();
+        addMouseListener(this, true);
     }
 
     int busIndex() const noexcept { return busIndex_; }
+    void setSelected(bool sel)
+    {
+        if (selected_ != sel)
+        {
+            selected_ = sel;
+            repaint();
+        }
+    }
 
     void setMeterLevels(float l, float r)
     {
@@ -1472,14 +1592,24 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu())
+        if (e.eventTime == lastHandledMouseTime_)
+            return;
+        lastHandledMouseTime_ = e.eventTime;
+
+        owner_.setSelectedBus(busIndex_);
+
+        const bool isChildClick = (e.eventComponent != this);
+        if (e.mods.isPopupMenu() &&
+            (!isChildClick || (e.eventComponent != &fxButton_ && e.eventComponent != &inserts_ &&
+                               !inserts_.isParentOf(e.eventComponent))))
         {
             juce::PopupMenu m;
             m.addItem(1, "Rename Bus");
             m.addItem(2, "Open Bus FX");
             m.addSeparator();
             m.addItem(3, "Delete Bus");
-            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+            m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
+                                juce::Rectangle<int>(e.getScreenX(), e.getScreenY(), 1, 1)),
                             [this](int res)
                             {
                                 if (res == 1)
@@ -1495,8 +1625,13 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto b = getLocalBounds();
-        g.setColour(Palette::tone(0xff20262a));
+        g.setColour(selected_ ? Palette::tone(0xff263238) : Palette::tone(0xff20262a));
         g.fillRect(b);
+        if (selected_)
+        {
+            g.setColour(accent_.withAlpha(0.18f));
+            g.fillRect(b);
+        }
 
         // Bus accent bar
         g.setColour(accent_);
@@ -1512,6 +1647,13 @@ public:
         // Right strip divider
         g.setColour(Palette::gridLine);
         g.drawVerticalLine(b.getWidth() - 1, 0.0f, static_cast<float>(b.getHeight()));
+
+        if (selected_)
+        {
+            g.setColour(accent_.withAlpha(0.95f));
+            g.drawRect(b.reduced(0, 0), 2);
+            g.fillRect(0, b.getHeight() - 3, b.getWidth(), 3);
+        }
 
         // "BUS" pill tag
         g.setColour(accent_.withAlpha(0.24f));
@@ -1562,6 +1704,8 @@ public:
 private:
     MixerPanel& owner_;
     int busIndex_ = 0;
+    bool selected_ = false;
+    juce::Time lastHandledMouseTime_;
     juce::Colour accent_{0xff14b8a6};
     juce::Label nameLabel_;
     MixerFxButton fxButton_;
@@ -1850,6 +1994,7 @@ void MixerPanel::setPattern(PatternId patternId)
     patternId_ = patternId;
     selectedTracks_.clear();
     selectedTrack_ = -1;
+    selectedBus_ = -1;
     lastClickedTrack_ = -1;
     rebuildStrips();
 }
@@ -1949,6 +2094,30 @@ void MixerPanel::setSelectedTracks(const std::unordered_set<int>& tracks, int pr
     }
 }
 
+void MixerPanel::setSelectedBus(int busIndex)
+{
+    if (busIndex < 0 || busIndex >= static_cast<int>(busStrips_.size()))
+        busIndex = -1;
+
+    selectedBus_ = busIndex;
+    for (auto& b : busStrips_)
+        b->setSelected(b->busIndex() == selectedBus_);
+    for (auto& s : strips_)
+        s->repaint();
+
+    if (selectedBus_ >= 0)
+    {
+        const int xL = static_cast<int>(strips_.size()) * kStripWidth + selectedBus_ * kBusStripWidth;
+        const int xR = xL + kBusStripWidth;
+        const int curX = stripViewport_.getViewPositionX();
+        const int visW = stripViewport_.getViewWidth();
+        if (xL < curX)
+            stripViewport_.setViewPosition(xL, 0);
+        else if (xR > curX + visW)
+            stripViewport_.setViewPosition(std::max(0, xR - visW), 0);
+    }
+}
+
 void MixerPanel::setMasterMeterLevels(float l, float r, bool clipped)
 {
     if (masterStrip_ != nullptr && isVisible())
@@ -1973,9 +2142,13 @@ void MixerPanel::rebuildStrips()
         strips_.push_back(std::move(strip));
     }
 
+    if (selectedBus_ >= numBuses)
+        selectedBus_ = -1;
+
     for (int b = 0; b < numBuses; ++b)
     {
         auto bStrip = std::make_unique<BusStrip>(*this, b);
+        bStrip->setSelected(b == selectedBus_);
         stripContainer_.addAndMakeVisible(bStrip.get());
         busStrips_.push_back(std::move(bStrip));
     }

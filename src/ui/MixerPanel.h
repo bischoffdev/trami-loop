@@ -26,6 +26,8 @@ public:
     void refreshFromModel();
     void setSelectedTrack(int trackIndex);
     void setSelectedTracks(const std::unordered_set<int>& tracks, int primaryTrack = -1);
+    void setSelectedBus(int busIndex);
+    int selectedBus() const noexcept { return selectedBus_; }
     const std::unordered_set<int>& selectedTracks() const noexcept { return selectedTracks_; }
     std::vector<int> targetTracksFor(int primaryTrack) const;
     void setMasterMeterLevels(float l, float r, bool clipped);
@@ -42,6 +44,8 @@ public:
     std::function<void(bool soloed)> onSoloAll;
     std::function<void()> onOpenAudioSettings;
     std::function<void()> onAddBus;
+    std::function<void(const std::vector<int>& trackIndices)> onCreateBusForTracks;
+    std::function<void(const std::vector<int>& trackIndices, int busIndex)> onRouteTracksToBus;
     std::function<void(int busIndex)> onDeleteBus;
     std::function<void(int busIndex)> onBusMixChanged;
     std::function<void(int busIndex)> onBusFxClicked;
@@ -65,13 +69,14 @@ private:
 
     static constexpr int kStripWidth = 96;
     static constexpr int kBusStripWidth = 96;
-    static constexpr int kAddBusWidth = 30;
+    static constexpr int kAddBusWidth = 56;
     static constexpr int kMasterWidth = 108;
 
     Song& song_;
     AudioEngine& engine_;
     PatternId patternId_;
     int selectedTrack_ = -1;
+    int selectedBus_ = -1;
     std::unordered_set<int> selectedTracks_;
     int lastClickedTrack_ = -1;
 
@@ -79,7 +84,7 @@ private:
     juce::Component stripContainer_;
     std::vector<std::unique_ptr<ChannelStrip>> strips_;
     std::vector<std::unique_ptr<BusStrip>> busStrips_;
-    juce::TextButton addBusButton_{"+B"};
+    juce::TextButton addBusButton_{"+ Bus"};
     std::unique_ptr<MasterStrip> masterStrip_;
 };
 

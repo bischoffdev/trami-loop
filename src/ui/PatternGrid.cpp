@@ -495,8 +495,43 @@ const Clip* PatternGrid::findClipAt(juce::Point<int> pt) const
     if (hits.size() == 1)
         return hits.front();
 
-    // Keep an already-selected clip under the cursor as the active drag target so dragging
-    // a selected overlapping clip moves it instead of cycling to the clip underneath.
+    // 1. If the cursor is directly on a clip's center volume handle pill, prefer that clip
+    //    (preferring an already-selected clip if two pills are stacked at the same spot).
+    const Clip* bestPillClip = nullptr;
+    float bestPillDistSq = 1e9f;
+    bool bestPillSelected = false;
+    for (const Clip* h : hits)
+    {
+        if (h->isMidi() || !h->volumeEnvelope.empty())
+            continue;
+        const double span = std::min(clipSpan(*h, trackIdx), static_cast<double>(patSteps) - h->startStep);
+        const auto b = clipBounds(trackIdx, h->startStep, span).reduced(2, 3);
+        const auto wb = clipWaveBounds(b);
+        if (wb.getWidth() < 12 || wb.getHeight() < 12)
+            continue;
+        const float gainNorm = std::clamp(h->gain, 0.0f, 2.0f) * 0.5f;
+        const float gainY = static_cast<float>(wb.getY()) + static_cast<float>(wb.getHeight()) * (1.0f - gainNorm);
+        const float cx = static_cast<float>(b.getCentreX());
+        const float dx = static_cast<float>(pt.x) - cx;
+        const float dy = static_cast<float>(pt.y) - gainY;
+        if (std::abs(dx) <= 8.0f && std::abs(dy) <= 6.0f)
+        {
+            const bool sel = isClipSelected(h->id);
+            const float distSq = dx * dx + dy * dy;
+            if (bestPillClip == nullptr || (sel && !bestPillSelected) ||
+                (sel == bestPillSelected && distSq < bestPillDistSq))
+            {
+                bestPillClip = h;
+                bestPillDistSq = distSq;
+                bestPillSelected = sel;
+            }
+        }
+    }
+    if (bestPillClip != nullptr)
+        return bestPillClip;
+
+    // 2. Keep an already-selected clip under the cursor as the active drag target so dragging
+    //    a selected overlapping clip moves it instead of cycling to the clip underneath.
     for (const Clip* h : hits)
     {
         if (isClipSelected(h->id))
@@ -550,13 +585,17 @@ PatternGrid::DragMode PatternGrid::hitTestResize(juce::Point<int> pt, const Clip
                 return DragMode::FadeOut;
         }
 
-        // 3. Volume Gain line and center handle (only when clip is wide enough to leave room for Move)
-        if (b.getWidth() >= 48)
+        // 3. Volume Gain center handle pill (any clip where the pill is drawn) and full gain line (wide clips)
+        const auto wb = clipWaveBounds(b);
+        if (wb.getWidth() >= 12 && wb.getHeight() >= 12)
         {
-            const auto wb = clipWaveBounds(b);
             const float gainNorm = std::clamp(c->gain, 0.0f, 2.0f) * 0.5f;
             const float gainY = static_cast<float>(wb.getY()) + static_cast<float>(wb.getHeight()) * (1.0f - gainNorm);
-            if (std::abs(static_cast<float>(pt.y) - gainY) <= 5.0f && pt.x > wb.getX() + 10 && pt.x < wb.getRight() - 10)
+            const float cx = static_cast<float>(b.getCentreX());
+            if (std::abs(static_cast<float>(pt.x) - cx) <= 8.0f && std::abs(static_cast<float>(pt.y) - gainY) <= 6.0f)
+                return DragMode::Gain;
+            if (b.getWidth() >= 48 && std::abs(static_cast<float>(pt.y) - gainY) <= 5.0f &&
+                pt.x > wb.getX() + 10 && pt.x < wb.getRight() - 10)
                 return DragMode::Gain;
         }
     }
@@ -774,6 +813,14 @@ void PatternGrid::mouseMove(const juce::MouseEvent& e)
         splitHoverTrack_ = -1;
         splitHoverStep_ = -1.0;
         repaint();
+    }
+
+    if (editTool_ == EditTool::Erase || editTool_ == EditTool::Paint)
+    {
+        currentTooltip_.clear();
+        if (getMouseCursor() != juce::MouseCursor::CrosshairCursor)
+            setMouseCursor(juce::MouseCursor::CrosshairCursor);
+        return;
     }
 
     if (isNearPlayhead)
@@ -1943,21 +1990,24 @@ void PatternGrid::paint(juce::Graphics& g)
                     }
 
                     // 3. Volume Gain Line across the active sustain area
+                    const bool isClipSelForGain = isClipSelected(clip.id);
+                    const float lineAlpha = (isOverlapping && !isClipSelForGain) ? 0.28f : 0.60f;
                     const float lineStartX = static_cast<float>(bounds.getX() + fadeInPx);
                     const float lineEndX = static_cast<float>(bounds.getRight() - fadeOutPx);
                     if (lineEndX > lineStartX)
                     {
-                        g.setColour(Palette::onColour(col).withAlpha(0.55f));
+                        g.setColour(Palette::onColour(col).withAlpha(lineAlpha));
                         g.drawHorizontalLine(juce::roundToInt(gainY), lineStartX, lineEndX);
 
-                        // Center gain handle
-                        const float cx = bounds.getCentreX();
+                        // Center gain handle (prominent on selected clip, dimmed on unselected overlapping clips)
+                        const float cx = static_cast<float>(bounds.getCentreX());
                         if (cx >= lineStartX && cx <= lineEndX)
                         {
-                            g.setColour(juce::Colour(0xff2d3139));
+                            const float handleAlpha = (isOverlapping && !isClipSelForGain) ? 0.50f : 1.0f;
+                            g.setColour(juce::Colour(0xff2d3139).withAlpha(handleAlpha));
                             g.fillRoundedRectangle(cx - 6.0f, gainY - 3.5f, 12.0f, 7.0f, 2.0f);
-                            g.setColour(juce::Colour(0xff3ea2c5));
-                            g.drawRoundedRectangle(cx - 6.0f, gainY - 3.5f, 12.0f, 7.0f, 2.0f, 1.2f);
+                            g.setColour((isClipSelForGain ? juce::Colour(0xff7dd3fc) : juce::Colour(0xff3ea2c5)).withAlpha(handleAlpha));
+                            g.drawRoundedRectangle(cx - 6.0f, gainY - 3.5f, 12.0f, 7.0f, 2.0f, isClipSelForGain ? 1.5f : 1.2f);
                         }
                     }
                 }
@@ -4162,8 +4212,10 @@ void PatternGrid::mouseDrag(const juce::MouseEvent& e)
     else if (drag_.mode == DragMode::EraseClips)
     {
         if (const Clip* c = findClipAt(e.getPosition()))
+        {
             listener_.clipDeleteRequested(c->id);
-        repaint();
+            repaint();
+        }
     }
     else if (drag_.mode == DragMode::EnvelopeNode)
     {

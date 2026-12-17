@@ -3,6 +3,8 @@
 #include "io/SampleImporter.h"
 #include "ui/TramiLookAndFeel.h"
 
+#include <juce_audio_formats/juce_audio_formats.h>
+
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -525,6 +527,16 @@ void WaveEditorPanel::setExplorerFile(const juce::File& file, std::shared_ptr<co
     }).detach();
 }
 
+bool WaveEditorPanel::isDisplayReversed() const noexcept
+{
+    if (scope_ != Scope::ExplorerFile)
+    {
+        if (const Clip* c = findSelectedClip())
+            return c->reversed;
+    }
+    return false;
+}
+
 void WaveEditorPanel::startPreviewFrom(double startPosNorm)
 {
     auto raw = activeRawAudio();
@@ -532,27 +544,31 @@ void WaveEditorPanel::startPreviewFrom(double startPosNorm)
         return;
 
     const std::int64_t total = raw->numFrames();
-    double startNorm = 0.0;
-    double endNorm = 1.0;
+    const bool dispReversed = isDisplayReversed();
+    double dispStartNorm = 0.0;
+    double dispEndNorm = 1.0;
     float gain = 1.0f;
-    bool reversed = false;
 
     const double clampedStart = std::clamp(startPosNorm, 0.0, 1.0);
     const bool playheadInsideSelection = hasSelection() &&
                                          clampedStart >= selStartNorm_ - 0.002 &&
                                          clampedStart <= selEndNorm_ + 0.002;
 
+    if (scope_ == Scope::SelectedClip)
+    {
+        if (const Clip* c = findSelectedClip())
+            gain = c->gain;
+    }
+
     if (hasSelection() && (loopEnabled_ || playheadInsideSelection))
     {
-        startNorm = selStartNorm_;
-        endNorm = selEndNorm_;
+        dispStartNorm = selStartNorm_;
+        dispEndNorm = selEndNorm_;
     }
     else if (scope_ == Scope::SelectedClip)
     {
         if (const Clip* c = findSelectedClip())
         {
-            gain = c->gain;
-            reversed = c->reversed;
             if (const Sample* s = song_.findSample(sampleId_))
             {
                 double fullSteps = static_cast<double>(song_.stepsPerBar());
@@ -566,22 +582,24 @@ void WaveEditorPanel::startPreviewFrom(double startPosNorm)
                         fullSteps = std::max(0.25, s->durationSeconds / stepSec);
                 }
                 const double span = (c->lengthSteps > 0.0) ? c->lengthSteps : fullSteps;
-                startNorm = std::clamp(c->offsetSteps / fullSteps, 0.0, 1.0);
-                endNorm = std::clamp((c->offsetSteps + span) / fullSteps, startNorm, 1.0);
-                if (endNorm <= startNorm + 0.001)
+                const double rawStart = std::clamp(c->offsetSteps / fullSteps, 0.0, 1.0);
+                const double rawEnd = std::clamp((c->offsetSteps + span) / fullSteps, rawStart, 1.0);
+                if (rawEnd > rawStart + 0.001)
                 {
-                    startNorm = 0.0;
-                    endNorm = 1.0;
+                    dispStartNorm = dispReversed ? (1.0 - rawEnd) : rawStart;
+                    dispEndNorm = dispReversed ? (1.0 - rawStart) : rawEnd;
                 }
             }
         }
     }
 
-    const std::int64_t f0 = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(startNorm * static_cast<double>(total))), 0, total - 1);
-    const std::int64_t f1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(endNorm * static_cast<double>(total))), f0 + 1, total);
+    const double srcStartNorm = dispReversed ? (1.0 - dispEndNorm) : dispStartNorm;
+    const double srcEndNorm = dispReversed ? (1.0 - dispStartNorm) : dispEndNorm;
+    const std::int64_t f0 = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(srcStartNorm * static_cast<double>(total))), 0, total - 1);
+    const std::int64_t f1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(srcEndNorm * static_cast<double>(total))), f0 + 1, total);
 
     std::shared_ptr<const AudioData> audioToPlay;
-    if (f0 == 0 && f1 == total && std::abs(gain - 1.0f) < 0.001f && !reversed)
+    if (f0 == 0 && f1 == total && std::abs(gain - 1.0f) < 0.001f && !dispReversed)
     {
         audioToPlay = raw;
     }
@@ -592,7 +610,7 @@ void WaveEditorPanel::startPreviewFrom(double startPosNorm)
         for (std::size_t ch = 0; ch < raw->channels.size(); ++ch)
         {
             sliced.channels[ch].assign(raw->channels[ch].begin() + f0, raw->channels[ch].begin() + f1);
-            if (reversed)
+            if (dispReversed)
                 std::reverse(sliced.channels[ch].begin(), sliced.channels[ch].end());
             if (std::abs(gain - 1.0f) >= 0.001f)
             {
@@ -603,18 +621,17 @@ void WaveEditorPanel::startPreviewFrom(double startPosNorm)
         audioToPlay = std::make_shared<const AudioData>(std::move(sliced));
     }
 
-    previewStartNorm_ = reversed ? endNorm : startNorm;
-    previewEndNorm_ = reversed ? startNorm : endNorm;
+    // Because the waveform is already displayed reversed when dispReversed is true,
+    // playback always advances left-to-right across [dispStartNorm .. dispEndNorm].
+    previewStartNorm_ = dispStartNorm;
+    previewEndNorm_ = dispEndNorm;
 
     // Start from the parked playhead if it lies inside the active playback range
     std::int64_t initialFrame = 0;
-    const double minNorm = std::min(previewStartNorm_, previewEndNorm_);
-    const double maxNorm = std::max(previewStartNorm_, previewEndNorm_);
-    const double spanNorm = std::max(1e-6, maxNorm - minNorm);
-    if (clampedStart > minNorm + 0.0005 && clampedStart < maxNorm - 0.0005)
+    const double spanNorm = std::max(1e-6, dispEndNorm - dispStartNorm);
+    if (clampedStart > dispStartNorm + 0.0005 && clampedStart < dispEndNorm - 0.0005)
     {
-        const double frac = reversed ? ((maxNorm - clampedStart) / spanNorm)
-                                     : ((clampedStart - minNorm) / spanNorm);
+        const double frac = (clampedStart - dispStartNorm) / spanNorm;
         initialFrame = std::clamp<std::int64_t>(
             static_cast<std::int64_t>(std::llround(frac * static_cast<double>(audioToPlay->numFrames()))),
             0, std::max<std::int64_t>(0, audioToPlay->numFrames() - 1));
@@ -769,6 +786,8 @@ void WaveEditorPanel::setSelectedClip(ClipId clipId, int trackIndex)
     selectedClipId_ = clipId;
     if (trackIndex >= 0)
         trackIndex_ = trackIndex;
+    if (clipId.isValid() && scope_ == Scope::ExplorerFile)
+        scope_ = Scope::TrackSample;
     if (clipChanged || trackChanged)
     {
         selStartNorm_ = 0.0;
@@ -1173,11 +1192,14 @@ void WaveEditorPanel::applySampleGainDb(double db)
 
     const float gain = isMute ? 0.0f : static_cast<float>(std::pow(10.0, db / 20.0));
     const std::int64_t total = raw->numFrames();
+    const bool dispRev = isDisplayReversed();
+    const double srcStartNorm = dispRev ? (1.0 - selEndNorm_) : selStartNorm_;
+    const double srcEndNorm = dispRev ? (1.0 - selStartNorm_) : selEndNorm_;
     const std::int64_t f0 = hasSelection()
-        ? std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(selStartNorm_ * static_cast<double>(total))), 0, total - 1)
+        ? std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(srcStartNorm * static_cast<double>(total))), 0, total - 1)
         : 0;
     const std::int64_t f1 = hasSelection()
-        ? std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(selEndNorm_ * static_cast<double>(total))), f0 + 1, total)
+        ? std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(srcEndNorm * static_cast<double>(total))), f0 + 1, total)
         : total;
 
     AudioData edited = *raw;
@@ -1262,11 +1284,14 @@ void WaveEditorPanel::extractSelectionToNewTrack()
     if (raw == nullptr || raw->numFrames() <= 0 || (!isExplorer && srcSample == nullptr))
         return;
 
+    const bool dispReversed = isDisplayReversed();
+    const double srcStartNorm = dispReversed ? (1.0 - selEndNorm_) : selStartNorm_;
+    const double srcEndNorm = dispReversed ? (1.0 - selStartNorm_) : selEndNorm_;
     const std::int64_t total = raw->numFrames();
     const std::int64_t f0 = std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(std::llround(selStartNorm_ * static_cast<double>(total))), 0, total - 1);
+        static_cast<std::int64_t>(std::llround(srcStartNorm * static_cast<double>(total))), 0, total - 1);
     const std::int64_t f1 = std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(std::llround(selEndNorm_ * static_cast<double>(total))), f0 + 1, total);
+        static_cast<std::int64_t>(std::llround(srcEndNorm * static_cast<double>(total))), f0 + 1, total);
     const std::int64_t newLen = f1 - f0;
     if (newLen <= 16)
         return;
@@ -1277,7 +1302,11 @@ void WaveEditorPanel::extractSelectionToNewTrack()
     AudioData sliced;
     sliced.channels.resize(raw->channels.size());
     for (std::size_t ch = 0; ch < raw->channels.size(); ++ch)
+    {
         sliced.channels[ch].assign(raw->channels[ch].begin() + f0, raw->channels[ch].begin() + f1);
+        if (dispReversed)
+            std::reverse(sliced.channels[ch].begin(), sliced.channels[ch].end());
+    }
 
     // Build a unique slice name based on the source sample or Explorer filename
     std::string baseName = isExplorer
@@ -1328,27 +1357,6 @@ void WaveEditorPanel::extractSelectionToNewTrack()
     {
         song_.renamePatternTrack(patternId_, newTrackIdx, newSample.name);
         song_.setPatternTrackKind(patternId_, newTrackIdx, SampleKind::OneShot);
-
-        // Place a clip of the extracted selection on the new track at the main timeline playhead
-        double startStep = getTimelinePlayheadStep ? std::max(0.0, getTimelinePlayheadStep()) : 0.0;
-        if (const auto* pat = song_.findPattern(patternId_))
-        {
-            const double stepSec = (60.0 / std::max(20.0, song_.bpm())) / static_cast<double>(song_.stepsPerBeat());
-            const double clipSteps = (stepSec > 0.0 && newSample.durationSeconds > 0.0)
-                ? std::max(0.25, newSample.durationSeconds / stepSec)
-                : static_cast<double>(song_.stepsPerBeat());
-            const double neededEnd = startStep + clipSteps;
-            if (neededEnd > static_cast<double>(pat->lengthSteps()))
-            {
-                const int spb = std::max(1, song_.stepsPerBar());
-                const int neededBars = std::max(pat->lengthBars + 1,
-                                                static_cast<int>(std::ceil(neededEnd / static_cast<double>(spb))));
-                song_.setPatternLength(patternId_, neededBars);
-            }
-            if (const auto* updatedPat = song_.findPattern(patternId_))
-                startStep = std::clamp(startStep, 0.0, std::max(0.0, static_cast<double>(updatedPat->lengthSteps()) - 0.25));
-            song_.placeClip(patternId_, newTrackIdx, newSampleId, startStep, 0.0);
-        }
     }
 
     rebuildTrackSelector();
@@ -1384,8 +1392,11 @@ void WaveEditorPanel::applyClipTrim()
             fullSampleSteps = std::max(0.25, s->durationSeconds / stepSec);
     }
 
-    const double newOffset = selStartNorm_ * fullSampleSteps;
-    const double newLen = std::max(0.25, (selEndNorm_ - selStartNorm_) * fullSampleSteps);
+    const bool dispReversed = isDisplayReversed();
+    const double srcStartNorm = dispReversed ? (1.0 - selEndNorm_) : selStartNorm_;
+    const double srcEndNorm = dispReversed ? (1.0 - selStartNorm_) : selEndNorm_;
+    const double newOffset = srcStartNorm * fullSampleSteps;
+    const double newLen = std::max(0.25, (srcEndNorm - srcStartNorm) * fullSampleSteps);
 
     if (onPushUndo)
         onPushUndo();
@@ -1579,7 +1590,7 @@ int WaveEditorPanel::selectionGainLineY() const
 
 juce::Rectangle<int> WaveEditorPanel::selectionGainHandleRect() const
 {
-    if (!hasSelection() || scope_ != Scope::TrackSample || waveformRect_.isEmpty())
+    if (!hasSelection() || scope_ == Scope::ExplorerFile || waveformRect_.isEmpty())
         return {};
     const int x0 = waveformRect_.getX() + 4;
     const int w = std::max(1, waveformRect_.getWidth() - 8);
@@ -1597,7 +1608,7 @@ juce::Rectangle<int> WaveEditorPanel::selectionGainHandleRect() const
 
 bool WaveEditorPanel::hitTestSelectionGain(juce::Point<int> pt) const
 {
-    if (!hasSelection() || scope_ != Scope::TrackSample || !waveformRect_.contains(pt))
+    if (!hasSelection() || scope_ == Scope::ExplorerFile || !waveformRect_.contains(pt))
         return false;
     const auto pill = selectionGainHandleRect();
     if (!pill.isEmpty() && pill.expanded(3, 3).contains(pt))
@@ -1613,24 +1624,146 @@ bool WaveEditorPanel::hitTestSelectionGain(juce::Point<int> pt) const
     return false;
 }
 
+juce::Rectangle<int> WaveEditorPanel::selectionDragPillRect() const
+{
+    if (!hasSelection() || waveformRect_.isEmpty())
+        return {};
+    const auto raw = (scope_ == Scope::ExplorerFile) ? explorerAudio_ : stretchCache_.getRawAudio(sampleId_);
+    if (raw == nullptr || raw->numFrames() == 0)
+        return {};
+
+    const int sx0 = std::max(waveformRect_.getX() + 2, juce::roundToInt(normToX(selStartNorm_)));
+    const int sx1 = std::min(waveformRect_.getRight() - 2, juce::roundToInt(normToX(selEndNorm_)));
+    const int selW = sx1 - sx0;
+    if (selW < 36)
+        return {};
+
+    const int pillW = (selW >= 118) ? 108 : std::min(selW - 4, 56);
+    constexpr int pillH = 18;
+    const int cx = (sx0 + sx1) / 2;
+    const int px = std::clamp(cx - pillW / 2, waveformRect_.getX() + 4, std::max(waveformRect_.getX() + 4, waveformRect_.getRight() - pillW - 4));
+    const int py = std::max(waveformRect_.getY() + 18, waveformRect_.getBottom() - pillH - 4);
+    return {px, py, pillW, pillH};
+}
+
+juce::File WaveEditorPanel::writeSelectionToTempWav() const
+{
+    auto raw = (scope_ == Scope::ExplorerFile) ? explorerAudio_ : stretchCache_.getRawAudio(sampleId_);
+    if (raw == nullptr || raw->numFrames() == 0 || !hasSelection())
+        return {};
+
+    const bool dispReversed = isDisplayReversed();
+    const double srcStartNorm = dispReversed ? (1.0 - selEndNorm_) : selStartNorm_;
+    const double srcEndNorm = dispReversed ? (1.0 - selStartNorm_) : selEndNorm_;
+    const std::int64_t total = raw->numFrames();
+    const std::int64_t f0 = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::round(srcStartNorm * static_cast<double>(total))), 0, total);
+    const std::int64_t f1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::round(srcEndNorm * static_cast<double>(total))), 0, total);
+    const std::int64_t newLen = f1 - f0;
+    if (newLen <= 0)
+        return {};
+
+    const bool isExplorer = (scope_ == Scope::ExplorerFile);
+    const Sample* srcSample = isExplorer ? nullptr : song_.findSample(sampleId_);
+    juce::String baseName = isExplorer
+                                ? explorerFile_.getFileNameWithoutExtension()
+                                : (srcSample != nullptr && !srcSample->name.empty()
+                                       ? juce::String::fromUTF8(srcSample->name.c_str())
+                                       : juce::String("Wave"));
+    baseName = juce::File::createLegalFileName(baseName).trim();
+    if (baseName.isEmpty())
+        baseName = "Wave";
+
+    auto sliceDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("TramiLoopSlices");
+    sliceDir.createDirectory();
+    static std::atomic<int> sSliceCounter{1};
+    const int n = sSliceCounter.fetch_add(1, std::memory_order_relaxed);
+    juce::File outFile = sliceDir.getChildFile(baseName + " (slice " + juce::String(n) + ").wav");
+
+    const int numCh = std::max(1, static_cast<int>(raw->channels.size()));
+    juce::AudioBuffer<float> buf(numCh, static_cast<int>(newLen));
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        const auto& src = raw->channels[static_cast<std::size_t>(ch)];
+        float* dst = buf.getWritePointer(ch);
+        if (dispReversed)
+        {
+            for (std::int64_t i = 0; i < newLen; ++i)
+                dst[i] = src[static_cast<std::size_t>(f1 - 1 - i)];
+        }
+        else
+        {
+            for (std::int64_t i = 0; i < newLen; ++i)
+                dst[i] = src[static_cast<std::size_t>(f0 + i)];
+        }
+    }
+
+    juce::WavAudioFormat wavFmt;
+    auto stream = outFile.createOutputStream();
+    if (stream == nullptr)
+        return {};
+    const double sr = std::max(8000.0, engine_.sampleRate());
+    if (auto writer = std::unique_ptr<juce::AudioFormatWriter>(
+            wavFmt.createWriterFor(stream.get(), sr, static_cast<unsigned int>(numCh), 24, {}, 0)))
+    {
+        stream.release(); // writer now owns the stream
+        writer->writeFromAudioSampleBuffer(buf, 0, static_cast<int>(newLen));
+        writer.reset();
+        return outFile;
+    }
+    return {};
+}
+
+void WaveEditorPanel::startSelectionDragToTimeline()
+{
+    auto* ddc = juce::DragAndDropContainer::findParentDragContainerFor(this);
+    if (ddc == nullptr || ddc->isDragAndDropActive())
+        return;
+
+    const juce::File tempWav = writeSelectionToTempWav();
+    if (!tempWav.existsAsFile())
+        return;
+
+    constexpr int imgW = 168;
+    constexpr int imgH = 26;
+    juce::Image dragImg(juce::Image::ARGB, imgW, imgH, true);
+    {
+        juce::Graphics g(dragImg);
+        g.setColour(Palette::tone(0xee161a22));
+        g.fillRoundedRectangle(0.5f, 0.5f, imgW - 1.0f, imgH - 1.0f, 4.0f);
+        g.setColour(Palette::accent);
+        g.drawRoundedRectangle(0.5f, 0.5f, imgW - 1.0f, imgH - 1.0f, 4.0f, 1.5f);
+        g.setColour(Palette::text);
+        g.setFont(Typography::small(true));
+        g.drawText(tempWav.getFileNameWithoutExtension(), 10, 0, imgW - 20, imgH, juce::Justification::centredLeft, true);
+    }
+
+    const juce::Point<int> offset(-16, -13);
+    ddc->startDragging(tempWav.getFullPathName(), this, juce::ScaledImage(dragImg, 1.0), true, &offset);
+}
+
 void WaveEditorPanel::mouseMove(const juce::MouseEvent& e)
 {
     const auto pt = e.getPosition();
-    const int selEdge = hitTestSelectionEdge(pt);
-    const bool selGain = (selEdge < 0) && hitTestSelectionGain(pt);
-    const int markerIdx = (selEdge < 0 && !selGain) ? hitTestMarker(pt) : -1;
-    const bool insideSel = (selEdge < 0 && !selGain && markerIdx < 0) && isInsideSelection(pt);
+    const bool selDrag = selectionDragPillRect().contains(pt);
+    const int selEdge = selDrag ? -1 : hitTestSelectionEdge(pt);
+    const bool selGain = (!selDrag && selEdge < 0) && hitTestSelectionGain(pt);
+    const int markerIdx = (!selDrag && selEdge < 0 && !selGain) ? hitTestMarker(pt) : -1;
+    const bool insideSel = (!selDrag && selEdge < 0 && !selGain && markerIdx < 0) && isInsideSelection(pt);
 
-    const bool visualChanged = (selEdge != hoveredSelEdge_) ||
+    const bool visualChanged = (selDrag != hoveredSelDrag_) ||
+                               (selEdge != hoveredSelEdge_) ||
                                (selGain != hoveredSelGain_) ||
                                (markerIdx != hoveredMarkerIdx_) ||
                                (insideSel != hoveredInsideSel_);
+    hoveredSelDrag_ = selDrag;
     hoveredSelEdge_ = selEdge;
     hoveredSelGain_ = selGain;
     hoveredMarkerIdx_ = markerIdx;
     hoveredInsideSel_ = insideSel;
 
-    if (waveformRect_.contains(pt) && pt.y <= waveformRect_.getY() + 15)
+    if (selDrag)
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+    else if (waveformRect_.contains(pt) && pt.y <= waveformRect_.getY() + 15)
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     else if (selGain)
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
@@ -1701,6 +1834,15 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
             startPreviewFrom(playheadNorm_);
         else
             repaint(waveformRect_);
+        return;
+    }
+
+    // 0b. Drag marked selection pill directly onto Timeline or Track Header
+    if (selectionDragPillRect().contains(e.getPosition()))
+    {
+        draggingSelToTimeline_ = true;
+        selDragStarted_ = false;
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
         return;
     }
 
@@ -1795,6 +1937,15 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
 
 void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
 {
+    if (draggingSelToTimeline_)
+    {
+        if (!selDragStarted_ && e.getDistanceFromDragStart() >= 4)
+        {
+            selDragStarted_ = true;
+            startSelectionDragToTimeline();
+        }
+        return;
+    }
     lastDragMouseX_ = static_cast<double>(e.position.x);
 
     if (draggingScroll_)
@@ -1918,8 +2069,15 @@ void WaveEditorPanel::mouseDrag(const juce::MouseEvent& e)
     }
 }
 
-void WaveEditorPanel::mouseUp(const juce::MouseEvent&)
+void WaveEditorPanel::mouseUp(const juce::MouseEvent& e)
 {
+    if (draggingSelToTimeline_)
+    {
+        draggingSelToTimeline_ = false;
+        selDragStarted_ = false;
+        mouseMove(e);
+        return;
+    }
     draggingScroll_ = false;
     draggingPlayhead_ = false;
     draggingRulerZoom_ = false;
@@ -2075,7 +2233,7 @@ void WaveEditorPanel::mouseMagnify(const juce::MouseEvent& e, float scaleFactor)
         setZoom(zoom_ * static_cast<double>(scaleFactor), xToNorm(e.x));
 }
 
-void WaveEditorPanel::ensureWaveCache(const AudioData* raw, int w, double viewStart, double viewSpan)
+void WaveEditorPanel::ensureWaveCache(const AudioData* raw, int w, double viewStart, double viewSpan, bool reversed)
 {
     if (raw == nullptr || raw->numFrames() <= 0 || w <= 0)
     {
@@ -2088,6 +2246,7 @@ void WaveEditorPanel::ensureWaveCache(const AudioData* raw, int w, double viewSt
     const bool valid = (waveCacheSampleId_ == sampleId_) &&
                        (waveCacheAudioPtr_ == raw) &&
                        (waveCacheWidth_ == w) &&
+                       (waveCacheReversed_ == reversed) &&
                        (std::abs(waveCacheViewStart_ - viewStart) < 1e-12) &&
                        (std::abs(waveCacheViewSpan_ - viewSpan) < 1e-12) &&
                        (static_cast<int>(waveCacheMinMax_.size()) == w);
@@ -2097,6 +2256,7 @@ void WaveEditorPanel::ensureWaveCache(const AudioData* raw, int w, double viewSt
     waveCacheSampleId_ = sampleId_;
     waveCacheAudioPtr_ = raw;
     waveCacheWidth_ = w;
+    waveCacheReversed_ = reversed;
     waveCacheViewStart_ = viewStart;
     waveCacheViewSpan_ = viewSpan;
     waveCacheMinMax_.resize(static_cast<std::size_t>(w));
@@ -2107,8 +2267,10 @@ void WaveEditorPanel::ensureWaveCache(const AudioData* raw, int w, double viewSt
 
     for (int px = 0; px < w; ++px)
     {
-        const double n0 = viewStart + (static_cast<double>(px) / static_cast<double>(w)) * viewSpan;
-        const double n1 = viewStart + (static_cast<double>(px + 1) / static_cast<double>(w)) * viewSpan;
+        const double d0 = viewStart + (static_cast<double>(px) / static_cast<double>(w)) * viewSpan;
+        const double d1 = viewStart + (static_cast<double>(px + 1) / static_cast<double>(w)) * viewSpan;
+        const double n0 = reversed ? (1.0 - d1) : d0;
+        const double n1 = reversed ? (1.0 - d0) : d1;
         const std::int64_t f0 = std::clamp<std::int64_t>(static_cast<std::int64_t>(n0 * static_cast<double>(totalFrames)), 0, totalFrames);
         const std::int64_t f1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(n1 * static_cast<double>(totalFrames)), f0, totalFrames);
 
@@ -2199,8 +2361,10 @@ void WaveEditorPanel::paint(juce::Graphics& g)
                     fullSteps = std::max(0.25, s->durationSeconds / stepSec);
             }
             const double span = (c->lengthSteps > 0.0) ? c->lengthSteps : fullSteps;
-            const double cStartNorm = std::clamp(c->offsetSteps / fullSteps, 0.0, 1.0);
-            const double cEndNorm = std::clamp((c->offsetSteps + span) / fullSteps, cStartNorm, 1.0);
+            const double rawStartNorm = std::clamp(c->offsetSteps / fullSteps, 0.0, 1.0);
+            const double rawEndNorm = std::clamp((c->offsetSteps + span) / fullSteps, rawStartNorm, 1.0);
+            const double cStartNorm = c->reversed ? (1.0 - rawEndNorm) : rawStartNorm;
+            const double cEndNorm = c->reversed ? (1.0 - rawStartNorm) : rawEndNorm;
             const int cx0 = juce::roundToInt(normToX(cStartNorm));
             const int cx1 = juce::roundToInt(normToX(cEndNorm));
 
@@ -2246,7 +2410,7 @@ void WaveEditorPanel::paint(juce::Graphics& g)
     // Waveform (rendered from cached per-column peaks for 60/120fps selection & edge dragging)
     if (raw != nullptr && raw->numFrames() > 0)
     {
-        ensureWaveCache(raw.get(), w, viewStart, viewSpan);
+        ensureWaveCache(raw.get(), w, viewStart, viewSpan, isDisplayReversed());
         const float maxAmp = static_cast<float>(h) * 0.46f;
         const float clipGainVis = (scope_ == Scope::SelectedClip && findSelectedClip() != nullptr)
             ? findSelectedClip()->gain
@@ -2275,8 +2439,8 @@ void WaveEditorPanel::paint(juce::Graphics& g)
             g.drawVerticalLine(x0 + px, std::min(y1, y2), std::max(y1, y2) + 1.0f);
         }
 
-        // Direct draggable volume line + handle on active selection (Track Sample scope)
-        if (hasSelection() && scope_ == Scope::TrackSample)
+        // Direct draggable volume line + handle on active selection (Track Sample & Selected Clip scopes)
+        if (hasSelection() && scope_ != Scope::ExplorerFile)
         {
             const int sx0 = std::max(x0, juce::roundToInt(normToX(selStartNorm_)));
             const int sx1 = std::min(x0 + w, juce::roundToInt(normToX(selEndNorm_)));
@@ -2309,6 +2473,24 @@ void WaveEditorPanel::paint(juce::Graphics& g)
                     g.setFont(Typography::bold(9.5f));
                     g.drawText(dbText, pill, juce::Justification::centred, false);
                 }
+            }
+        }
+
+        // Draggable "Drag to Timeline" pill at the bottom-center of any active selection
+        if (hasSelection())
+        {
+            const auto dragPill = selectionDragPillRect();
+            if (!dragPill.isEmpty())
+            {
+                const bool hot = hoveredSelDrag_ || draggingSelToTimeline_;
+                g.setColour(hot ? Palette::accent.withAlpha(0.92f) : Palette::tone(0xff14171d).withAlpha(0.86f));
+                g.fillRoundedRectangle(dragPill.toFloat(), 4.0f);
+                g.setColour(hot ? juce::Colours::white.withAlpha(0.9f) : Palette::accent.withAlpha(0.85f));
+                g.drawRoundedRectangle(dragPill.toFloat(), 4.0f, hot ? 1.4f : 1.0f);
+                g.setColour(hot ? Palette::onColour(Palette::accent) : Palette::ink().withAlpha(0.95f));
+                g.setFont(Typography::bold(9.5f));
+                g.drawText(dragPill.getWidth() >= 96 ? "Drag to Timeline" : "Drag", dragPill,
+                           juce::Justification::centred, false);
             }
         }
     }

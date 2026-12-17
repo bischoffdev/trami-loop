@@ -81,9 +81,13 @@ private:
     bool hitTestSelectionGain(juce::Point<int> pt) const;
     juce::Rectangle<int> selectionGainHandleRect() const;
     int selectionGainLineY() const;
+    juce::Rectangle<int> selectionDragPillRect() const;
+    juce::File writeSelectionToTempWav() const;
+    void startSelectionDragToTimeline();
     bool isInsideSelection(juce::Point<int> pt) const;
     bool hasSelection() const noexcept { return selEndNorm_ > selStartNorm_ + 1e-6; }
-    void ensureWaveCache(const AudioData* raw, int w, double viewStart, double viewSpan);
+    bool isDisplayReversed() const noexcept;
+    void ensureWaveCache(const AudioData* raw, int w, double viewStart, double viewSpan, bool reversed);
 
     // Track Sample editing actions (applies to sample audio across all clips on track)
     void applySampleTrim();
@@ -172,6 +176,9 @@ private:
     int draggingSelEdge_ = -1; // -1 = none, 0 = left border, 1 = right border
     int hoveredSelEdge_ = -1;
     bool hoveredSelGain_ = false;
+    bool hoveredSelDrag_ = false;
+    bool draggingSelToTimeline_ = false;
+    bool selDragStarted_ = false;
     bool hoveredInsideSel_ = false;
     bool pendingInsideSelDrag_ = false;
     double insideSelDragStartX_ = 0.0;
@@ -183,6 +190,7 @@ private:
     SampleId waveCacheSampleId_;
     const AudioData* waveCacheAudioPtr_ = nullptr;
     int waveCacheWidth_ = 0;
+    bool waveCacheReversed_ = false;
     double waveCacheViewStart_ = -1.0;
     double waveCacheViewSpan_ = -1.0;
     std::vector<std::pair<float, float>> waveCacheMinMax_;

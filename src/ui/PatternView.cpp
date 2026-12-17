@@ -1523,26 +1523,15 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     // Kept hidden (merged into + Track menu)
     addMidiTrackButton_.setVisible(false);
 
-    // Compact Options menu button (Auto-Crossfade, Envelope Lock, Ripple Edit, Waveform Scale)
-    optionsButton_.setButtonText("Options " + juce::String::fromUTF8("\xe2\x96\xbe"));
-    optionsButton_.setTooltip("Edit Modes (Auto-Crossfade, Envelope Lock, Ripple Edit) & Waveform Display Scale");
+    // Compact Edit Modes menu button (Auto-Crossfade, Envelope Lock, Ripple Edit)
+    optionsButton_.setButtonText("Edit Modes " + juce::String::fromUTF8("\xe2\x96\xbe"));
+    optionsButton_.setTooltip("Edit Modes (Auto-Crossfade, Envelope Lock, Ripple Edit)");
     optionsButton_.onClick = [this]()
     {
         juce::PopupMenu menu;
         menu.addItem(1, "Auto-Crossfade", true, song_.autoCrossfadeEnabled());
         menu.addItem(2, "Envelope Lock", true, song_.envelopeLockEnabled());
         menu.addItem(3, "Ripple Edit", true, song_.rippleEditEnabled());
-        menu.addSeparator();
-
-        juce::PopupMenu waveMenu;
-        const double curGain = waveScaleSlider_.getValue();
-        static constexpr double kScales[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
-        for (int i = 0; i < static_cast<int>(std::size(kScales)); ++i)
-        {
-            const juce::String lbl = juce::String(kScales[i], 1) + "x" + (kScales[i] == 1.0 ? " (Default)" : "");
-            waveMenu.addItem(10 + i, lbl, true, std::abs(curGain - kScales[i]) < 0.08);
-        }
-        menu.addSubMenu("Waveform Scale", waveMenu);
 
         juce::Component::SafePointer<PatternView> safeThis(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&optionsButton_),
@@ -1576,14 +1565,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
                                    safeThis->syncToolbarTogglesFromSong();
                                    if (safeThis->onShowToast_)
                                        safeThis->onShowToast_(on ? "Ripple Edit: ON" : "Ripple Edit: OFF");
-                               }
-                               else if (res >= 10 && res < 16)
-                               {
-                                   static constexpr double kVals[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
-                                   const double v = kVals[res - 10];
-                                   safeThis->waveScaleSlider_.setValue(v, juce::sendNotificationSync);
-                                   if (safeThis->onShowToast_)
-                                       safeThis->onShowToast_("Waveform Scale: " + juce::String(v, 1) + "x");
                                }
                            });
     };
@@ -1910,7 +1891,12 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             if (auto* pat = song_.findPattern(currentPattern_))
                 engine_.pluginHost().syncFromPattern(*pat);
             if (dockPanel_ != nullptr)
+            {
+                setDockVisible(true);
                 dockPanel_->refreshFromModel();
+                dockPanel_->revealTab(BottomDockPanel::Tab::Mixer);
+                dockPanel_->mixer().setSelectedBus(newIdx);
+            }
             publishSnapshotQuick();
             if (onShowToast_)
                 onShowToast_("Added Bus " + juce::String(newIdx + 1));
@@ -1981,6 +1967,57 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             publishSnapshotQuick();
         }
     };
+    auto createBusForTracks = [this](const std::vector<int>& trackIndices)
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+        const int newIdx = song_.addBusToPattern(currentPattern_);
+        if (newIdx >= 0)
+        {
+            for (int ti : trackIndices)
+            {
+                if (song_.setTrackOutputBus(currentPattern_, ti, newIdx))
+                    engine_.sequencer().setTrackOutputBus(ti, newIdx);
+            }
+            syncAllTrackMixes();
+            if (auto* pat = song_.findPattern(currentPattern_))
+                engine_.pluginHost().syncFromPattern(*pat);
+            if (dockPanel_ != nullptr)
+            {
+                setDockVisible(true);
+                dockPanel_->refreshFromModel();
+                dockPanel_->revealTab(BottomDockPanel::Tab::Mixer);
+                dockPanel_->mixer().setSelectedBus(newIdx);
+            }
+            publishSnapshotQuick();
+            republish();
+        }
+    };
+    auto routeTracksToBus = [this](const std::vector<int>& trackIndices, int busIndex)
+    {
+        if (trackIndices.empty())
+            return;
+        if (onPushUndo_)
+            onPushUndo_();
+        bool changed = false;
+        for (int ti : trackIndices)
+        {
+            if (song_.setTrackOutputBus(currentPattern_, ti, busIndex))
+            {
+                engine_.sequencer().setTrackOutputBus(ti, busIndex);
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            if (dockPanel_ != nullptr)
+                dockPanel_->refreshFromModel();
+            publishSnapshotQuick();
+            republish();
+        }
+    };
+    dockPanel_->mixer().onCreateBusForTracks = createBusForTracks;
+    dockPanel_->mixer().onRouteTracksToBus = routeTracksToBus;
     dockPanel_->mixer().onMasterMixChanged = [this]()
     {
         if (masterBusLane_ != nullptr)
@@ -2172,6 +2209,16 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
             grid_->repaint();
         republish();
         resized();
+    });
+    trackHeaders_->setOnCreateBusForTracks([this](const std::vector<int>& trackIndices)
+    {
+        if (dockPanel_ != nullptr && dockPanel_->mixer().onCreateBusForTracks)
+            dockPanel_->mixer().onCreateBusForTracks(trackIndices);
+    });
+    trackHeaders_->setOnRouteTracksToBus([this](const std::vector<int>& trackIndices, int busIndex)
+    {
+        if (dockPanel_ != nullptr && dockPanel_->mixer().onRouteTracksToBus)
+            dockPanel_->mixer().onRouteTracksToBus(trackIndices, busIndex);
     });
     trackHeaders_->onMouseWheel = [this](const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
@@ -4560,13 +4607,162 @@ void PatternView::clipsJoinRequested(const std::vector<ClipId>& clipIds)
     if (clipIds.size() < 2)
         return;
 
+    const auto* patCheck = song_.findPattern(currentPattern_);
+    if (patCheck == nullptr)
+        return;
+
     if (onPushUndo_)
         onPushUndo_();
 
-    if (auto joinedId = song_.joinClips(currentPattern_, clipIds))
+    std::vector<ClipId> joinedSelection;
+    std::vector<ClipId> midiClipIds;
+
+    // Separate MIDI clips (merged cleanly via Song::joinClips) from Audio clips (bounced into a consolidated waveform)
+    std::vector<std::pair<int, std::vector<Clip>>> audioTrackGroups;
+    for (int t = 0; t < static_cast<int>(patCheck->tracks.size()); ++t)
+    {
+        const auto& trk = patCheck->tracks[static_cast<std::size_t>(t)];
+        std::vector<Clip> matched;
+        for (const auto& c : trk.clips)
+        {
+            if (std::find(clipIds.begin(), clipIds.end(), c.id) != clipIds.end())
+                matched.push_back(c);
+        }
+        if (matched.size() < 2)
+            continue;
+
+        if (trk.isMidi())
+        {
+            for (const auto& c : matched)
+                midiClipIds.push_back(c.id);
+        }
+        else
+        {
+            std::sort(matched.begin(), matched.end(), [](const Clip& a, const Clip& b) {
+                return a.startStep < b.startStep;
+            });
+            audioTrackGroups.emplace_back(t, std::move(matched));
+        }
+    }
+
+    // 1. Join MIDI tracks via Song::joinClips
+    if (midiClipIds.size() >= 2)
+    {
+        if (auto joinedId = song_.joinClips(currentPattern_, midiClipIds))
+            joinedSelection.push_back(*joinedId);
+    }
+
+    // 2. Consolidate/bounce Audio tracks so all selected clips' waveforms, timing, gains, fades & reversals are preserved
+    if (!audioTrackGroups.empty())
+    {
+        const double sr = std::max(8000.0, engine_.sampleRate());
+        const Timing timing(song_.bpm(), sr, song_.swing());
+        const auto rawBank = stretchCache_.getRawBank();
+        const auto& bankToUse = activeBank_.empty() ? rawBank : activeBank_;
+        auto snap = SnapshotBuilder::buildPattern(song_, currentPattern_, bankToUse, sr,
+                                                  0, 0, &rawBank, nullptr, &stretchCache_);
+
+        for (const auto& [trackIdx, matched] : audioTrackGroups)
+        {
+            const auto* pat = song_.findPattern(currentPattern_);
+            if (pat == nullptr || trackIdx < 0 || trackIdx >= static_cast<int>(pat->tracks.size()))
+                continue;
+
+            const double minStart = matched.front().startStep;
+            double maxEnd = minStart;
+            std::unordered_set<std::uint64_t> matchedIds;
+            for (const auto& c : matched)
+            {
+                matchedIds.insert(c.id.value);
+                const double span = song_.defaultClipSpanSteps(c, trackIdx, currentPattern_);
+                maxEnd = std::max(maxEnd, c.startStep + span);
+            }
+
+            const std::int64_t regionStartSample = timing.stepToSample(minStart);
+            const std::int64_t regionEndSample = timing.stepToSample(maxEnd);
+            const std::int64_t regionFrames = std::max<std::int64_t>(1, regionEndSample - regionStartSample);
+
+            AudioData bounced;
+            bounced.channels.assign(2, std::vector<float>(static_cast<std::size_t>(regionFrames), 0.0f));
+            auto& outL = bounced.channels[0];
+            auto& outR = bounced.channels[1];
+
+            if (snap != nullptr)
+            {
+                for (const auto& ev : snap->events)
+                {
+                    if (ev.track != trackIdx || ev.audio == nullptr || ev.audio->numFrames() <= 0)
+                        continue;
+                    if (matchedIds.count(ev.clipId) == 0)
+                        continue;
+
+                    const std::int64_t srcTotal = ev.audio->numFrames();
+                    const std::int64_t avail = std::max<std::int64_t>(0, srcTotal - ev.audioOffset);
+                    const std::int64_t playLen = (ev.maxFrames >= 0) ? std::min<std::int64_t>(ev.maxFrames, avail) : avail;
+                    if (playLen <= 0)
+                        continue;
+
+                    const float* srcL = ev.audio->left();
+                    const float* srcR = ev.audio->right();
+                    for (std::int64_t f = 0; f < playLen; ++f)
+                    {
+                        const std::int64_t dst = (ev.startSample + f) - regionStartSample;
+                        if (dst < 0 || dst >= regionFrames)
+                            continue;
+
+                        float env = 1.0f;
+                        if (ev.fadeInSamples > 0 && f < ev.fadeInSamples)
+                            env *= static_cast<float>(f) / static_cast<float>(ev.fadeInSamples);
+                        if (ev.fadeOutSamples > 0 && f >= playLen - ev.fadeOutSamples)
+                            env *= static_cast<float>(playLen - f) / static_cast<float>(ev.fadeOutSamples);
+
+                        const std::int64_t srcIdx = ev.reversed
+                                                        ? (srcTotal - 1 - (ev.audioOffset + f))
+                                                        : (ev.audioOffset + f);
+                        if (srcIdx < 0 || srcIdx >= srcTotal)
+                            continue;
+
+                        outL[static_cast<std::size_t>(dst)] += srcL[srcIdx] * ev.gainLeft * env;
+                        outR[static_cast<std::size_t>(dst)] += srcR[srcIdx] * ev.gainRight * env;
+                    }
+                }
+            }
+
+            const SampleKind trkKind = song_.patternTrackKind(currentPattern_, trackIdx);
+            const Sample* firstSample = song_.findSample(matched.front().sampleId);
+            const std::string baseName = (firstSample != nullptr && !firstSample->name.empty())
+                                             ? firstSample->name
+                                             : ("Track " + std::to_string(trackIdx + 1));
+
+            Sample consolidated;
+            consolidated.name = baseName + " (Joined)";
+            consolidated.fileName = "joined_t" + std::to_string(trackIdx + 1) + "_" +
+                                    std::to_string(matched.front().id.value) + ".wav";
+            consolidated.kind = trkKind;
+            consolidated.durationSeconds = static_cast<double>(regionFrames) / sr;
+            const double regionSteps = std::max(0.25, maxEnd - minStart);
+            const double regionBeats = regionSteps / static_cast<double>(std::max(1, song_.stepsPerBeat()));
+            consolidated.loopBeats = regionBeats;
+            consolidated.loopBars = std::max(1, static_cast<int>(std::round(regionBeats / 4.0)));
+            consolidated.acidBpm = song_.bpm();
+            consolidated.rootNote = (firstSample != nullptr) ? firstSample->rootNote : -1;
+
+            const SampleId newSid = song_.addSample(std::move(consolidated));
+            stretchCache_.setRawAudio(newSid, std::make_shared<const AudioData>(std::move(bounced)));
+
+            for (const auto& c : matched)
+                song_.removeClip(currentPattern_, c.id);
+
+            if (auto newCid = song_.placeClip(currentPattern_, trackIdx, newSid, minStart, regionSteps))
+                joinedSelection.push_back(*newCid);
+        }
+    }
+
+    if (!joinedSelection.empty())
     {
         if (grid_ != nullptr)
-            grid_->setSelectedClip(*joinedId);
+            grid_->setSelectedClips(joinedSelection);
+        updateSampleSelector();
         publishSnapshotQuick();
         republish();
         if (dockPanel_ != nullptr)
@@ -4574,7 +4770,7 @@ void PatternView::clipsJoinRequested(const std::vector<ClipId>& clipIds)
         if (grid_ != nullptr)
             grid_->repaint();
         if (onShowToast_)
-            onShowToast_("Joined clips into 1 region");
+            onShowToast_("Joined clips into 1 consolidated region");
     }
 }
 
@@ -5149,7 +5345,8 @@ void PatternView::clipsDeleteRequested(const std::vector<ClipId>& clipIds)
         grid_->setSelectedClip(nextClipId);
 
     publishSnapshotQuick();
-    republish();
+    if (dockPanel_ != nullptr)
+        dockPanel_->refreshFromModel();
     if (grid_ != nullptr)
         grid_->repaint();
 }
@@ -6267,7 +6464,10 @@ void PatternView::timerCallback()
                 }
             }
 
-            const double phStep = std::fmod(currentStep, static_cast<double>(std::max(1, totalSteps)));
+            const double maxSteps = static_cast<double>(std::max(1, totalSteps));
+            const double phStep = engine_.sequencer().isLoopingEnabled()
+                                      ? std::fmod(currentStep, maxSteps)
+                                      : std::clamp(currentStep, 0.0, maxSteps);
             grid_->setPlayheadStep(phStep);
 
             if (isRecordingMidi_ && (engine_.recorder().state() == RecordState::Idle ||
@@ -6716,8 +6916,8 @@ void PatternView::resized()
     }
     joinButton_.setVisible(false);
 
-    // Group 3: Compact Options dropdown (Edit Modes + Waveform Scale)
-    optionsButton_.setBounds(toolbar.removeFromLeft(Typography::scaledPx(86)).reduced(0, 2));
+    // Group 3: Compact Edit Modes dropdown (Auto-Crossfade, Envelope Lock, Ripple Edit)
+    optionsButton_.setBounds(toolbar.removeFromLeft(Typography::scaledPx(104)).reduced(0, 2));
 
     // Keep legacy inline controls hidden (accessible via Options menu)
     autoCrossfadeToggle_.setVisible(false);

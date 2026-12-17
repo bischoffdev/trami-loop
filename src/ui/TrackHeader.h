@@ -75,6 +75,8 @@ public:
     void setOnTrackInstrument(TrackInstrumentCallback cb) { onTrackInstrument_ = std::move(cb); }
     void setOnTrackColorChanged(TrackColorChangedCallback cb) { onTrackColorChanged_ = std::move(cb); }
     void setOnFoldersChanged(std::function<void()> cb) { onFoldersChanged_ = std::move(cb); }
+    void setOnCreateBusForTracks(std::function<void(const std::vector<int>&)> cb) { onCreateBusForTracks_ = std::move(cb); }
+    void setOnRouteTracksToBus(std::function<void(const std::vector<int>&, int)> cb) { onRouteTracksToBus_ = std::move(cb); }
     void setOnPushUndo(std::function<void()> cb) { onPushUndo_ = std::move(cb); }
     int totalTracksHeight() const;
     void createEmptyFolder();
@@ -183,6 +185,8 @@ private:
     TrackInstrumentCallback onTrackInstrument_;
     TrackColorChangedCallback onTrackColorChanged_;
     std::function<void()> onFoldersChanged_;
+    std::function<void(const std::vector<int>&)> onCreateBusForTracks_;
+    std::function<void(const std::vector<int>&, int)> onRouteTracksToBus_;
     std::function<void()> onPushUndo_;
     TrackPeakProvider trackPeakProvider_;
     InputChannelNamesProvider inputChannelNamesProvider_;

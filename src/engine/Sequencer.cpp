@@ -639,7 +639,8 @@ void Sequencer::process(float* left, float* right, int numSamples) noexcept
                 }
                 else
                 {
-                    position_ = 0;
+                    stopTrackVoicesAt(offset);
+                    position_ = segEnd;
                     playing_.store(false);
                     playRequested_.store(false);
                     break;
@@ -658,7 +659,8 @@ void Sequencer::process(float* left, float* right, int numSamples) noexcept
                 }
                 else
                 {
-                    position_ = 0;
+                    stopTrackVoicesAt(offset);
+                    position_ = segEnd;
                     playing_.store(false);
                     playRequested_.store(false);
                     break;
@@ -680,7 +682,8 @@ void Sequencer::process(float* left, float* right, int numSamples) noexcept
                 }
                 else
                 {
-                    position_ = 0;
+                    stopTrackVoicesAt(offset);
+                    position_ = segEnd;
                     playing_.store(false);
                     playRequested_.store(false);
                     break;
@@ -846,9 +849,29 @@ void Sequencer::adoptPendingSnapshot() noexcept
 
                 if (matchingEv == nullptr)
                 {
-                    // Clip was removed or moved away from active playback: silence voice immediately
-                    voice.active = false;
-                    voice.owner = nullptr;
+                    // Keep Clip FX tail ringing if the clip still exists with Clip FX enabled
+                    bool clipStillHasFx = false;
+                    if (voice.hasClipFx && voice.readPosition >= voice.endPosition)
+                    {
+                        for (const auto& ev : current_->events)
+                        {
+                            if (ev.clipId == voice.clipId && ev.hasClipFx)
+                            {
+                                clipStillHasFx = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (clipStillHasFx)
+                    {
+                        voice.owner = nullptr; // tail mode no longer reads voice.audio
+                    }
+                    else
+                    {
+                        // Clip was removed or moved away from active playback: silence voice immediately
+                        voice.active = false;
+                        voice.owner = nullptr;
+                    }
                 }
                 else
                 {
@@ -1002,6 +1025,11 @@ void Sequencer::handleTransportRequests() noexcept
     }
     else if (wanted && !wasPlaying)
     {
+        if (current_ != nullptr && current_->lengthSamples > 0 && position_ >= current_->lengthSamples)
+        {
+            position_ = 0;
+            publishedPosition_.store(0);
+        }
         playing_.store(true);
         chaseActiveEvents(position_);
     }
@@ -1174,15 +1202,33 @@ void Sequencer::startVoice(const AudioData* audio, const PlaybackSnapshot* owner
         : totalFrames;
 
     Voice* target = &voices_.front();
-    for (auto& voice : voices_)
+    // If this clip has Clip FX and already has a ringing tail voice for the same clipId,
+    // reuse that slot so processClip(clipId) is never called twice in the same audio block.
+    bool reusedTailSlot = false;
+    if (clipId != 0 && srcEvent != nullptr && srcEvent->hasClipFx)
     {
-        if (!voice.active)
+        for (auto& voice : voices_)
         {
-            target = &voice;
-            break;
+            if (voice.active && voice.hasClipFx && voice.clipId == clipId && voice.readPosition >= voice.endPosition)
+            {
+                target = &voice;
+                reusedTailSlot = true;
+                break;
+            }
         }
-        if (voice.readPosition > target->readPosition)
-            target = &voice;
+    }
+    if (!reusedTailSlot)
+    {
+        for (auto& voice : voices_)
+        {
+            if (!voice.active)
+            {
+                target = &voice;
+                break;
+            }
+            if (voice.readPosition > target->readPosition)
+                target = &voice;
+        }
     }
 
     float effL = gainL;
@@ -1318,19 +1364,21 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
             ? scratch_->clipBufR.data()
             : (validTrack ? scratch_->trackR(voice.track) : right);
 
-        const std::int64_t flushEndPosition = voice.endPosition + (useClipFx ? clipLat : 0);
-
-        for (int i = voice.startDelay; i < n; ++i)
+        const bool inClipFxTailOnly = (useClipFx && voice.readPosition >= voice.endPosition);
+        if (!inClipFxTailOnly)
         {
-            if (voice.readPosition >= flushEndPosition)
+            for (int i = voice.startDelay; i < n; ++i)
             {
-                voice.active = false;
-                voice.owner = nullptr;
-                break;
-            }
+                if (voice.readPosition >= voice.endPosition)
+                {
+                    if (!useClipFx)
+                    {
+                        voice.active = false;
+                        voice.owner = nullptr;
+                    }
+                    break;
+                }
 
-            if (voice.readPosition < voice.endPosition)
-            {
                 float env = 1.0f;
                 const std::int64_t offsetFromStart = voice.readPosition - voice.startPosition;
                 if (voice.fadeInSamples > 0 && offsetFromStart < voice.fadeInSamples)
@@ -1362,9 +1410,9 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
 
                 destL[i] += srcL[frameIdx] * voice.gainLeft * env * panScaleL;
                 destR[i] += srcR[frameIdx] * voice.gainRight * env * panScaleR;
-            }
 
-            ++voice.readPosition;
+                ++voice.readPosition;
+            }
         }
         voice.startDelay = 0;
 
@@ -1373,10 +1421,35 @@ void Sequencer::renderVoices(float* left, float* right, int numSamples) noexcept
             pluginProc->processClip(voice.clipId, scratch_->clipBufL.data(), scratch_->clipBufR.data(), n);
             float* trkL = validTrack ? scratch_->trackL(voice.track) : left;
             float* trkR = validTrack ? scratch_->trackR(voice.track) : right;
+            float blockPeak = 0.0f;
             for (int i = 0; i < n; ++i)
             {
-                trkL[i] += scratch_->clipBufL[static_cast<std::size_t>(i)];
-                trkR[i] += scratch_->clipBufR[static_cast<std::size_t>(i)];
+                const float l = scratch_->clipBufL[static_cast<std::size_t>(i)];
+                const float r = scratch_->clipBufR[static_cast<std::size_t>(i)];
+                trkL[i] += l;
+                trkR[i] += r;
+                blockPeak = std::max(blockPeak, std::max(std::abs(l), std::abs(r)));
+            }
+
+            if (voice.readPosition >= voice.endPosition)
+            {
+                voice.clipFxTailSamples += n;
+                if (blockPeak > 1e-5f)
+                    voice.clipFxSilentSamples = 0;
+                else
+                    voice.clipFxSilentSamples += n;
+
+                // Keep delay/reverb/echo tails ringing until 2.5s of continuous silence (capped at 20s)
+                const std::int64_t silenceThreshold =
+                    std::max<std::int64_t>(clipLat, static_cast<std::int64_t>(sampleRate_ * 2.5));
+                const std::int64_t maxTailSamples =
+                    std::max<std::int64_t>(clipLat, static_cast<std::int64_t>(sampleRate_ * 20.0));
+                if (voice.clipFxTailSamples >= clipLat &&
+                    (voice.clipFxSilentSamples >= silenceThreshold || voice.clipFxTailSamples >= maxTailSamples))
+                {
+                    voice.active = false;
+                    voice.owner = nullptr;
+                }
             }
         }
     }

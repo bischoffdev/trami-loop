@@ -122,9 +122,13 @@ private:
         kMenuEditRedo,
         kMenuEditAddTrack,
         kMenuEditAddMidiTrack,
+        kMenuEditAutoCrossfade,
+        kMenuEditEnvelopeLock,
+        kMenuEditRippleEdit,
         kMenuViewDock = 3001,
         kMenuViewFollow,
         kMenuViewVirtualKeyboard,
+        kMenuViewWaveScaleBase = 3050, // 3050..3055 -> 0.5x .. 4.0x
         kMenuViewPanelBase = 3100,
         kMenuViewDockAllPanels = 3150,
         kMenuViewLayoutUserBase = 3300,

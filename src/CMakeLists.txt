@@ -104,6 +104,7 @@ target_link_libraries(TramiLoop
         trami_core
         TramiAssets
         rubberband
+        mp3lame
         juce::juce_audio_utils
         juce::juce_audio_formats
         juce::juce_gui_extra

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 
 namespace trami
 {
@@ -61,11 +62,13 @@ public:
 
     std::function<void(const juce::File&)> onFileSelected;
     std::function<void(const juce::File&)> onFileDoubleClicked;
+    std::function<void(const juce::File&, juce::Point<int> screenPos)> onFileContextMenu;
     std::function<void(const juce::File&)> onFileDragStart;
 
-    void setFiles(std::vector<juce::File> files)
+    void setFiles(std::vector<juce::File> files, int folderCount = 0)
     {
         files_ = std::move(files);
+        folderCount_ = std::clamp(folderCount, 0, static_cast<int>(files_.size()));
         selectedIndex_ = -1;
         hoveredIndex_ = -1;
         updateLayoutSize();
@@ -135,7 +138,7 @@ public:
             }
 
             const auto& entry = files_[static_cast<std::size_t>(i)];
-            const bool isDir = entry.isDirectory();
+            const bool isDir = (i < folderCount_);
 
             // Draw folder icon for subfolders or classic ACID-inspired audio-file speaker icon
             if (isDir)
@@ -178,6 +181,8 @@ public:
         if (idx >= 0 && idx < static_cast<int>(files_.size()))
         {
             selectIndex(idx);
+            if (e.mods.isPopupMenu() && onFileContextMenu)
+                onFileContextMenu(files_[static_cast<std::size_t>(idx)], e.getScreenPosition());
         }
     }
 
@@ -358,6 +363,7 @@ private:
     }
 
     std::vector<juce::File> files_;
+    int folderCount_ = 0;
     int selectedIndex_ = -1;
     int hoveredIndex_ = -1;
     int viewW_ = 400;
@@ -376,6 +382,11 @@ public:
     {
     }
 
+    ~FolderTreeItem() override
+    {
+        alive_->store(false, std::memory_order_release);
+    }
+
     const juce::File& directory() const noexcept { return dir_; }
 
     bool mightContainSubItems() override { return true; }
@@ -386,8 +397,8 @@ public:
 
     void itemOpennessChanged(bool isNowOpen) override
     {
-        if (isNowOpen && !childrenLoaded_)
-            loadChildren();
+        if (isNowOpen && !childrenLoaded_ && !childrenLoading_)
+            loadChildrenAsync();
     }
 
     void itemSelectionChanged(bool isNowSelected) override
@@ -439,31 +450,74 @@ public:
 
     void ensureChildrenLoaded()
     {
-        if (!childrenLoaded_)
-            loadChildren();
+        if (!childrenLoaded_ && !childrenLoading_)
+            loadChildrenSyncFast();
     }
 
 private:
-    void loadChildren()
+    static std::vector<juce::File> scanSubDirectories(const juce::File& dir)
     {
-        childrenLoaded_ = true;
-        clearSubItems();
-
         std::vector<juce::File> subDirs;
-        for (const auto& entry : juce::RangedDirectoryIterator(dir_, false, "*", juce::File::findDirectories))
+        std::error_code ec;
+        const std::filesystem::path rootPath(dir.getFullPathName().toStdString());
+        for (const auto& entry :
+             std::filesystem::directory_iterator(rootPath, std::filesystem::directory_options::skip_permission_denied, ec))
         {
-            const auto d = entry.getFile();
-            if (!d.isHidden() && !d.getFileName().startsWithChar('.'))
-                subDirs.push_back(d);
+            if (ec)
+            {
+                ec.clear();
+                continue;
+            }
+            std::error_code entryEc;
+            if (!entry.is_directory(entryEc) || entryEc)
+                continue;
+            const auto nameStr = entry.path().filename().string();
+            if (nameStr.empty() || nameStr[0] == '.')
+                continue;
+            subDirs.emplace_back(juce::String::fromUTF8(entry.path().string().c_str()));
         }
         std::sort(subDirs.begin(), subDirs.end(),
                   [](const juce::File& a, const juce::File& b)
                   {
                       return a.getFileName().compareNatural(b.getFileName()) < 0;
                   });
+        return subDirs;
+    }
 
+    void applySubDirectories(std::vector<juce::File> subDirs)
+    {
+        childrenLoading_ = false;
+        childrenLoaded_ = true;
+        clearSubItems();
         for (auto& d : subDirs)
             addSubItem(new FolderTreeItem(owner_, std::move(d)));
+    }
+
+    void loadChildrenSyncFast()
+    {
+        applySubDirectories(scanSubDirectories(dir_));
+    }
+
+    void loadChildrenAsync()
+    {
+        childrenLoading_ = true;
+        const juce::File targetDir = dir_;
+        const std::uint64_t treeGen = owner_.treeGeneration_.load(std::memory_order_acquire);
+        auto alive = alive_;
+        juce::Component::SafePointer<SampleBrowserPanel> safeOwner(&owner_);
+
+        std::thread([this, targetDir, treeGen, alive, safeOwner]() mutable
+        {
+            auto subDirs = scanSubDirectories(targetDir);
+            juce::MessageManager::callAsync([this, treeGen, alive, safeOwner, subDirs = std::move(subDirs)]() mutable
+            {
+                if (safeOwner == nullptr || !alive->load(std::memory_order_acquire))
+                    return;
+                if (treeGen != safeOwner->treeGeneration_.load(std::memory_order_acquire))
+                    return;
+                applySubDirectories(std::move(subDirs));
+            });
+        }).detach();
     }
 
     SampleBrowserPanel& owner_;
@@ -471,6 +525,8 @@ private:
     juce::String displayName_;
     bool isCd_ = false;
     bool childrenLoaded_ = false;
+    bool childrenLoading_ = false;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };
 
 class SampleBrowserPanel::FolderTreeRootItem final : public juce::TreeViewItem
@@ -524,6 +580,51 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
     fileListView_ = std::make_unique<AudioFileListView>();
     fileListView_->onFileSelected = [this](const juce::File& file) { onAudioFileSelected(file); };
     fileListView_->onFileDoubleClicked = [this](const juce::File& file) { onAudioFileDoubleClicked(file); };
+    fileListView_->onFileContextMenu = [this](const juce::File& file, juce::Point<int> screenPos)
+    {
+        if (file.isDirectory() || !file.existsAsFile() ||
+            !importer_.isSupportedFormat(file.getFullPathName().toStdString()))
+            return;
+
+        juce::PopupMenu m;
+        m.addItem(1, "Open in Wave Editor (Slice)");
+        m.addSeparator();
+        m.addItem(2, "Add as Loop Track");
+        m.addItem(3, "Add as One-Shot Track");
+        m.addItem(4, "Add as Disk Track");
+
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screenPos.x, screenPos.y, 1, 1}),
+                        [this, file](int res)
+                        {
+                            if (res == 1 && onOpenInWaveEditor_)
+                            {
+                                const auto pathStr = file.getFullPathName().toStdString();
+                                auto preloaded = (selectedAudioPath_ == pathStr) ? selectedAudio_ : nullptr;
+                                onOpenInWaveEditor_(file, std::move(preloaded));
+                            }
+                            else if (res == 2)
+                            {
+                                if (onAddToNewTrack_)
+                                    onAddToNewTrack_(file.getFullPathName(), SampleKind::Loop);
+                                else
+                                    importCurrentSelection(SampleKind::Loop, 1);
+                            }
+                            else if (res == 3)
+                            {
+                                if (onAddToNewTrack_)
+                                    onAddToNewTrack_(file.getFullPathName(), SampleKind::OneShot);
+                                else
+                                    importCurrentSelection(SampleKind::OneShot, 1);
+                            }
+                            else if (res == 4)
+                            {
+                                if (onAddToNewTrack_)
+                                    onAddToNewTrack_(file.getFullPathName(), SampleKind::DiskStream);
+                                else
+                                    importCurrentSelection(SampleKind::DiskStream, 1);
+                            }
+                        });
+    };
     fileListView_->onFileDragStart = [this](const juce::File& file) { startSampleDrag(file); };
 
     fileListViewport_ = std::make_unique<juce::Viewport>();
@@ -636,7 +737,7 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
     previewButton_.onClick = [this]() { previewCurrentSelection(); };
     addAndMakeVisible(previewButton_);
 
-    chopButton_.setTooltip("Open in Wave Editor to zoom, preview a portion, and slice into a new track");
+    chopButton_.setTooltip("Open selected file in Wave Editor to zoom, preview a section, create a track, or drag a slice onto the timeline");
     chopButton_.setEnabled(false);
     chopButton_.onClick = [this]()
     {
@@ -696,6 +797,8 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
 SampleBrowserPanel::~SampleBrowserPanel()
 {
     stopTimer();
+    treeGeneration_.fetch_add(1, std::memory_order_acq_rel);
+    dirScanGeneration_.fetch_add(1, std::memory_order_acq_rel);
     previewGeneration_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> lk(previewMutex_);
@@ -819,6 +922,7 @@ void SampleBrowserPanel::rebuildFolderTreeRoots()
     if (folderTree_ == nullptr)
         return;
 
+    treeGeneration_.fetch_add(1, std::memory_order_acq_rel);
     folderTree_->setRootItem(nullptr);
     folderTreeRoot_ = std::make_unique<FolderTreeRootItem>();
 
@@ -891,7 +995,14 @@ void SampleBrowserPanel::revealDirectoryInTree(const juce::File& targetDir)
 
     const juce::String targetPath = targetDir.getFullPathName();
 
-    // Pick the deepest matching top-level root (e.g. Home over /, or /Volumes/MyCD over /)
+    // Detect macOS CloudStorage / hidden ~/Library paths (e.g. Google Drive, OneDrive, iCloud)
+    // so we never synchronously walk Home -> Library (which is hidden and triggers slow FileProvider IPC)
+    const bool isCloudOrHiddenPath =
+        targetPath.contains("/Library/CloudStorage/") ||
+        targetPath.contains("/Library/Mobile Documents/") ||
+        targetPath.contains("/.");
+
+    // Pick the deepest matching top-level root (e.g. a previously added Cloud root, Home over /, or /Volumes/MyCD over /)
     FolderTreeItem* bestRoot = nullptr;
     int bestLen = -1;
     for (int i = 0; i < folderTreeRoot_->getNumSubItems(); ++i)
@@ -911,11 +1022,22 @@ void SampleBrowserPanel::revealDirectoryInTree(const juce::File& targetDir)
         }
     }
 
-    if (bestRoot == nullptr)
+    // If the target is inside CloudStorage/hidden Library and only matched a broad ancestor (like Home or /),
+    // add targetDir directly as a top-level root item so it never resets to Home or blocks the UI thread!
+    const auto homeDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    if (bestRoot == nullptr ||
+        (isCloudOrHiddenPath &&
+         (bestRoot->directory() == homeDir || bestRoot->directory().getFullPathName() == "/")))
     {
-        // External path not under any listed root: add it as a root item so the user sees its tree
         bestRoot = new FolderTreeItem(*this, targetDir);
         folderTreeRoot_->addSubItem(bestRoot);
+        const bool prevSuppress = suppressTreeSelection_;
+        suppressTreeSelection_ = true;
+        bestRoot->setOpen(true); // loads children asynchronously
+        bestRoot->setSelected(true, true, juce::dontSendNotification);
+        folderTree_->scrollToKeepItemVisible(bestRoot);
+        suppressTreeSelection_ = prevSuppress;
+        return;
     }
 
     // Build path chain from bestRoot down to targetDir
@@ -950,7 +1072,14 @@ void SampleBrowserPanel::revealDirectoryInTree(const juce::File& targetDir)
             }
         }
         if (matchedChild == nullptr)
+        {
+            // Target sits under a hidden or non-enumerable parent: pin it directly as a root instead of resetting to Home
+            auto* customRoot = new FolderTreeItem(*this, targetDir);
+            folderTreeRoot_->addSubItem(customRoot);
+            customRoot->setOpen(true);
+            currentNode = customRoot;
             break;
+        }
         currentNode = matchedChild;
     }
 
@@ -958,7 +1087,6 @@ void SampleBrowserPanel::revealDirectoryInTree(const juce::File& targetDir)
     folderTree_->scrollToKeepItemVisible(currentNode);
 
     suppressTreeSelection_ = prevSuppress;
-    juce::ignoreUnused(targetPath);
 }
 
 void SampleBrowserPanel::populateFilesForDirectory(juce::File dir)
@@ -969,38 +1097,90 @@ void SampleBrowserPanel::populateFilesForDirectory(juce::File dir)
     currentDirectory_ = dir;
     pathLabel_.setText(dir.getFullPathName(), juce::dontSendNotification);
 
-    std::vector<juce::File> audioFiles;
-    for (const auto& entry : juce::RangedDirectoryIterator(dir, false, "*", juce::File::findFiles))
-    {
-        const auto f = entry.getFile();
-        if (!f.isHidden() && importer_.isSupportedFormat(f.getFullPathName().toStdString()))
-            audioFiles.push_back(f);
-    }
-
-    std::sort(audioFiles.begin(), audioFiles.end(),
-              [](const juce::File& a, const juce::File& b)
-              {
-                  return a.getFileName().compareNatural(b.getFileName()) < 0;
-              });
-
-    fileListView_->setFiles(std::move(audioFiles));
-    fileListViewport_->setViewPosition(0, 0);
-
-    if (dir.getFullPathName().startsWith("/tmp/TramiLoop Samples"))
-    {
-        const auto firstFile = fileListView_->selectedFile();
-        juce::ignoreUnused(firstFile);
-    }
-
     selectedFile_ = juce::File{};
     selectedAudio_.reset();
     selectedAcidMeta_.reset();
     previewDuration_ = 0.0;
     previewProgress_ = 0.0;
+    fileListView_->setFiles({});
+    fileListViewport_->setViewPosition(0, 0);
     fileNameLabel_.setText(dir.getFileName().isNotEmpty() ? dir.getFileName() : dir.getFullPathName(),
                            juce::dontSendNotification);
-    fileDetailsLabel_.setText("Select an audio file to preview or drag onto a track", juce::dontSendNotification);
+    fileDetailsLabel_.setText("Scanning folder...", juce::dontSendNotification);
     repaint();
+
+    // Scan directory asynchronously off the UI thread so slow cloud drives (Google Drive / iCloud / OneDrive)
+    // and optical CD-ROM drives never freeze the UI or cause a spinning beachball.
+    const std::uint64_t gen = dirScanGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    juce::Component::SafePointer<SampleBrowserPanel> safeThis(this);
+
+    std::thread([safeThis, gen, dir]() mutable
+    {
+        std::vector<juce::File> subDirs;
+        std::vector<juce::File> audioFiles;
+        std::error_code ec;
+        const std::filesystem::path dirPath(dir.getFullPathName().toStdString());
+        for (const auto& entry :
+             std::filesystem::directory_iterator(dirPath, std::filesystem::directory_options::skip_permission_denied, ec))
+        {
+            if (ec)
+            {
+                ec.clear();
+                continue;
+            }
+            const auto nameStr = entry.path().filename().string();
+            if (nameStr.empty() || nameStr[0] == '.')
+                continue;
+            std::error_code entryEc;
+            if (entry.is_directory(entryEc))
+            {
+                if (!entryEc)
+                    subDirs.emplace_back(juce::String::fromUTF8(entry.path().string().c_str()));
+                continue;
+            }
+            if (!entryEc && SampleImporter::isSupportedExtension(entry.path()))
+                audioFiles.emplace_back(juce::String::fromUTF8(entry.path().string().c_str()));
+        }
+
+        auto naturalSort = [](const juce::File& a, const juce::File& b)
+        {
+            return a.getFileName().compareNatural(b.getFileName()) < 0;
+        };
+        std::sort(subDirs.begin(), subDirs.end(), naturalSort);
+        std::sort(audioFiles.begin(), audioFiles.end(), naturalSort);
+
+        const int folderCount = static_cast<int>(subDirs.size());
+        const int audioCount = static_cast<int>(audioFiles.size());
+        std::vector<juce::File> combined;
+        combined.reserve(subDirs.size() + audioFiles.size());
+        for (auto& d : subDirs)
+            combined.push_back(std::move(d));
+        for (auto& f : audioFiles)
+            combined.push_back(std::move(f));
+
+        juce::MessageManager::callAsync([safeThis, gen, dir, combined = std::move(combined), folderCount, audioCount]() mutable
+        {
+            if (safeThis == nullptr || gen != safeThis->dirScanGeneration_.load(std::memory_order_acquire))
+                return;
+
+            safeThis->fileListView_->setFiles(std::move(combined), folderCount);
+            safeThis->fileListViewport_->setViewPosition(0, 0);
+            juce::String summary;
+            if (folderCount > 0 && audioCount > 0)
+                summary = juce::String(folderCount) + " folder" + (folderCount == 1 ? "" : "s") + ", " +
+                          juce::String(audioCount) + " audio file" + (audioCount == 1 ? "" : "s");
+            else if (audioCount > 0)
+                summary = juce::String(audioCount) + " audio file" + (audioCount == 1 ? "" : "s") +
+                          " - click to preview or drag onto a track";
+            else if (folderCount > 0)
+                summary = juce::String(folderCount) + " folder" + (folderCount == 1 ? "" : "s") +
+                          " - double-click to open";
+            else
+                summary = "No subfolders or supported audio files in this folder";
+            safeThis->fileDetailsLabel_.setText(summary, juce::dontSendNotification);
+            safeThis->repaint();
+        });
+    }).detach();
 }
 
 void SampleBrowserPanel::onAudioFileSelected(juce::File file)
@@ -1075,7 +1255,7 @@ void SampleBrowserPanel::onAudioFileDoubleClicked(juce::File file)
 {
     if (file.isDirectory())
     {
-        populateFilesForDirectory(file);
+        selectDirectory(file);
         return;
     }
     if (file.existsAsFile())
@@ -1536,7 +1716,7 @@ void SampleBrowserPanel::resized()
         auto ctrlRow = strip.removeFromTop(24);
         previewButton_.setBounds(ctrlRow.removeFromLeft(68));
         ctrlRow.removeFromLeft(4);
-        chopButton_.setBounds(ctrlRow.removeFromLeft(48));
+        chopButton_.setBounds(ctrlRow.removeFromLeft(68));
         ctrlRow.removeFromLeft(4);
         autoPreviewToggle_.setBounds(ctrlRow.removeFromLeft(54));
         ctrlRow.removeFromLeft(4);
@@ -1584,7 +1764,7 @@ void SampleBrowserPanel::resized()
     auto strip = previewStripRect_.reduced(8, 4);
     previewButton_.setBounds(strip.removeFromLeft(Typography::scaledPx(74)));
     strip.removeFromLeft(4);
-    chopButton_.setBounds(strip.removeFromLeft(Typography::scaledPx(52)));
+    chopButton_.setBounds(strip.removeFromLeft(Typography::scaledPx(76)));
     strip.removeFromLeft(6);
     autoPreviewToggle_.setBounds(strip.removeFromLeft(Typography::scaledPx(56)));
     strip.removeFromLeft(4);
