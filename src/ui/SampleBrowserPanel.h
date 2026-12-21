@@ -110,7 +110,6 @@ private:
     juce::Slider previewVolumeSlider_{juce::Slider::LinearHorizontal, juce::Slider::NoTextBox};
     IconButton addLoopButton_{"AddLoop", IconButton::Icon::Duplicate, "+ Loop"};
     IconButton addOneShotButton_{"AddOneShot", IconButton::Icon::Duplicate, "+ One-Shot"};
-    IconButton addDiskButton_{"AddDisk", IconButton::Icon::Duplicate, "+ Disk"};
 
     juce::Label pathLabel_;
     juce::Label fileNameLabel_;

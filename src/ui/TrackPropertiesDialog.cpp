@@ -47,7 +47,6 @@ TrackPropertiesComponent::TrackPropertiesComponent(Song& song, StretchCache& str
 
     trackTypeCombo_.addItem("Loop (Time-Stretched to Tempo)", 1);
     trackTypeCombo_.addItem("One-Shot (Natural Speed / Unstretched)", 2);
-    trackTypeCombo_.addItem("Disk-Based (Stream Long Audio)", 3);
     trackTypeCombo_.onChange = [this]() { if (!isLoading_) applyGeneralChanges(); };
     addAndMakeVisible(trackTypeCombo_);
 
@@ -363,10 +362,8 @@ void TrackPropertiesComponent::loadFromModel()
     const SampleKind kind = song_.patternTrackKind(patternId_, trackIndex_);
     if (kind == SampleKind::Loop)
         trackTypeCombo_.setSelectedId(1, juce::dontSendNotification);
-    else if (kind == SampleKind::OneShot)
-        trackTypeCombo_.setSelectedId(2, juce::dontSendNotification);
     else
-        trackTypeCombo_.setSelectedId(3, juce::dontSendNotification);
+        trackTypeCombo_.setSelectedId(2, juce::dontSendNotification);
 
     const auto* pat = song_.findPattern(patternId_);
     if (pat != nullptr && trackIndex_ >= 0 && trackIndex_ < static_cast<int>(pat->tracks.size()))
@@ -440,11 +437,7 @@ void TrackPropertiesComponent::applyGeneralChanges(bool bpmEdited)
         return;
 
     const int typeId = trackTypeCombo_.getSelectedId();
-    SampleKind newKind = SampleKind::Loop;
-    if (typeId == 2)
-        newKind = SampleKind::OneShot;
-    else if (typeId == 3)
-        newKind = SampleKind::DiskStream;
+    const SampleKind newKind = (typeId == 2) ? SampleKind::OneShot : SampleKind::Loop;
 
     if (song_.patternTrackKind(patternId_, trackIndex_) != newKind)
         song_.setPatternTrackKind(patternId_, trackIndex_, newKind);

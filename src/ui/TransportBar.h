@@ -26,6 +26,17 @@ public:
     void setCountInEnabled(bool enabled);
     bool isCountInEnabled() const noexcept { return isCountIn_; }
 
+    enum class DockMode
+    {
+        Bottom = 0,
+        TopBelowToolbar = 1,
+        Floating = 2
+    };
+
+    void setDockMode(DockMode mode) noexcept { dockMode_ = mode; repaint(); }
+    DockMode dockMode() const noexcept { return dockMode_; }
+    void setOnDockModeRequested(std::function<void(DockMode)> cb) { onDockModeRequested_ = std::move(cb); }
+
     void setLoopRange(int start, int end, bool isBars);
     void setOnLoopRangeChanged(std::function<void(int start, int end)> callback) { onLoopRangeChanged_ = std::move(callback); }
     void setOnShowToast(std::function<void(const juce::String&)> cb) { onShowToast_ = std::move(cb); }
@@ -50,7 +61,7 @@ public:
 
     void updateDisplay();
 
-    static constexpr int kHeight = 48;
+    static constexpr int kHeight = 60;
 
 private:
     enum class TransportIcon
@@ -62,7 +73,8 @@ private:
         Loop,
         CountIn,
         Metronome,
-        Groove
+        Groove,
+        Dock
     };
 
     class TransportButton : public juce::Button
@@ -122,12 +134,16 @@ private:
     bool loopIsBars_ = true;
     void showButtonMidiLearnMenu(MidiRemoteAction action, juce::Point<int> screenPos);
 
+    void showDockMenu(juce::Point<int> screenPos);
+
     std::function<void(int start, int end)> onLoopRangeChanged_;
     std::function<void(const juce::String&)> onShowToast_;
     std::function<void(double)> onSwingChanged_;
     std::function<void()> onTimeSignatureChanged_;
     std::function<void()> onOpenMidiSettings_;
     std::function<void()> onRemoteBindingsEdited_;
+    std::function<void(DockMode)> onDockModeRequested_;
+    DockMode dockMode_ = DockMode::Bottom;
 
     // Transport buttons cluster
     TransportButton recordButton_{TransportIcon::Record, "Record (R)"};
@@ -136,6 +152,7 @@ private:
     TransportButton stopButton_{TransportIcon::Stop, "Stop Playback (Space / 0)"};
     TransportButton loopButton_{TransportIcon::Loop, "Toggle Loop / Cycle (/)"};
     TransportButton countInButton_{TransportIcon::CountIn, "Toggle Pre-count / Count-in (1 Bar)"};
+    TransportButton dockButton_{TransportIcon::Dock, "Transport Bar Position (Bottom / Below Toolbar / Floating)"};
 
     // Position display
     juce::Label positionLabel_;
@@ -181,6 +198,7 @@ private:
     juce::Rectangle<int> modeChipRect_;
     juce::Rectangle<int> loopRangeRect_;
     juce::Rectangle<int> clickPillRect_;
+    juce::Rectangle<int> dockPillRect_;
 };
 
 } // namespace trami

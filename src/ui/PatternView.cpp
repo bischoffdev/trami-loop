@@ -1,6 +1,7 @@
 #include "ui/PatternView.h"
 #include "ui/PluginPickerPopover.h"
 
+#include "io/AcidChunkReader.h"
 #include "model/Timing.h"
 #include "ui/StudioOneZoomCorner.h"
 #include "ui/TramiLookAndFeel.h"
@@ -1471,29 +1472,31 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     };
     addAndMakeVisible(patternTitle_);
 
-    // Raster Size Selector
+    // Quick one-click Grid Snap segmented bar (Off, 1B, 1/2, 1/4, 1/8, 1/16, 1/32)
     rasterLabel_.setFont(Typography::bold(12.0f));
     rasterLabel_.setColour(juce::Label::textColourId, Palette::textDim);
     rasterLabel_.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(rasterLabel_);
 
-    rasterCombo_.addItem("Off", kRasterOffComboId);
-    rasterCombo_.addItem("1 Bar", 32);
-    rasterCombo_.addItem("1/2", 16);
-    rasterCombo_.addItem("1/4", 8);
-    rasterCombo_.addItem("1/8", 4);
-    rasterCombo_.addItem("1/16", 2);
-    rasterCombo_.addItem("1/32", 1);
-    rasterCombo_.setSelectedId(2, juce::dontSendNotification); // Default 1/16
-    rasterCombo_.onChange = [this]()
+    static constexpr std::array<const char*, 7> kRasterLabels = {"Off", "1B", "1/2", "1/4", "1/8", "1/16", "1/32"};
+    static constexpr std::array<const char*, 7> kRasterTooltips = {
+        "Grid Off (free placement)", "Grid: 1 Bar", "Grid: 1/2 Note", "Grid: 1/4 Note (Beat)",
+        "Grid: 1/8 Note",            "Grid: 1/16 Note", "Grid: 1/32 Note"};
+    for (std::size_t i = 0; i < rasterButtons_.size(); ++i)
     {
-        const int id = rasterCombo_.getSelectedId();
-        const int steps = (id == kRasterOffComboId) ? 0 : id;
-        if ((steps == 0 || steps > 0) && id > 0 && grid_ != nullptr)
-            grid_->setRasterSteps(steps);
-    };
-    rasterCombo_.setTooltip("Grid Snap Resolution (Off, or 1 Bar to 1/32)");
-    addAndMakeVisible(rasterCombo_);
+        auto& btn = rasterButtons_[i];
+        btn.setButtonText(kRasterLabels[i]);
+        btn.setTooltip(kRasterTooltips[i]);
+        btn.setClickingTogglesState(false);
+        btn.setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+        btn.setColour(juce::TextButton::buttonOnColourId, Palette::accent.withAlpha(0.32f));
+        btn.setColour(juce::TextButton::textColourOffId, Palette::textDim);
+        btn.setColour(juce::TextButton::textColourOnId, Palette::text);
+        const int stepsVal = kRasterOptions[i];
+        btn.onClick = [this, stepsVal]() { setRasterSteps(stepsVal); };
+        addAndMakeVisible(btn);
+    }
+    setRasterSteps(2); // Default 1/16
 
     // Add Track dropdown button (Audio Track / MIDI Track / Track Folder)
     addTrackButton_.setTooltip("Add a new Audio Track, MIDI Track, or Track Folder");
@@ -2970,10 +2973,26 @@ void PatternView::setTrackHeaderWidth(int w)
     resized();
 }
 
+void PatternView::setTopDockedTransportBar(juce::Component* bar, int height)
+{
+    if (topDockedTransportBar_ != nullptr && topDockedTransportBar_ != bar &&
+        topDockedTransportBar_->getParentComponent() == this)
+    {
+        removeChildComponent(topDockedTransportBar_);
+    }
+    topDockedTransportBar_ = bar;
+    topDockedTransportH_ = (bar != nullptr) ? std::max(0, height) : 0;
+    if (topDockedTransportBar_ != nullptr)
+        addAndMakeVisible(topDockedTransportBar_);
+    resized();
+}
+
 void PatternView::setRasterSteps(int steps)
 {
     const int valid = (steps == 0 || steps == 32 || steps == 16 || steps == 8 || steps == 4 || steps == 2 || steps == 1) ? steps : 2;
-    rasterCombo_.setSelectedId(valid == 0 ? kRasterOffComboId : valid, juce::dontSendNotification);
+    currentRasterSteps_ = valid;
+    for (std::size_t i = 0; i < rasterButtons_.size(); ++i)
+        rasterButtons_[i].setToggleState(kRasterOptions[i] == valid, juce::dontSendNotification);
     if (grid_ != nullptr)
         grid_->setRasterSteps(valid);
 }
@@ -4089,8 +4108,7 @@ void PatternView::onRecordFinished(AudioData recorded)
     s.name = ("Take " + juce::String(takeNum)).toStdString();
     s.fileName = "Take_" + std::to_string(takeNum) + ".wav";
     s.durationSeconds = static_cast<double>(recorded.numFrames()) / engine_.sampleRate();
-    const double barSec = (60.0 / std::max(20.0, song_.bpm())) * 4.0;
-    s.kind = (s.durationSeconds > barSec * 4.0) ? SampleKind::DiskStream : SampleKind::OneShot;
+    s.kind = SampleKind::OneShot;
 
     const auto id = song_.addSample(s);
     stretchCache_.setRawAudio(id, std::make_shared<const AudioData>(std::move(recorded)));
@@ -6108,9 +6126,31 @@ void PatternView::importAndAssignToTrack(const juce::String& filePath, int targe
     if (!importer_.isSupportedFormat(p))
         return;
 
+    // Stop Explorer preview playback immediately when a file is dropped or added to a track
+    if (engine_.sequencer().isPreviewActive())
+        engine_.sequencer().stopPreview();
+
     const juce::String lowerName = filePath.toLowerCase();
-    SampleKind kind = explicitKind.has_value() ? *explicitKind
-                                               : (lowerName.contains("loop") ? SampleKind::Loop : SampleKind::OneShot);
+    bool hasAcidOneShot = false;
+    SampleKind kind = SampleKind::OneShot;
+    if (explicitKind.has_value())
+    {
+        kind = *explicitKind;
+    }
+    else
+    {
+        if (auto acid = AcidChunkReader::readFromFile(p))
+        {
+            hasAcidOneShot = acid->isOneShot;
+            kind = acid->isOneShot ? SampleKind::OneShot : SampleKind::Loop;
+        }
+        else if (lowerName.contains("loop") || lowerName.contains("bpm") ||
+                 lowerName.contains("bar") || lowerName.contains("beat"))
+        {
+            kind = SampleKind::Loop;
+        }
+    }
+
     int bars = 1;
     if (lowerName.contains("2bar") || lowerName.contains("2_bar") || lowerName.contains("2 bar"))
         bars = 2;
@@ -6122,7 +6162,25 @@ void PatternView::importAndAssignToTrack(const juce::String& filePath, int targe
         return;
 
     if (explicitKind.has_value())
+    {
         res->sample.kind = *explicitKind;
+    }
+    else if (!hasAcidOneShot && res->sample.kind == SampleKind::OneShot)
+    {
+        const bool looksExplicitOneShot = lowerName.contains("oneshot") || lowerName.contains("one_shot") ||
+                                          lowerName.contains("one-shot") || lowerName.contains("hit") ||
+                                          lowerName.contains("shot");
+        if (!looksExplicitOneShot && res->sample.durationSeconds >= 1.2 && res->sample.durationSeconds <= 24.0)
+        {
+            res->sample.kind = SampleKind::Loop;
+            const double refBpm = (song_.bpm() > 20.0) ? song_.bpm() : 120.0;
+            const double secPerBar = (60.0 / refBpm) * 4.0;
+            const int estBars = std::max(1, static_cast<int>(std::round(res->sample.durationSeconds / secPerBar)));
+            res->sample.loopBars = estBars;
+            res->sample.loopBeats = static_cast<double>(estBars * kBeatsPerBar);
+            res->sample.acidBpm = Timing::loopBpm(res->sample.durationSeconds, estBars);
+        }
+    }
 
     if (onPushUndo_)
         onPushUndo_();
@@ -6943,13 +7001,50 @@ void PatternView::resized()
     toolbarSepXs_.push_back(toolbar.getRight());
     toolbar.removeFromRight(8);
 
-    // Grid / Snap (clean borderless dropdown)
-    rasterCombo_.setBounds(toolbar.removeFromRight(Typography::scaledPx(68)).reduced(0, 2));
-    toolbar.removeFromRight(3);
-    rasterLabel_.setBounds(toolbar.removeFromRight(Typography::scaledPx(38)));
+    // Grid / Snap quick segmented bar (Off | 1B | 1/2 | 1/4 | 1/8 | 1/16 | 1/32)
+    {
+        const std::array<int, 7> btnWidths = {
+            Typography::scaledPx(30), Typography::scaledPx(26), Typography::scaledPx(28),
+            Typography::scaledPx(28), Typography::scaledPx(28), Typography::scaledPx(34),
+            Typography::scaledPx(34)};
+        int innerW = 6; // 6 x 1px dividers
+        for (int bw : btnWidths)
+            innerW += bw;
 
-    // Content area below toolbar
-    const int contentY = kToolbarHeight;
+        const int pillW = innerW + 6;
+        auto pill = toolbar.removeFromRight(pillW);
+        toolbarGroupRects_.push_back({pill, {}});
+        auto g = pill.reduced(3, 2);
+        for (std::size_t i = 0; i < rasterButtons_.size(); ++i)
+        {
+            rasterButtons_[i].setBounds(g.removeFromLeft(btnWidths[i]));
+            if (i + 1 < rasterButtons_.size())
+            {
+                toolbarGroupRects_.back().dividerXs.push_back(g.getX());
+                g.removeFromLeft(1);
+            }
+        }
+
+        const int labelW = Typography::scaledPx(36);
+        if (toolbar.getWidth() >= labelW + 4)
+        {
+            rasterLabel_.setVisible(true);
+            toolbar.removeFromRight(4);
+            rasterLabel_.setBounds(toolbar.removeFromRight(labelW));
+        }
+        else
+        {
+            rasterLabel_.setVisible(false);
+        }
+    }
+
+    // Content area below toolbar (and optional top-docked TransportBar directly below it)
+    int contentY = kToolbarHeight;
+    if (topDockedTransportBar_ != nullptr && topDockedTransportH_ > 0)
+    {
+        topDockedTransportBar_->setBounds(0, contentY, getWidth(), topDockedTransportH_);
+        contentY += topDockedTransportH_;
+    }
     const int totalH = std::max(0, getHeight() - contentY);
     constexpr int kBrowserSplitterH = 7;
     constexpr int kHeaderSplitterW = 5;

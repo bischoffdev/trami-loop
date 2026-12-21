@@ -3,6 +3,25 @@
 All notable changes to **TramiLoop** (`trami-loop`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - Unreleased
+
+### Added
+- **Dockable & Detachable Transport Bar**: Attach the Play Bar at the **Bottom**, **Below Top Toolbar**, or **Detach to Floating Window** (always-on-top) via the new dock button on the right of the bar, right-clicking the bar background, or **View → Transport Bar**, with position and floating window bounds persisted across sessions.
+- **One-Click Segmented Grid Bar**: Replaced the scrolling **Grid** dropdown in the main toolbar with a recessed segmented selector (`Off | 1B | 1/2 | 1/4 | 1/8 | 1/16 | 1/32`) for instant one-click grid snap switching.
+- **New-Track Drag-and-Drop Placement Indicator**: Dragging an audio file below existing tracks now renders a vertical alignment guide from the ruler, a highlighted target drop box at the snapped step, and a `+ New Track @ Bar X.Y` label before releasing the mouse.
+- **In-App Changelog in About Dialog**: Embedded `CHANGELOG.md` into the application binary and added a formatted, scrollable **Changelog** section directly inside **Help → About TramiLoop**.
+
+### Changed
+- **Larger Transport Bar & Buttons**: Increased Transport Bar height (`60 px`) with larger, easier-to-hit Rewind, Stop, Play, Record, Loop, Metronome, and Pre-count buttons, scaled-up vector icons, and a larger position readout.
+- **Zoom-Adaptive Timeline Grid & Clearer Measure Lines**: Improved visual hierarchy for measure boundaries (stronger alternating measure shading and crisp bar/phrase lines) and added zoom-adaptive line thinning so subdivisions, beats, and bars automatically coarsen when zoomed out instead of blurring together.
+- **Simplified Track Types (`Loop` & `One-Shot`)**: Removed the redundant legacy **Disk-Based** track type from the Explorer, Track Header, Track Properties, and clip badges (legacy `.acd` and `.trami` disk-based tracks continue to load seamlessly as `One-Shot`).
+- **Auto-Detect Dragged Loops**: Dragging loop audio files from the Explorer onto the timeline now detects ACID loop metadata, filename hints (`loop`/`bpm`/`bar`/`beat`), and loop-length duration so dropped loops automatically set the track type to `Loop` with estimated bars and BPM.
+
+### Fixed
+- **Playhead-Synced Explorer Preview**: Previewing a loop in **Sync** mode now adapts to the current playhead phase (`pos % loopFrames`) instead of always starting from the beginning when the playhead is parked or playing mid-song.
+- **Stop Preview on Drop / Import**: Active Explorer preview playback now stops immediately when dragging or adding an audio file to a track.
+- **Small Zoomed-Out Clips Stay Visible & Clickable**: Enforced a `10 px` minimum visual/hit width with a shared `clipVisualBounds()` helper across painting, clicking, resizing, and marquee selection (fixing narrow clips shrinking to `0 px` and becoming unhittable), added a high-contrast border on narrow clips, and kept very narrow clips in select/move mode to prevent accidental edge trims.
+
 ## [1.3.0] - 2026-12-16
 
 ### Added

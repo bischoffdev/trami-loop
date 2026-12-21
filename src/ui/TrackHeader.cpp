@@ -1467,28 +1467,15 @@ void TrackHeaderList::updateFromModel()
                     c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffffca28));
                     c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Loop (Time-Stretched to tempo). Click to cycle to 1-Shot / Disk.");
                 }
-                else if (kind == SampleKind::OneShot)
+                else
                 {
                     c.typeButton->setButtonText("1-SHOT");
                     c.typeButton->setColour(juce::TextButton::buttonColourId, Palette::surface.brighter(0.08f));
                     c.typeButton->setColour(juce::TextButton::textColourOffId, Palette::textDim.brighter(0.2f));
-                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": One-Shot (Natural pitch/duration). Click to cycle to Disk / Loop.");
-                }
-                else
-                {
-                    c.typeButton->setButtonText("DISK");
-                    c.typeButton->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff10b981).withAlpha(0.28f));
-                    c.typeButton->setColour(juce::TextButton::textColourOffId, juce::Colour(0xff34d399));
-                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": Disk-Based (Streams long audio files). Click to cycle to Loop.");
+                    c.typeButton->setTooltip("Track " + juce::String(t + 1) + ": One-Shot (Natural pitch/duration). Click to switch to Loop.");
                 }
                 c.typeButton->onClick = [this, t, kind]() {
-                    SampleKind newKind = SampleKind::Loop;
-                    if (kind == SampleKind::Loop)
-                        newKind = SampleKind::OneShot;
-                    else if (kind == SampleKind::OneShot)
-                        newKind = SampleKind::DiskStream;
-                    else
-                        newKind = SampleKind::Loop;
+                    const SampleKind newKind = (kind == SampleKind::Loop) ? SampleKind::OneShot : SampleKind::Loop;
                     if (onTrackTypeChanged_)
                         onTrackTypeChanged_(t, newKind);
                 };
@@ -2194,8 +2181,7 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
         if (!isMidiTrack)
         {
             m.addItem(2, "Track Type: Loop (Time-Stretched)", true, kind == SampleKind::Loop);
-            m.addItem(3, "Track Type: One-Shot (Natural Speed)", true, kind == SampleKind::OneShot);
-            m.addItem(6, "Track Type: Disk-Based (Stream Long Audio)", true, kind == SampleKind::DiskStream);
+            m.addItem(3, "Track Type: One-Shot (Natural Speed)", true, kind != SampleKind::Loop);
             m.addSeparator();
         }
         m.addItem(40, isMidiTrack ? "MIDI Input Channel..." : "Recording Source...");
@@ -2294,8 +2280,6 @@ void TrackHeaderList::mouseDown(const juce::MouseEvent& e)
                                 onTrackTypeChanged_(t, SampleKind::Loop);
                             else if (result == 3 && onTrackTypeChanged_)
                                 onTrackTypeChanged_(t, SampleKind::OneShot);
-                            else if (result == 6 && onTrackTypeChanged_)
-                                onTrackTypeChanged_(t, SampleKind::DiskStream);
                             else if (result == 40)
                             {
                                 showInputMenuForTrack(t, (t < static_cast<int>(controls_.size()))

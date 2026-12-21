@@ -19,10 +19,11 @@ target_compile_options(trami_core PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
 )
 
-# Embedded binary assets (app icon for runtime window/dock & toolbar badge).
+# Embedded binary assets (app icon & embedded CHANGELOG.md for About dialog).
 juce_add_binary_data(TramiAssets
     SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icon-128.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../CHANGELOG.md"
 )
 
 # Desktop application.

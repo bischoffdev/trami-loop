@@ -69,6 +69,15 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
     p.envelopeLock = static_cast<bool>(v.getProperty("envelopeLock", p.envelopeLock));
     p.rippleEdit = static_cast<bool>(v.getProperty("rippleEdit", p.rippleEdit));
     p.preCountEnabled = static_cast<bool>(v.getProperty("preCountEnabled", p.preCountEnabled));
+    p.transportDockMode = std::clamp(static_cast<int>(v.getProperty("transportDockMode", p.transportDockMode)), 0, 2);
+    {
+        const int tx = static_cast<int>(v.getProperty("transportFloatX", 0));
+        const int ty = static_cast<int>(v.getProperty("transportFloatY", 0));
+        const int tw = static_cast<int>(v.getProperty("transportFloatW", 0));
+        const int th = static_cast<int>(v.getProperty("transportFloatH", 0));
+        if (tw > 200 && th >= 40)
+            p.transportFloatingBounds = {tx, ty, tw, th};
+    }
     p.lightTheme = static_cast<bool>(v.getProperty("lightTheme", p.lightTheme));
     p.baseFontSize = std::clamp(static_cast<float>(static_cast<double>(v.getProperty("baseFontSize", static_cast<double>(p.baseFontSize)))), 10.0f, 16.0f);
     p.multiCoreMidi = static_cast<bool>(v.getProperty("multiCoreMidi", p.multiCoreMidi));
@@ -149,6 +158,14 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
     obj->setProperty("envelopeLock", p.envelopeLock);
     obj->setProperty("rippleEdit", p.rippleEdit);
     obj->setProperty("preCountEnabled", p.preCountEnabled);
+    obj->setProperty("transportDockMode", p.transportDockMode);
+    if (!p.transportFloatingBounds.isEmpty())
+    {
+        obj->setProperty("transportFloatX", p.transportFloatingBounds.getX());
+        obj->setProperty("transportFloatY", p.transportFloatingBounds.getY());
+        obj->setProperty("transportFloatW", p.transportFloatingBounds.getWidth());
+        obj->setProperty("transportFloatH", p.transportFloatingBounds.getHeight());
+    }
     obj->setProperty("lightTheme", p.lightTheme);
     obj->setProperty("baseFontSize", static_cast<double>(p.baseFontSize));
     obj->setProperty("multiCoreMidi", p.multiCoreMidi);

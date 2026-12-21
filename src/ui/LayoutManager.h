@@ -50,6 +50,8 @@ struct ToolPreferences
     bool envelopeLock = true;
     bool rippleEdit = false;
     bool preCountEnabled = false;
+    int transportDockMode = 0; // 0 = Bottom, 1 = TopBelowToolbar, 2 = Floating
+    juce::Rectangle<int> transportFloatingBounds;
     bool lightTheme = false;
     float baseFontSize = 12.0f;
     bool multiCoreMidi = true;

@@ -12,6 +12,40 @@
 namespace trami
 {
 
+class MainContainer::FloatingTransportWindow final : public juce::DocumentWindow
+{
+public:
+    FloatingTransportWindow(std::function<void()> onClose, std::function<bool(const juce::KeyPress&)> onKey)
+        : juce::DocumentWindow("TramiLoop - Transport", Palette::background,
+                               juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton),
+          onClose_(std::move(onClose)),
+          onKey_(std::move(onKey))
+    {
+        setUsingNativeTitleBar(true);
+        setAlwaysOnTop(true);
+        setResizable(true, false);
+        setResizeLimits(960, TransportBar::kHeight, 2600, TransportBar::kHeight);
+        setWantsKeyboardFocus(false);
+    }
+
+    void closeButtonPressed() override
+    {
+        if (onClose_)
+            onClose_();
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (onKey_ && onKey_(key))
+            return true;
+        return juce::DocumentWindow::keyPressed(key);
+    }
+
+private:
+    std::function<void()> onClose_;
+    std::function<bool(const juce::KeyPress&)> onKey_;
+};
+
 class MainContainer::UpdateBanner final : public juce::Component
 {
 public:
@@ -179,6 +213,7 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     });
     transportBar_->setOnOpenMidiSettings([this]() { showMidiSettingsDialog(); });
     transportBar_->setOnRemoteBindingsEdited([this]() { saveMidiRemotePreferences(); });
+    transportBar_->setOnDockModeRequested([this](TransportBar::DockMode mode) { setTransportDockMode(mode); });
 
     engine_.onRemoteAction = [this](const MidiRemoteEvent& ev) {
         handleMidiRemoteEvent(ev);
@@ -239,8 +274,17 @@ MainContainer::~MainContainer()
     engine_.midiRemote().cancelLearn();
     if (!lastSessionSaved_)
         saveLastSessionLayout();
-    if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
-        patternView_->dockPanel()->closeAllFloatingWindowsForShutdown();
+    if (floatingTransportWindow_ != nullptr)
+    {
+        floatingTransportWindow_->clearContentComponent();
+        floatingTransportWindow_.reset();
+    }
+    if (patternView_ != nullptr)
+    {
+        patternView_->setTopDockedTransportBar(nullptr, 0);
+        if (patternView_->dockPanel() != nullptr)
+            patternView_->dockPanel()->closeAllFloatingWindowsForShutdown();
+    }
     virtualKeyboardWindow_.reset();
 #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu(nullptr);
@@ -374,6 +418,17 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         panelsMenu.addItem(kMenuViewDockAllPanels, "Reset All Panels to Bottom Dock", dock != nullptr);
         menu.addSubMenu("Panels", panelsMenu);
 
+        // Transport Bar position submenu
+        juce::PopupMenu transportMenu;
+        transportMenu.addItem(kMenuViewTransportBottom, "Dock at Bottom", true,
+                              transportDockMode_ == TransportBar::DockMode::Bottom);
+        transportMenu.addItem(kMenuViewTransportTop, "Dock Below Top Toolbar", true,
+                              transportDockMode_ == TransportBar::DockMode::TopBelowToolbar);
+        transportMenu.addSeparator();
+        transportMenu.addItem(kMenuViewTransportFloating, "Detach to Floating Window", true,
+                              transportDockMode_ == TransportBar::DockMode::Floating);
+        menu.addSubMenu("Transport Bar", transportMenu);
+
         // Stored User View Layouts submenu
         juce::PopupMenu layoutsMenu;
         const auto activeName = layoutManager_.activeLayoutName();
@@ -491,6 +546,15 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
             if (patternView_ != nullptr && patternView_->dockPanel() != nullptr)
                 patternView_->dockPanel()->resetAllTabsToBottom();
             menuItemsChanged();
+            break;
+        case kMenuViewTransportBottom:
+            setTransportDockMode(TransportBar::DockMode::Bottom);
+            break;
+        case kMenuViewTransportTop:
+            setTransportDockMode(TransportBar::DockMode::TopBelowToolbar);
+            break;
+        case kMenuViewTransportFloating:
+            setTransportDockMode(TransportBar::DockMode::Floating);
             break;
         case kMenuViewLayoutSaveAs:
             saveCurrentLayoutAsDialog();
@@ -806,7 +870,16 @@ void MainContainer::restoreLastSessionLayout()
     song_.setRippleEditEnabled(prefs.rippleEdit);
 
     if (transportBar_ != nullptr)
+    {
         transportBar_->setCountInEnabled(prefs.preCountEnabled);
+        const auto savedMode = static_cast<TransportBar::DockMode>(std::clamp(prefs.transportDockMode, 0, 2));
+        if (!prefs.transportFloatingBounds.isEmpty())
+            lastTransportFloatingBounds_ = prefs.transportFloatingBounds;
+        if (savedMode != TransportBar::DockMode::Bottom)
+            setTransportDockMode(savedMode, prefs.transportFloatingBounds.isEmpty()
+                                                ? std::nullopt
+                                                : std::optional<juce::Rectangle<int>>(prefs.transportFloatingBounds));
+    }
 
     if (patternView_ != nullptr)
     {
@@ -858,7 +931,13 @@ void MainContainer::saveLastSessionLayout()
     prefs.envelopeLock = song_.envelopeLockEnabled();
     prefs.rippleEdit = song_.rippleEditEnabled();
     if (transportBar_ != nullptr)
+    {
         prefs.preCountEnabled = transportBar_->isCountInEnabled();
+        prefs.transportDockMode = static_cast<int>(transportDockMode_);
+        if (floatingTransportWindow_ != nullptr)
+            lastTransportFloatingBounds_ = floatingTransportWindow_->getBounds();
+        prefs.transportFloatingBounds = lastTransportFloatingBounds_;
+    }
 
     if (patternView_ != nullptr)
     {
@@ -1120,7 +1199,21 @@ void MainContainer::showAboutDialog()
             addAndMakeVisible(websiteLink_);
             addAndMakeVisible(githubLink_);
             addAndMakeVisible(licenseLink_);
-            setSize(440, 296);
+
+            // Scrollable Changelog viewer (parsed from embedded CHANGELOG.md)
+            changelogEditor_.setMultiLine(true, true);
+            changelogEditor_.setReadOnly(true);
+            changelogEditor_.setScrollbarsShown(true);
+            changelogEditor_.setCaretVisible(false);
+            changelogEditor_.setPopupMenuEnabled(true);
+            changelogEditor_.setColour(juce::TextEditor::backgroundColourId, Palette::surface);
+            changelogEditor_.setColour(juce::TextEditor::outlineColourId, Palette::gridLine);
+            changelogEditor_.setColour(juce::TextEditor::focusedOutlineColourId, Palette::gridLine);
+            changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::text);
+            populateFormattedChangelog();
+            addAndMakeVisible(changelogEditor_);
+
+            setSize(580, 560);
         }
 
         void paint(juce::Graphics& g) override
@@ -1132,21 +1225,21 @@ void MainContainer::showAboutDialog()
             if (icon_.isValid())
             {
                 g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-                g.drawImage(icon_, juce::Rectangle<float>(24.0f, 22.0f, 64.0f, 64.0f),
+                g.drawImage(icon_, juce::Rectangle<float>(24.0f, 20.0f, 60.0f, 60.0f),
                             juce::RectanglePlacement::centred);
             }
 
-            const int tx = 104;
+            const int tx = 100;
             g.setColour(Palette::ink());
             g.setFont(Typography::bold(22.0f));
-            g.drawText("TramiLoop", tx, 22, 160, 28, juce::Justification::centredLeft, false);
+            g.drawText("TramiLoop", tx, 20, 160, 28, juce::Justification::centredLeft, false);
 
             if (versionStr_.isNotEmpty())
             {
                 const juce::String verText = "v" + versionStr_;
                 g.setFont(Typography::small(true));
                 const int pillW = std::max(50, static_cast<int>(verText.length()) * 7 + 14);
-                const juce::Rectangle<float> pillRect(static_cast<float>(tx + 124), 26.0f, static_cast<float>(pillW), 20.0f);
+                const juce::Rectangle<float> pillRect(static_cast<float>(tx + 124), 24.0f, static_cast<float>(pillW), 20.0f);
                 g.setColour(Palette::accent.withAlpha(0.22f));
                 g.fillRoundedRectangle(pillRect, 5.0f);
                 g.setColour(Palette::accent.withAlpha(0.65f));
@@ -1157,20 +1250,20 @@ void MainContainer::showAboutDialog()
 
             g.setColour(Palette::textDim);
             g.setFont(Typography::regular(12.5f));
-            g.drawText("Multitrack Audio & MIDI Loop DAW", tx, 50, 310, 18, juce::Justification::centredLeft, false);
+            g.drawText("Multitrack Audio & MIDI Loop DAW", tx, 48, 360, 18, juce::Justification::centredLeft, false);
 
             g.setColour(Palette::text);
             g.setFont(Typography::bold(12.0f));
-            g.drawText("by Benjamin Bischoff (bischoffdev)", tx, 70, 310, 18, juce::Justification::centredLeft, false);
+            g.drawText("by Benjamin Bischoff (bischoffdev)", tx, 67, 360, 18, juce::Justification::centredLeft, false);
 
             // Links section labels
             g.setColour(Palette::textDim);
             g.setFont(Typography::small(false));
-            g.drawText("Website:", 24, 108, 72, 20, juce::Justification::centredLeft, false);
-            g.drawText("GitHub:", 24, 130, 72, 20, juce::Justification::centredLeft, false);
+            g.drawText("Website:", 24, 98, 72, 18, juce::Justification::centredLeft, false);
+            g.drawText("GitHub:", 24, 118, 72, 18, juce::Justification::centredLeft, false);
 
             // License card
-            const juce::Rectangle<float> card(24.0f, 162.0f, bounds.getWidth() - 48.0f, 110.0f);
+            const juce::Rectangle<float> card(24.0f, 146.0f, bounds.getWidth() - 48.0f, 88.0f);
             g.setColour(Palette::surface);
             g.fillRoundedRectangle(card, 7.0f);
             g.setColour(Palette::gridLine);
@@ -1180,25 +1273,107 @@ void MainContainer::showAboutDialog()
             const int cw = static_cast<int>(card.getWidth()) - 24;
             g.setColour(Palette::ink());
             g.setFont(Typography::bold(12.0f));
-            g.drawText("License", cx, 170, cw, 18, juce::Justification::centredLeft, false);
+            g.drawText("License", cx, 153, cw, 16, juce::Justification::centredLeft, false);
 
             g.setColour(Palette::text);
             g.setFont(Typography::small(false));
             g.drawFittedText("Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).\n"
-                             "Built with JUCE (AGPLv3) and Rubber Band Library (GPLv2+).",
-                             cx, 190, cw, 44, juce::Justification::topLeft, 3);
+                             "Built with JUCE (AGPLv3), Rubber Band Library (GPLv2+), and LAME (LGPLv2).",
+                             cx, 171, cw, 34, juce::Justification::topLeft, 2);
+
+            // Changelog section header
+            g.setColour(Palette::ink());
+            g.setFont(Typography::bold(13.0f));
+            g.drawText("Changelog", 24, 246, static_cast<int>(bounds.getWidth()) - 48, 20,
+                       juce::Justification::centredLeft, false);
         }
 
         void resized() override
         {
-            websiteLink_.setBounds(96, 108, 310, 20);
-            githubLink_.setBounds(96, 130, 310, 20);
-            licenseLink_.setBounds(36, 240, 220, 20);
+            const int w = getWidth();
+            const int h = getHeight();
+            websiteLink_.setBounds(96, 98, std::max(100, w - 120), 18);
+            githubLink_.setBounds(96, 118, std::max(100, w - 120), 18);
+            licenseLink_.setBounds(36, 208, 240, 18);
+            changelogEditor_.setBounds(24, 270, std::max(120, w - 48), std::max(80, h - 290));
         }
 
     private:
+        void populateFormattedChangelog()
+        {
+            const juce::String raw = juce::String::fromUTF8(BinaryData::CHANGELOG_md, BinaryData::CHANGELOG_mdSize);
+            juce::StringArray lines;
+            lines.addLines(raw);
+
+            const auto verFont = Typography::bold(13.5f);
+            const auto secFont = Typography::bold(11.5f);
+            const auto bodyFont = Typography::small(false);
+            const auto boldBodyFont = Typography::small(true);
+
+            bool seenFirstVersion = false;
+            for (const auto& rawLine : lines)
+            {
+                const juce::String line = rawLine.trim();
+                if (line.isEmpty())
+                    continue;
+                if (line.startsWith("# ") && !seenFirstVersion)
+                    continue;
+                if (!seenFirstVersion && !line.startsWith("## "))
+                    continue;
+
+                if (line.startsWith("## "))
+                {
+                    if (seenFirstVersion)
+                    {
+                        changelogEditor_.setFont(bodyFont);
+                        changelogEditor_.insertTextAtCaret("\n");
+                    }
+                    seenFirstVersion = true;
+                    juce::String heading = line.substring(3).replace("[", "").replace("]", "");
+                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::accent);
+                    changelogEditor_.setFont(verFont);
+                    changelogEditor_.insertTextAtCaret(heading + "\n");
+                }
+                else if (line.startsWith("### "))
+                {
+                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::ink());
+                    changelogEditor_.setFont(secFont);
+                    changelogEditor_.insertTextAtCaret("  " + line.substring(4) + "\n");
+                }
+                else if (line.startsWith("- "))
+                {
+                    juce::String item = line.substring(2);
+                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::text);
+                    changelogEditor_.setFont(bodyFont);
+                    changelogEditor_.insertTextAtCaret(juce::String::fromUTF8("  \xe2\x80\xa2 "));
+
+                    // Render **bold** lead-in cleanly
+                    if (item.startsWith("**"))
+                    {
+                        const int endBold = item.indexOf(2, "**");
+                        if (endBold > 2)
+                        {
+                            changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::ink());
+                            changelogEditor_.setFont(boldBodyFont);
+                            changelogEditor_.insertTextAtCaret(item.substring(2, endBold));
+                            item = item.substring(endBold + 2);
+                        }
+                    }
+
+                    // Strip remaining inline markdown markers for clean display
+                    item = item.replace("**", "").replace("`", "");
+                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::text);
+                    changelogEditor_.setFont(bodyFont);
+                    changelogEditor_.insertTextAtCaret(item + "\n");
+                }
+            }
+
+            changelogEditor_.setCaretPosition(0);
+        }
+
         juce::Image icon_;
         juce::String versionStr_;
+        juce::TextEditor changelogEditor_;
         juce::HyperlinkButton websiteLink_;
         juce::HyperlinkButton githubLink_;
         juce::HyperlinkButton licenseLink_;
@@ -1210,7 +1385,7 @@ void MainContainer::showAboutDialog()
     opt.dialogBackgroundColour = Palette::background;
     opt.escapeKeyTriggersCloseButton = true;
     opt.useNativeTitleBar = true;
-    opt.resizable = false;
+    opt.resizable = true;
     opt.launchAsync();
 }
 
@@ -2175,7 +2350,7 @@ void MainContainer::showSettingsDialog()
     opt.dialogBackgroundColour = Palette::surface;
     opt.escapeKeyTriggersCloseButton = true;
     opt.useNativeTitleBar = true;
-    opt.resizable = false;
+    opt.resizable = true;
     opt.launchAsync();
 }
 
@@ -2763,7 +2938,7 @@ void MainContainer::showMidiSettingsDialog()
     opt.dialogBackgroundColour = Palette::surface;
     opt.escapeKeyTriggersCloseButton = true;
     opt.useNativeTitleBar = true;
-    opt.resizable = false;
+    opt.resizable = true;
     opt.launchAsync();
 }
 
@@ -3825,6 +4000,103 @@ void MainContainer::paint(juce::Graphics& g)
     g.fillAll(Palette::background);
 }
 
+void MainContainer::setTransportDockMode(TransportBar::DockMode mode,
+                                         std::optional<juce::Rectangle<int>> customFloatingBounds)
+{
+    if (transportBar_ == nullptr)
+        return;
+
+    // Save current floating bounds if leaving floating mode
+    if (floatingTransportWindow_ != nullptr)
+    {
+        lastTransportFloatingBounds_ = floatingTransportWindow_->getBounds();
+        floatingTransportWindow_->clearContentComponent();
+        floatingTransportWindow_.reset();
+    }
+
+    // Detach from PatternView top dock if previously attached there
+    if (patternView_ != nullptr)
+        patternView_->setTopDockedTransportBar(nullptr, 0);
+
+    // Detach from MainContainer if previously attached there
+    if (transportBar_->getParentComponent() == this)
+        removeChildComponent(transportBar_.get());
+
+    transportDockMode_ = mode;
+    if (mode != TransportBar::DockMode::Floating)
+        lastDockedTransportMode_ = mode;
+
+    transportBar_->setDockMode(mode);
+
+    if (mode == TransportBar::DockMode::Bottom)
+    {
+        addAndMakeVisible(transportBar_.get());
+    }
+    else if (mode == TransportBar::DockMode::TopBelowToolbar)
+    {
+        if (patternView_ != nullptr)
+            patternView_->setTopDockedTransportBar(transportBar_.get(), TransportBar::kHeight);
+        else
+            addAndMakeVisible(transportBar_.get());
+    }
+    else if (mode == TransportBar::DockMode::Floating)
+    {
+        juce::Component::SafePointer<MainContainer> safeThis(this);
+        floatingTransportWindow_ = std::make_unique<FloatingTransportWindow>(
+            [safeThis]()
+            {
+                if (safeThis != nullptr)
+                {
+                    const auto target = safeThis->lastDockedTransportMode_;
+                    juce::MessageManager::callAsync([safeThis, target]() {
+                        if (safeThis != nullptr)
+                            safeThis->setTransportDockMode(target);
+                    });
+                }
+            },
+            [safeThis](const juce::KeyPress& key) -> bool
+            {
+                if (safeThis != nullptr)
+                    return safeThis->keyPressed(key);
+                return false;
+            });
+
+        floatingTransportWindow_->setContentNonOwned(transportBar_.get(), false);
+        transportBar_->setVisible(true);
+
+        juce::Rectangle<int> bounds;
+        if (customFloatingBounds.has_value() && !customFloatingBounds->isEmpty())
+        {
+            bounds = *customFloatingBounds;
+        }
+        else if (!lastTransportFloatingBounds_.isEmpty())
+        {
+            bounds = lastTransportFloatingBounds_;
+        }
+        else
+        {
+            const auto mainScreen = getScreenBounds();
+            const int fw = std::clamp(mainScreen.getWidth() > 0 ? mainScreen.getWidth() - 80 : 1120, 980, 1400);
+            const int fx = mainScreen.getCentreX() - fw / 2;
+            const int fy = std::max(40, mainScreen.getY() + 60);
+            bounds = {fx, fy, fw, TransportBar::kHeight + 28};
+        }
+
+        // Clamp to available display area
+        const auto area = juce::Desktop::getInstance().getDisplays().getTotalBounds(true);
+        const int clampedW = std::clamp(bounds.getWidth(), 960, std::max(960, area.getWidth()));
+        const int clampedX = std::clamp(bounds.getX(), area.getX(), std::max(area.getX(), area.getRight() - clampedW));
+        const int clampedY = std::clamp(bounds.getY(), area.getY(), std::max(area.getY(), area.getBottom() - 80));
+        floatingTransportWindow_->setBounds(clampedX, clampedY, clampedW, bounds.getHeight());
+        floatingTransportWindow_->setContentComponentSize(clampedW, TransportBar::kHeight);
+        floatingTransportWindow_->setVisible(true);
+        floatingTransportWindow_->toFront(true);
+    }
+
+    menuItemsChanged();
+    resized();
+}
+
 void MainContainer::resized()
 {
 #if JUCE_MAC
@@ -3832,7 +4104,7 @@ void MainContainer::resized()
 #else
     const int kMenuBarHeight = std::max(26, Typography::scaledPx(26));
 #endif
-    constexpr int kBottomBarHeight = 48;
+    const int bottomBarHeight = (transportDockMode_ == TransportBar::DockMode::Bottom) ? TransportBar::kHeight : 0;
     const int mainW = getWidth();
 
 #if !JUCE_MAC
@@ -3840,9 +4112,9 @@ void MainContainer::resized()
         menuBar_->setBounds(0, 0, mainW, kMenuBarHeight);
 #endif
 
-    // Bottom transport bar
-    if (transportBar_ != nullptr)
-        transportBar_->setBounds(0, getHeight() - kBottomBarHeight, mainW, kBottomBarHeight);
+    // Bottom transport bar (only when docked at bottom)
+    if (transportBar_ != nullptr && transportDockMode_ == TransportBar::DockMode::Bottom)
+        transportBar_->setBounds(0, getHeight() - bottomBarHeight, mainW, bottomBarHeight);
 
     // Optional GitHub update notification banner
     int contentY = kMenuBarHeight;
@@ -3854,15 +4126,15 @@ void MainContainer::resized()
     }
 
     // Main workspace area (no redundant top bar — single clean workspace toolbar in PatternView)
-    const int contentH = std::max(0, getHeight() - contentY - kBottomBarHeight);
+    const int contentH = std::max(0, getHeight() - contentY - bottomBarHeight);
 
     if (patternView_ != nullptr)
         patternView_->setBounds(0, contentY, mainW, contentH);
 
-    // Toast notification overlay (floating above transport bar)
+    // Toast notification overlay (floating above bottom edge / transport bar)
     const int toastW = std::clamp(320, 200, std::max(200, mainW - 40));
     constexpr int toastH = 34;
-    toastOverlay_.setBounds((mainW - toastW) / 2, getHeight() - kBottomBarHeight - toastH - 10, toastW, toastH);
+    toastOverlay_.setBounds((mainW - toastW) / 2, getHeight() - bottomBarHeight - toastH - 10, toastW, toastH);
     toastOverlay_.toFront(true);
 }
 

@@ -591,7 +591,6 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
         m.addSeparator();
         m.addItem(2, "Add as Loop Track");
         m.addItem(3, "Add as One-Shot Track");
-        m.addItem(4, "Add as Disk Track");
 
         m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screenPos.x, screenPos.y, 1, 1}),
                         [this, file](int res)
@@ -615,13 +614,6 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
                                     onAddToNewTrack_(file.getFullPathName(), SampleKind::OneShot);
                                 else
                                     importCurrentSelection(SampleKind::OneShot, 1);
-                            }
-                            else if (res == 4)
-                            {
-                                if (onAddToNewTrack_)
-                                    onAddToNewTrack_(file.getFullPathName(), SampleKind::DiskStream);
-                                else
-                                    importCurrentSelection(SampleKind::DiskStream, 1);
                             }
                         });
     };
@@ -776,19 +768,6 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
     };
     addAndMakeVisible(addOneShotButton_);
 
-    addDiskButton_.setTooltip("Add as Disk-Based Stream Track (for long audio files)");
-    addDiskButton_.onClick = [this]()
-    {
-        if (selectedFile_.existsAsFile() && importer_.isSupportedFormat(selectedFile_.getFullPathName().toStdString()))
-        {
-            if (onAddToNewTrack_)
-                onAddToNewTrack_(selectedFile_.getFullPathName(), SampleKind::DiskStream);
-            else
-                importCurrentSelection(SampleKind::DiskStream);
-        }
-    };
-    addAndMakeVisible(addDiskButton_);
-
     previewWorkerThread_ = std::thread([this]() { previewWorkerLoop(); });
     populateFilesForDirectory(root);
     startTimerHz(20);
@@ -877,11 +856,7 @@ void SampleBrowserPanel::applyLoadedPreview(std::uint64_t gen, const juce::File&
         juce::String acidInfo;
         if (selectedAcidMeta_.has_value() && selectedAcidMeta_->isAcidized)
         {
-            if (selectedAcidMeta_->isDiskBased)
-            {
-                acidInfo = " | Disk";
-            }
-            else if (selectedAcidMeta_->isOneShot)
+            if (selectedAcidMeta_->isOneShot || selectedAcidMeta_->isDiskBased)
             {
                 acidInfo = " | One-Shot";
             }
@@ -1447,6 +1422,9 @@ void SampleBrowserPanel::previewCurrentSelection(double startNorm, bool forceSta
         (hasAcid ? (!selectedAcidMeta_->isOneShot && !selectedAcidMeta_->isDiskBased)
                  : (rawDur >= 0.35 && rawDur <= 16.0));
 
+    std::int64_t initialFrame = 0;
+    bool syncedPhase = false;
+
     if (syncPreviewToggle_.getToggleState() && isLoopCandidate && rawDur > 0.05 && song_.bpm() > 20.0 && startNorm <= 0.001)
     {
         double loopBeats = 4.0;
@@ -1478,24 +1456,29 @@ void SampleBrowserPanel::previewCurrentSelection(double startNorm, bool forceSta
             audioToPlay = std::make_shared<const AudioData>(std::move(stretched));
         }
 
-        if (engine_.sequencer().isPlaying())
+        if (audioToPlay->numFrames() > 0)
         {
-            loopPreview = true;
-            const Timing timing(song_.bpm(), engine_.sampleRate(), song_.swing());
-            const std::int64_t samplesPerBeat = std::max<std::int64_t>(1, std::llround(timing.samplesPerStep() * kStepsPerBeat));
-            const std::int64_t pos = engine_.sequencer().position();
-            const std::int64_t rem = pos % samplesPerBeat;
-            if (rem > 64)
-                startDelaySamples = static_cast<int>(samplesPerBeat - rem);
+            const std::int64_t pos = std::max<std::int64_t>(0, engine_.sequencer().position());
+            initialFrame = pos % audioToPlay->numFrames();
+            startDelaySamples = 0;
+            syncedPhase = true;
         }
+
+        if (engine_.sequencer().isPlaying())
+            loopPreview = true;
     }
 
-    const std::int64_t initialFrame = std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(std::llround(std::clamp(startNorm, 0.0, 0.999) * static_cast<double>(audioToPlay->numFrames()))),
-        0, std::max<std::int64_t>(0, audioToPlay->numFrames() - 1));
+    if (!syncedPhase)
+    {
+        initialFrame = std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(std::llround(std::clamp(startNorm, 0.0, 0.999) * static_cast<double>(audioToPlay->numFrames()))),
+            0, std::max<std::int64_t>(0, audioToPlay->numFrames() - 1));
+    }
 
     previewDuration_ = static_cast<double>(audioToPlay->numFrames()) / engine_.sampleRate();
-    previewProgress_ = std::clamp(startNorm, 0.0, 1.0);
+    previewProgress_ = (audioToPlay->numFrames() > 0)
+        ? std::clamp(static_cast<double>(initialFrame) / static_cast<double>(audioToPlay->numFrames()), 0.0, 1.0)
+        : 0.0;
     previewButton_.setIcon(IconButton::Icon::Stop);
     previewButton_.setLabel("Stop");
     previewButton_.setToggleState(true, juce::dontSendNotification);
@@ -1548,6 +1531,17 @@ void SampleBrowserPanel::timerCallback()
 
 void SampleBrowserPanel::importCurrentSelection(SampleKind kind, int loopBars)
 {
+    if (engine_.sequencer().isPreviewActive())
+    {
+        engine_.sequencer().stopPreview();
+        currentPreviewPath_.clear();
+        previewProgress_ = 0.0;
+        previewButton_.setIcon(IconButton::Icon::Play);
+        previewButton_.setLabel("Preview");
+        previewButton_.setToggleState(false, juce::dontSendNotification);
+        repaint();
+    }
+
     const auto file = selectedFile_;
     if (!file.existsAsFile())
         return;
@@ -1694,12 +1688,10 @@ void SampleBrowserPanel::resized()
         driveSelector_.setBounds(top1);
 
         auto top2 = juce::Rectangle<int>(0, kRow1H + 2, getWidth(), kRow2H).reduced(6, 1);
-        const int btnW = std::max(50, (top2.getWidth() - 8) / 3);
+        const int btnW = std::max(50, (top2.getWidth() - 4) / 2);
         addLoopButton_.setBounds(top2.removeFromLeft(btnW));
         top2.removeFromLeft(4);
-        addOneShotButton_.setBounds(top2.removeFromLeft(btnW));
-        top2.removeFromLeft(4);
-        addDiskButton_.setBounds(top2);
+        addOneShotButton_.setBounds(top2);
 
         pathLabel_.setVisible(false);
         paneSplitter_->setVisible(false);
@@ -1739,7 +1731,7 @@ void SampleBrowserPanel::resized()
     constexpr int kStripH = 40;
     constexpr int kSplitterW = 5;
 
-    // Top bar: [Drive Selector] [Up] [Browse] [Path]  ...  [+ Loop] [+ One-Shot] [+ Disk]
+    // Top bar: [Drive Selector] [Up] [Browse] [Path]  ...  [+ Loop] [+ One-Shot]
     auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTopBarH).reduced(6, 2);
     driveSelector_.setBounds(topBar.removeFromLeft(165));
     topBar.removeFromLeft(4);
@@ -1748,8 +1740,6 @@ void SampleBrowserPanel::resized()
     browseFolderButton_.setBounds(topBar.removeFromLeft(24));
     topBar.removeFromLeft(8);
 
-    addDiskButton_.setBounds(topBar.removeFromRight(68));
-    topBar.removeFromRight(4);
     addOneShotButton_.setBounds(topBar.removeFromRight(88));
     topBar.removeFromRight(4);
     addLoopButton_.setBounds(topBar.removeFromRight(68));

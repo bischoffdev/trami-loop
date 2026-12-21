@@ -129,6 +129,9 @@ private:
         kMenuViewFollow,
         kMenuViewVirtualKeyboard,
         kMenuViewWaveScaleBase = 3050, // 3050..3055 -> 0.5x .. 4.0x
+        kMenuViewTransportBottom = 3060,
+        kMenuViewTransportTop = 3061,
+        kMenuViewTransportFloating = 3062,
         kMenuViewPanelBase = 3100,
         kMenuViewDockAllPanels = 3150,
         kMenuViewLayoutUserBase = 3300,
@@ -148,6 +151,9 @@ private:
     };
 
     class UpdateBanner;
+    class FloatingTransportWindow;
+    void setTransportDockMode(TransportBar::DockMode mode,
+                              std::optional<juce::Rectangle<int>> customFloatingBounds = std::nullopt);
 
 #if !JUCE_MAC
     std::unique_ptr<juce::MenuBarComponent> menuBar_;
@@ -157,6 +163,10 @@ private:
     bool lastSessionSaved_ = false;
     std::unique_ptr<PatternView> patternView_;
     std::unique_ptr<TransportBar> transportBar_;
+    TransportBar::DockMode transportDockMode_ = TransportBar::DockMode::Bottom;
+    TransportBar::DockMode lastDockedTransportMode_ = TransportBar::DockMode::Bottom;
+    juce::Rectangle<int> lastTransportFloatingBounds_;
+    std::unique_ptr<FloatingTransportWindow> floatingTransportWindow_;
     std::unique_ptr<VirtualMidiKeyboardWindow> virtualKeyboardWindow_;
 
     std::unique_ptr<juce::FileChooser> fileChooser_;

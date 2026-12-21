@@ -155,7 +155,7 @@ void PatternGrid::updateMarquee(juce::Point<int> pos)
             for (const auto& c : tr.clips)
             {
                 const int span = clipSpan(c, t);
-                const auto b = clipBounds(t, c.startStep, span).reduced(2, 3);
+                const auto b = clipVisualBounds(t, c.startStep, span);
                 if (mr.intersects(b))
                 {
                     if (std::find(newSelection.begin(), newSelection.end(), c.id) == newSelection.end())
@@ -454,7 +454,15 @@ juce::Rectangle<int> PatternGrid::clipBounds(int track, double step, double leng
         return {};
     const int x = stepToX(step);
     const int right = stepToX(step + lengthSteps);
-    return {x, y, std::max(4, right - x), trackHeight_};
+    return {x, y, std::max(10, right - x), trackHeight_};
+}
+
+juce::Rectangle<int> PatternGrid::clipVisualBounds(int track, double step, double lengthSteps) const
+{
+    const auto raw = clipBounds(track, step, lengthSteps);
+    if (raw.isEmpty())
+        return {};
+    return (raw.getWidth() > 12) ? raw.reduced(2, 3) : raw.reduced(0, 3);
 }
 
 std::pair<int, int> PatternGrid::pointToTrackAndStep(juce::Point<int> pt) const
@@ -485,7 +493,7 @@ const Clip* PatternGrid::findClipAt(juce::Point<int> pt) const
         if (it->startStep >= patSteps)
             continue;
         const double span = std::min(clipSpan(*it, trackIdx), static_cast<double>(patSteps) - it->startStep);
-        auto b = clipBounds(trackIdx, it->startStep, span).reduced(2, 3);
+        const auto b = clipVisualBounds(trackIdx, it->startStep, span);
         if (b.contains(pt))
             hits.push_back(&(*it));
     }
@@ -505,7 +513,7 @@ const Clip* PatternGrid::findClipAt(juce::Point<int> pt) const
         if (h->isMidi() || !h->volumeEnvelope.empty())
             continue;
         const double span = std::min(clipSpan(*h, trackIdx), static_cast<double>(patSteps) - h->startStep);
-        const auto b = clipBounds(trackIdx, h->startStep, span).reduced(2, 3);
+        const auto b = clipVisualBounds(trackIdx, h->startStep, span);
         const auto wb = clipWaveBounds(b);
         if (wb.getWidth() < 12 || wb.getHeight() < 12)
             continue;
@@ -560,8 +568,12 @@ PatternGrid::DragMode PatternGrid::hitTestResize(juce::Point<int> pt, const Clip
         return DragMode::None;
 
     const double span = std::min(clipSpan(*c, trackIdx), static_cast<double>(patSteps) - c->startStep);
-    const auto b = clipBounds(trackIdx, c->startStep, span).reduced(2, 3);
+    const auto b = clipVisualBounds(trackIdx, c->startStep, span);
     if (!b.contains(pt))
+        return DragMode::Move;
+
+    // Very narrow zoomed-out clips should always be easy to select & move without accidentally resizing
+    if (b.getWidth() < 18)
         return DragMode::Move;
 
     // 1. Left / Right edge resize (trim & horizontal loop rollout)
@@ -910,24 +922,34 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
     const int spb = song_.stepsPerBar();
     const int spBeat = song_.stepsPerBeat();
     const double barWidthPx = stepWidth_ * static_cast<double>(spb);
-    const int barInterval = (barWidthPx < 12.0)
+    const double beatWidthPx = stepWidth_ * static_cast<double>(spBeat);
+    const int barInterval = (barWidthPx < 10.0)
                                 ? 16
-                                : ((barWidthPx < 25.0) ? 8 : ((barWidthPx < 45.0) ? 4 : ((barWidthPx < 70.0) ? 2 : 1)));
+                                : ((barWidthPx < 22.0) ? 8 : ((barWidthPx < 42.0) ? 4 : ((barWidthPx < 70.0) ? 2 : 1)));
 
-    // Shade every second measure (bar 2, 4, 6, ...) slightly lighter in the ruler to match the track view
-    if (spb > 0 && barWidthPx >= 4.0)
+    int gridBarInterval = 1;
+    while (gridBarInterval < 16 && barWidthPx * static_cast<double>(gridBarInterval) < 14.0)
+        gridBarInterval *= 2;
+
+    // Shade alternating measures (or measure groups when zoomed far out) in the ruler to match the track view
+    if (spb > 0 && barWidthPx > 0.0)
     {
+        const int shadeSpanBars = (barWidthPx < 14.0) ? barInterval : 1;
         const int maxRulerBars = std::max(totalSteps / spb,
                                           static_cast<int>(std::ceil(static_cast<double>(renderWidth) / barWidthPx)));
-        g.setColour(Palette::ink().withAlpha(0.045f));
-        for (int bar = 1; bar <= maxRulerBars; bar += 2)
+        g.setColour(Palette::ink().withAlpha(0.055f));
+        for (int bar = shadeSpanBars; bar <= maxRulerBars; bar += shadeSpanBars * 2)
         {
             const int x0 = stepToX(static_cast<double>(bar * spb));
-            const int x1 = stepToX(static_cast<double>((bar + 1) * spb));
+            const int x1 = stepToX(static_cast<double>((bar + shadeSpanBars) * spb));
             if (x1 > x0)
                 g.fillRect(x0, 0, x1 - x0, kRulerHeight - 1);
         }
     }
+
+    const double rasterWidthPx = (rasterSteps_ > 0) ? (stepWidth_ * static_cast<double>(rasterSteps_)) : 0.0;
+    const bool showRulerBeats = (rasterSteps_ == 0 || rasterSteps_ <= spBeat) && (beatWidthPx >= 14.0);
+    const bool showRulerSub = (rasterSteps_ > 0) && (rasterWidthPx >= 12.0);
 
     for (int step = 0; step < totalSteps; ++step)
     {
@@ -938,10 +960,11 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
 
         if (isBar)
         {
-            const int barNum = step / spb + 1;
-            if ((barNum - 1) % barInterval == 0)
+            const int barIdx = step / spb;
+            const int barNum = barIdx + 1;
+            if (barIdx % barInterval == 0)
             {
-                g.setColour(Palette::tone(0xffd2d2dc));
+                g.setColour(Palette::tone(0xffd8d8e4));
                 const int labelW = std::max(24, juce::roundToInt(barWidthPx * static_cast<double>(barInterval)));
                 juce::String barLabel = juce::String(barNum);
                 if (barWidthPx * static_cast<double>(barInterval) >= 76.0 && song_.bpm() > 0.0)
@@ -955,18 +978,23 @@ void PatternGrid::paintRuler(juce::Graphics& g, int renderWidth)
                 g.drawText(barLabel, x + 5, 13, labelW, kRulerHeight - 14,
                            juce::Justification::centredLeft);
             }
-            g.setColour(Palette::tone(0xff52525c));
-            g.drawVerticalLine(x, 10.0f, static_cast<float>(kRulerHeight - 1));
+            if (barIdx % gridBarInterval == 0)
+            {
+                const bool isMajor = (barIdx % barInterval == 0);
+                g.setColour(Palette::ink().withAlpha(isMajor ? 0.34f : 0.20f));
+                g.drawVerticalLine(x, isMajor ? 10.0f : 15.0f, static_cast<float>(kRulerHeight - 1));
+            }
         }
-        else if (isBeat && (rasterSteps_ == 0 || rasterSteps_ <= spBeat) && (stepWidth_ * static_cast<double>(spBeat) >= 4.0))
+        else if (isBeat && showRulerBeats)
         {
-            g.setColour(Palette::tone(0xff42424a));
+            const float beatAlpha = std::clamp(static_cast<float>((beatWidthPx - 12.0) / 14.0), 0.35f, 1.0f) * 0.22f;
+            g.setColour(Palette::ink().withAlpha(beatAlpha));
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight - 7), static_cast<float>(kRulerHeight - 1));
         }
-        else if (isRaster && (stepWidth_ * static_cast<double>(rasterSteps_) >= 3.0))
+        else if (isRaster && showRulerSub)
         {
-            const float densityAlpha = std::clamp(static_cast<float>((stepWidth_ * static_cast<double>(rasterSteps_) - 2.5) / 5.0), 0.35f, 1.0f);
-            g.setColour(Palette::tone(0xff383840).withMultipliedAlpha(densityAlpha));
+            const float subAlpha = std::clamp(static_cast<float>((rasterWidthPx - 10.0) / 12.0), 0.30f, 1.0f) * 0.14f;
+            g.setColour(Palette::ink().withAlpha(subAlpha));
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight - 4), static_cast<float>(kRulerHeight - 1));
         }
     }
@@ -1093,24 +1121,31 @@ void PatternGrid::paint(juce::Graphics& g)
 
     const int spb = song_.stepsPerBar();
     const int spBeat = song_.stepsPerBeat();
+    const double barWidthPx = stepWidth_ * static_cast<double>(spb);
+    const double beatWidthPx = stepWidth_ * static_cast<double>(spBeat);
+    const int labelBarInterval = (barWidthPx < 10.0)
+                                     ? 16
+                                     : ((barWidthPx < 22.0) ? 8 : ((barWidthPx < 42.0) ? 4 : ((barWidthPx < 70.0) ? 2 : 1)));
 
-    // Shade every second measure (Measure 2, 4, 6, ...) lighter across the track view so measure boundaries stand out
-    if (spb > 0)
+    // Adaptive measure interval so bar lines never blur together when zoomed way out (min ~14px spacing)
+    int gridBarInterval = 1;
+    while (gridBarInterval < 16 && barWidthPx * static_cast<double>(gridBarInterval) < 14.0)
+        gridBarInterval *= 2;
+
+    // Shade alternating measures (or measure groups when zoomed far out) so individual measures stand out clearly
+    if (spb > 0 && barWidthPx > 0.0)
     {
-        const double barWidthPx = stepWidth_ * static_cast<double>(spb);
-        if (barWidthPx >= 4.0)
+        const int shadeSpanBars = (barWidthPx < 14.0) ? labelBarInterval : 1;
+        const int maxBars = std::max(totalSteps / spb,
+                                     static_cast<int>(std::ceil(static_cast<double>(renderWidth) / barWidthPx)));
+        const int fillH = std::max(totalHeight, getHeight()) - kRulerHeight;
+        g.setColour(Palette::ink().withAlpha(0.075f));
+        for (int bar = shadeSpanBars; bar <= maxBars; bar += shadeSpanBars * 2)
         {
-            const int maxBars = std::max(totalSteps / spb,
-                                         static_cast<int>(std::ceil(static_cast<double>(renderWidth) / barWidthPx)));
-            const int fillH = std::max(totalHeight, getHeight()) - kRulerHeight;
-            g.setColour(Palette::ink().withAlpha(0.055f));
-            for (int bar = 1; bar <= maxBars; bar += 2)
-            {
-                const int x0 = stepToX(static_cast<double>(bar * spb));
-                const int x1 = stepToX(static_cast<double>((bar + 1) * spb));
-                if (x1 > x0 && fillH > 0)
-                    g.fillRect(x0, kRulerHeight, x1 - x0, fillH);
-            }
+            const int x0 = stepToX(static_cast<double>(bar * spb));
+            const int x1 = stepToX(static_cast<double>((bar + shadeSpanBars) * spb));
+            if (x1 > x0 && fillH > 0)
+                g.fillRect(x0, kRulerHeight, x1 - x0, fillH);
         }
     }
 
@@ -1127,11 +1162,17 @@ void PatternGrid::paint(juce::Graphics& g)
     g.drawVerticalLine(loopStartX, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
     g.drawVerticalLine(loopEndX, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
 
-    if (rasterSteps_ > 0)
+    if (rasterSteps_ > 0 && spb > 0)
     {
+        const double rasterWidthPx = stepWidth_ * static_cast<double>(rasterSteps_);
+        const bool showBeats = (rasterSteps_ <= spBeat) && (beatWidthPx >= 14.0);
+        const bool showSub = (rasterWidthPx >= 12.0);
+        const float beatAlpha = std::clamp(static_cast<float>((beatWidthPx - 12.0) / 16.0), 0.45f, 1.0f) * 0.16f;
+        const float subAlpha = std::clamp(static_cast<float>((rasterWidthPx - 10.0) / 14.0), 0.45f, 1.0f) * 0.095f;
+        const int lineBottom = std::max(totalHeight, getHeight());
+
         for (int step = 0; step <= totalSteps; ++step)
         {
-            const int x = stepToX(step);
             const bool isBar = (step % spb == 0);
             const bool isBeat = (step % spBeat == 0);
             const bool isRaster = (step % rasterSteps_ == 0);
@@ -1139,21 +1180,26 @@ void PatternGrid::paint(juce::Graphics& g)
             if (!isRaster && !isBeat && !isBar)
                 continue;
 
+            const int x = stepToX(step);
             if (isBar)
             {
-                g.setColour(Palette::gridBarLine.brighter(0.14f));
-                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
+                const int barIdx = step / spb;
+                if (barIdx % gridBarInterval != 0)
+                    continue;
+
+                const bool isPhraseBar = (barIdx % (gridBarInterval * 4) == 0);
+                g.setColour(Palette::ink().withAlpha(isPhraseBar ? 0.34f : 0.25f));
+                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(lineBottom));
             }
-            else if (isBeat && rasterSteps_ <= spBeat && (stepWidth_ * static_cast<double>(spBeat) >= 4.0))
+            else if (isBeat && showBeats)
             {
-                g.setColour(Palette::gridBeatLine);
-                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
+                g.setColour(Palette::ink().withAlpha(beatAlpha));
+                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(lineBottom));
             }
-            else if (isRaster && (stepWidth_ * static_cast<double>(rasterSteps_) >= 3.0))
+            else if (isRaster && showSub)
             {
-                const float densityAlpha = std::clamp(static_cast<float>((stepWidth_ * static_cast<double>(rasterSteps_) - 2.5) / 5.0), 0.35f, 1.0f);
-                g.setColour(Palette::gridLine.withMultipliedAlpha(densityAlpha));
-                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(totalHeight));
+                g.setColour(Palette::ink().withAlpha(subAlpha));
+                g.drawVerticalLine(x, static_cast<float>(kRulerHeight), static_cast<float>(lineBottom));
             }
         }
     }
@@ -1361,8 +1407,7 @@ void PatternGrid::paint(juce::Graphics& g)
                 const SampleKind trackKind = song_.patternTrackKind(patternId_, renderTrack);
                 const bool isLoop = (trackKind == SampleKind::Loop);
 
-                const auto rawBounds = clipBounds(renderTrack, renderStep, span);
-                auto bounds = (rawBounds.getWidth() > 6) ? rawBounds.reduced(2, 3) : rawBounds.reduced(0, 3);
+                const auto bounds = clipVisualBounds(renderTrack, renderStep, span);
                 const auto fBounds = bounds.toFloat();
                 const float clipRadius = std::min(7.5f, std::min(fBounds.getWidth(), fBounds.getHeight()) * 0.25f);
                 const juce::Colour col = (track.colorArgb != 0) ? juce::Colour(track.colorArgb) : sampleColour(clip.sampleId);
@@ -1390,6 +1435,13 @@ void PatternGrid::paint(juce::Graphics& g)
                                                   botFill, fBounds.getX(), fBounds.getBottom(), false);
                     g.setGradientFill(clipGrad);
                     g.fillRoundedRectangle(fBounds, clipRadius);
+                }
+
+                // High-contrast outline for very narrow zoomed-out clips so they stay easy to spot
+                if (bounds.getWidth() <= 14)
+                {
+                    g.setColour(col.brighter(0.55f).withAlpha(0.92f));
+                    g.drawRoundedRectangle(fBounds.reduced(0.5f), clipRadius, 1.25f);
                 }
 
                 // Subtle upper glass sheen / inner top highlight
@@ -1790,7 +1842,7 @@ void PatternGrid::paint(juce::Graphics& g)
                                            2.0f, static_cast<float>(std::max(4, waveBot - bounds.getY() - 8)), 1.0f);
                 }
 
-                // Kind badge: [L], [1], or [D], with REV indicator (pitch is now prominently in the bottom bar)
+                // Kind badge: [L] or [1], with REV indicator (pitch is now prominently in the bottom bar)
                 if (bounds.getWidth() >= 28 && trackHeight_ >= 20)
                 {
                     const float fontSize = std::clamp(static_cast<float>(trackHeight_) * 0.22f, 8.5f, 10.0f);
@@ -1801,8 +1853,6 @@ void PatternGrid::paint(juce::Graphics& g)
                         badgeText += "REV ";
                     if (trackKind == SampleKind::Loop)
                         badgeText += "[L]";
-                    else if (trackKind == SampleKind::DiskStream)
-                        badgeText += "[D]";
                     else
                         badgeText += "[1]";
 
@@ -2391,12 +2441,38 @@ void PatternGrid::paint(juce::Graphics& g)
             const int y = totalHeight;
             g.setColour(Palette::accent.withAlpha(0.20f));
             g.fillRect(0, y, renderWidth, trackHeight_);
-            g.setColour(Palette::accent);
+            g.setColour(Palette::accent.withAlpha(0.85f));
             g.drawRect(0.0f, static_cast<float>(y), static_cast<float>(renderWidth), static_cast<float>(trackHeight_),
                        1.5f);
+
+            juce::String dropLabel = "+ Drop here to create new track";
+            int labelX = 12;
+
+            if (dragHoverStep_ >= 0)
+            {
+                const int hx = stepToX(dragHoverStep_);
+                const int hw = std::max(14, std::max(stepToX(dragHoverStep_ + effectiveGridSnapSteps()) - hx, stepWidth()));
+                auto dropBox = juce::Rectangle<int>(hx + 2, y + 3, std::max(10, hw - 4), trackHeight_ - 6);
+
+                // Vertical alignment guide from ruler down to the new track row
+                g.setColour(Palette::accent.withAlpha(0.75f));
+                g.drawVerticalLine(hx, static_cast<float>(kRulerHeight), static_cast<float>(y + trackHeight_));
+
+                // Highlighted horizontal placement box matching existing-track drop indicator
+                g.setColour(Palette::accent.withAlpha(0.35f));
+                g.fillRoundedRectangle(dropBox.toFloat(), 4.0f);
+                g.setColour(Palette::accent);
+                g.drawRoundedRectangle(dropBox.toFloat(), 4.0f, 1.5f);
+
+                const int bar = (dragHoverStep_ / kStepsPerBar) + 1;
+                const int beat = ((dragHoverStep_ % kStepsPerBar) / kStepsPerBeat) + 1;
+                dropLabel = "+ New Track @ Bar " + juce::String(bar) + "." + juce::String(beat);
+                labelX = std::clamp(hx + hw + 8, 12, std::max(12, renderWidth - 220));
+            }
+
             g.setColour(Palette::accent);
             g.setFont(Typography::bold(13.0f));
-            g.drawText("+ Drop here to create new track", 12, y, renderWidth - 24, trackHeight_,
+            g.drawText(dropLabel, labelX, y, std::max(80, renderWidth - labelX - 12), trackHeight_,
                        juce::Justification::centredLeft);
         }
     }

@@ -64,107 +64,118 @@ void TransportBar::TransportButton::paintButton(juce::Graphics& g, bool shouldDr
     {
     case TransportIcon::Record:
     {
-        // Glossy 3D red record sphere (matching Screenshot 2)
-        const float dotR = 5.6f;
+        // Glossy 3D red record sphere
+        const float dotR = 7.4f;
         if (isOn)
         {
             g.setColour(juce::Colour(0xffff2d2d).withAlpha(0.35f));
-            g.fillEllipse(cx - dotR - 2.5f, cy - dotR - 2.5f, (dotR + 2.5f) * 2.0f, (dotR + 2.5f) * 2.0f);
+            g.fillEllipse(cx - dotR - 3.2f, cy - dotR - 3.2f, (dotR + 3.2f) * 2.0f, (dotR + 3.2f) * 2.0f);
         }
         const juce::Colour coreCol = isOn ? juce::Colour(0xffff3b30) : juce::Colour(0xffc93b3b);
         const juce::Colour edgeCol = isOn ? juce::Colour(0xff9e0b0b) : juce::Colour(0xff6b1717);
-        juce::ColourGradient orb(coreCol.brighter(0.45f), cx - 2.0f, cy - 2.5f,
+        juce::ColourGradient orb(coreCol.brighter(0.45f), cx - 2.5f, cy - 3.0f,
                                  edgeCol, cx + dotR, cy + dotR, true);
         g.setGradientFill(orb);
         g.fillEllipse(cx - dotR, cy - dotR, dotR * 2.0f, dotR * 2.0f);
 
         // Specular highlight dot
         g.setColour(juce::Colours::white.withAlpha(isOn ? 0.72f : 0.45f));
-        g.fillEllipse(cx - 2.8f, cy - 3.2f, 3.2f, 2.2f);
+        g.fillEllipse(cx - 3.6f, cy - 4.2f, 4.2f, 2.8f);
         break;
     }
     case TransportIcon::Play:
     {
         juce::Path p;
-        p.startNewSubPath(cx - 5.5f, cy - 7.0f);
-        p.lineTo(cx + 7.0f, cy);
-        p.lineTo(cx - 5.5f, cy + 7.0f);
+        p.startNewSubPath(cx - 7.2f, cy - 9.2f);
+        p.lineTo(cx + 9.4f, cy);
+        p.lineTo(cx - 7.2f, cy + 9.2f);
         p.closeSubPath();
         g.setColour(juce::Colours::black.withAlpha(0.4f));
-        g.fillPath(p, juce::AffineTransform::translation(0.0f, 1.0f));
+        g.fillPath(p, juce::AffineTransform::translation(0.0f, 1.2f));
         g.setColour(isOn ? juce::Colour(0xff4ade80) : inactiveColour);
         g.fillPath(p);
         break;
     }
     case TransportIcon::Rewind:
     {
-        // Return-to-start icon |◀ (exact match to Screenshot 2)
+        // Return-to-start icon |<
         const juce::Colour col = shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown ? Palette::ink() : inactiveColour;
         g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRect(cx - 6.5f, cy - 5.0f, 2.2f, 12.0f);
+        g.fillRect(cx - 8.5f, cy - 6.8f, 2.8f, 15.6f);
         g.setColour(col);
-        g.fillRect(cx - 6.5f, cy - 6.0f, 2.2f, 12.0f);
+        g.fillRect(cx - 8.5f, cy - 7.8f, 2.8f, 15.6f);
 
         juce::Path p;
-        p.startNewSubPath(cx - 3.5f, cy);
-        p.lineTo(cx + 6.0f, cy - 6.0f);
-        p.lineTo(cx + 6.0f, cy + 6.0f);
+        p.startNewSubPath(cx - 4.5f, cy);
+        p.lineTo(cx + 8.0f, cy - 7.8f);
+        p.lineTo(cx + 8.0f, cy + 7.8f);
         p.closeSubPath();
         g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillPath(p, juce::AffineTransform::translation(0.0f, 1.0f));
+        g.fillPath(p, juce::AffineTransform::translation(0.0f, 1.2f));
         g.setColour(col);
         g.fillPath(p);
         break;
     }
     case TransportIcon::Stop:
     {
-        constexpr float s = 10.0f;
+        constexpr float s = 13.5f;
         g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRoundedRectangle(cx - s * 0.5f, cy - s * 0.5f + 1.0f, s, s, 1.5f);
+        g.fillRoundedRectangle(cx - s * 0.5f, cy - s * 0.5f + 1.2f, s, s, 2.0f);
         g.setColour(shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown ? Palette::ink() : inactiveColour);
-        g.fillRoundedRectangle(cx - s * 0.5f, cy - s * 0.5f, s, s, 1.5f);
+        g.fillRoundedRectangle(cx - s * 0.5f, cy - s * 0.5f, s, s, 2.0f);
         break;
     }
     case TransportIcon::Loop:
     {
-        // Sleek ribbon loop / cycle glyph (matching Screenshot 2)
+        // Sleek ribbon loop / cycle glyph
         g.setColour(isOn ? activeColour : inactiveColour);
         juce::Path ribbon;
-        ribbon.addArc(cx - 5.2f, cy - 6.5f, 10.4f, 10.4f,
+        ribbon.addArc(cx - 6.8f, cy - 8.4f, 13.6f, 13.6f,
                       -juce::MathConstants<float>::pi * 0.85f, juce::MathConstants<float>::pi * 0.85f, true);
-        g.strokePath(ribbon, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(ribbon, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         // Crossed tails at bottom
-        g.drawLine(cx - 4.2f, cy + 2.5f, cx + 5.8f, cy + 6.5f, 2.0f);
-        g.drawLine(cx + 4.2f, cy + 2.5f, cx - 5.8f, cy + 6.5f, 2.0f);
+        g.drawLine(cx - 5.4f, cy + 3.2f, cx + 7.4f, cy + 8.4f, 2.4f);
+        g.drawLine(cx + 5.4f, cy + 3.2f, cx - 7.4f, cy + 8.4f, 2.4f);
         break;
     }
     case TransportIcon::CountIn:
     {
         g.setColour(isOn ? activeColour : inactiveColour);
-        constexpr float dotR = 2.4f;
-        g.fillEllipse(cx - dotR, cy - 6.5f - dotR, dotR * 2.0f, dotR * 2.0f);
+        constexpr float dotR = 2.8f;
+        g.fillEllipse(cx - dotR, cy - 8.0f - dotR, dotR * 2.0f, dotR * 2.0f);
 
         g.setFont(Typography::micro(true));
-        g.drawText("1 2 3 4", getLocalBounds().withTrimmedTop(14), juce::Justification::centred, false);
+        g.drawText("1 2 3 4", getLocalBounds().withTrimmedTop(18), juce::Justification::centred, false);
         break;
     }
     case TransportIcon::Metronome:
     {
         g.setColour(isOn ? activeColour : inactiveColour);
         juce::Path m;
-        m.startNewSubPath(cx - 3.5f, cy - 7.0f);
-        m.lineTo(cx + 3.5f, cy - 7.0f);
-        m.lineTo(cx + 6.5f, cy + 7.0f);
-        m.lineTo(cx - 6.5f, cy + 7.0f);
+        m.startNewSubPath(cx - 4.5f, cy - 8.8f);
+        m.lineTo(cx + 4.5f, cy - 8.8f);
+        m.lineTo(cx + 8.2f, cy + 8.8f);
+        m.lineTo(cx - 8.2f, cy + 8.8f);
         m.closeSubPath();
-        g.strokePath(m, juce::PathStrokeType(1.5f));
+        g.strokePath(m, juce::PathStrokeType(1.7f));
 
         juce::Path arm;
-        arm.startNewSubPath(cx, cy + 5.5f);
-        arm.lineTo(cx + 4.5f, cy - 5.0f);
-        g.strokePath(arm, juce::PathStrokeType(1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+        arm.startNewSubPath(cx, cy + 7.0f);
+        arm.lineTo(cx + 5.6f, cy - 6.4f);
+        g.strokePath(arm, juce::PathStrokeType(1.8f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
 
-        g.fillRect(cx + 2.0f, cy - 2.0f, 3.0f, 3.0f);
+        g.fillRect(cx + 2.4f, cy - 2.6f, 3.6f, 3.6f);
+        break;
+    }
+    case TransportIcon::Dock:
+    {
+        // Window + dock position icon
+        g.setColour(inactiveColour);
+        const auto box = juce::Rectangle<float>(cx - 7.0f, cy - 6.0f, 14.0f, 12.0f);
+        g.drawRoundedRectangle(box, 2.0f, 1.4f);
+        g.setColour(activeColour.withAlpha(0.85f));
+        g.fillRect(box.getX() + 2.0f, box.getBottom() - 4.0f, box.getWidth() - 4.0f, 2.2f);
+        g.fillRect(box.getX() + 2.0f, box.getY() + 2.0f, box.getWidth() - 4.0f, 2.0f);
         break;
     }
     case TransportIcon::Groove:
@@ -947,12 +958,20 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
     addAndMakeVisible(countInButton_);
 
     // Position display
-    positionLabel_.setFont(Typography::bold(17.0f));
+    positionLabel_.setFont(Typography::bold(19.0f));
     positionLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffedf2f7));
     positionLabel_.setJustificationType(juce::Justification::centred);
     positionLabel_.setText("1 : 1 : 000", juce::dontSendNotification);
     positionLabel_.setInterceptsMouseClicks(false, false);
     addAndMakeVisible(positionLabel_);
+
+    // Dock / Detach Transport Bar button
+    dockButton_.onClick = [this]() {
+        const auto screenPt = dockButton_.getScreenBounds().getBottomLeft();
+        showDockMenu(screenPt);
+    };
+    dockButton_.onRightClick = [this](juce::Point<int> pt) { showDockMenu(pt); };
+    addAndMakeVisible(dockButton_);
 
     // Mode button retired in favor of inline BARS/TIME chip inside the unified LCD
     modeButton_.setVisible(false);
@@ -1252,8 +1271,36 @@ void TransportBar::showButtonMidiLearnMenu(MidiRemoteAction action, juce::Point<
                     });
 }
 
+void TransportBar::showDockMenu(juce::Point<int> screenPos)
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Dock at Bottom", true, dockMode_ == DockMode::Bottom);
+    menu.addItem(2, "Dock Below Top Toolbar", true, dockMode_ == DockMode::TopBelowToolbar);
+    menu.addSeparator();
+    menu.addItem(3, "Detach to Floating Window", true, dockMode_ == DockMode::Floating);
+
+    juce::Component::SafePointer<TransportBar> safeThis(this);
+    menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetScreenArea({screenPos.x, screenPos.y, 1, 1}),
+                       [safeThis](int res) {
+                           if (safeThis == nullptr || !safeThis->onDockModeRequested_)
+                               return;
+                           if (res == 1)
+                               safeThis->onDockModeRequested_(DockMode::Bottom);
+                           else if (res == 2)
+                               safeThis->onDockModeRequested_(DockMode::TopBelowToolbar);
+                           else if (res == 3)
+                               safeThis->onDockModeRequested_(DockMode::Floating);
+                       });
+}
+
 void TransportBar::mouseDown(const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu())
+    {
+        showDockMenu(e.getScreenPosition());
+        return;
+    }
+
     if (modeChipRect_.contains(e.getPosition()))
     {
         showSeconds_ = !showSeconds_;
@@ -1462,50 +1509,58 @@ void TransportBar::paint(juce::Graphics& g)
     }
 
     // ------------------------------------------------------------------
-    // Zone 3 (Right): Click Capsule (Metronome + Pre-count)
+    // Zone 3 (Right): Click Capsule (Metronome + Pre-count) & Dock Button
     // ------------------------------------------------------------------
     if (!clickPillRect_.isEmpty())
         drawMetallicCapsule(clickPillRect_);
+    if (!dockPillRect_.isEmpty())
+        drawMetallicCapsule(dockPillRect_);
 }
 
 void TransportBar::resized()
 {
     constexpr int barY = 7;
-    constexpr int barH = 34;
+    const int barH = std::max(34, getHeight() - barY * 2);
     constexpr int kMargin = 12;
     const int w = getWidth();
 
     // Zone 1 (Left): Musical Context Pill (BPM | 4/4 | Key | Swing)
-    constexpr int kBpmW = 54;
-    constexpr int kTimeSigW = 34;
-    constexpr int kKeyW = 76;
-    constexpr int kSwingW = 52;
+    constexpr int kBpmW = 56;
+    constexpr int kTimeSigW = 36;
+    constexpr int kKeyW = 78;
+    constexpr int kSwingW = 54;
     constexpr int kMusicW = kBpmW + 1 + kTimeSigW + 1 + kKeyW + 1 + kSwingW + 6;
     musicPillRect_ = {kMargin, barY, kMusicW, barH};
 
     int mx = musicPillRect_.getX() + 3;
     bpmSlotRect_ = {mx, barY, kBpmW, barH};
     if (tempoLabel_ != nullptr)
-        tempoLabel_->setBounds(mx, barY + 12, kBpmW, barH - 13);
+        tempoLabel_->setBounds(mx, barY + 14, kBpmW, barH - 16);
     mx += kBpmW + 1;
 
     timeSigButton_.setBounds(mx, barY + 1, kTimeSigW, barH - 2);
     mx += kTimeSigW + 1;
 
-    keyCombo_.setBounds(mx, barY + 3, kKeyW, barH - 6);
+    keyCombo_.setBounds(mx, barY + 5, kKeyW, barH - 10);
     mx += kKeyW + 1;
 
     swingSlotRect_ = {mx, barY, kSwingW, barH};
     if (swingLabel_ != nullptr)
-        swingLabel_->setBounds(mx, barY + 12, kSwingW, barH - 13);
+        swingLabel_->setBounds(mx, barY + 14, kSwingW, barH - 16);
 
-    // Zone 3 (Right): Click Capsule (Metronome | Pre-count) + Compact Status LCD
+    // Zone 3 (Right): Click Capsule (Metronome | Pre-count) + Compact Status LCD + Dock/Detach button
+    constexpr int kDockW = 32;
     constexpr int kPerfW = 96;
-    constexpr int kClickBtnW = 36;
+    constexpr int kClickBtnW = 42;
     constexpr int kClickPillW = kClickBtnW * 2 + 2;
     constexpr int kRightGap = 8;
 
-    const int perfX = std::max(kMargin, w - kMargin - kPerfW);
+    const int dockX = std::max(kMargin, w - kMargin - kDockW);
+    dockPillRect_ = {dockX, barY, kDockW, barH};
+    dockButton_.setBounds(dockX + 1, barY + 1, kDockW - 2, barH - 2);
+    dockButton_.setBorderSides(false, false);
+
+    const int perfX = dockX - kRightGap - kPerfW;
     if (performanceIndicator_ != nullptr)
         performanceIndicator_->setBounds(perfX, barY, kPerfW, barH);
 
@@ -1516,12 +1571,12 @@ void TransportBar::resized()
     countInButton_.setBounds(clickX + 1 + kClickBtnW, barY + 1, kClickBtnW, barH - 2);
     countInButton_.setBorderSides(false, false);
 
-    // Zone 2 (Center): 5-Button Transport Capsule + Unified Position/Loop LCD
-    constexpr int kTransBtnW = 36;
-    constexpr int kPlayBtnW = 40;
+    // Zone 2 (Center): 5-Button Transport Capsule (generous hit targets) + Unified Position/Loop LCD
+    constexpr int kTransBtnW = 48;
+    constexpr int kPlayBtnW = 58;
     constexpr int kTransPillW = kTransBtnW * 4 + kPlayBtnW + 2;
-    constexpr int kLcdGap = 10;
-    constexpr int kLcdW = 240;
+    constexpr int kLcdGap = 12;
+    constexpr int kLcdW = 256;
     constexpr int kCenterTotalW = kTransPillW + kLcdGap + kLcdW;
 
     const int minCenterX = musicPillRect_.getRight() + 12;
@@ -1552,9 +1607,9 @@ void TransportBar::resized()
 
     const int lcdX = transportPillRect_.getRight() + kLcdGap;
     lcdRect_ = {lcdX, barY, kLcdW, barH};
-    positionLabel_.setBounds(lcdX + 4, barY + 1, 128, barH - 2);
-    modeChipRect_ = {lcdX + 132, barY, 38, barH};
-    loopRangeRect_ = {lcdX + 174, barY, kLcdW - 174, barH};
+    positionLabel_.setBounds(lcdX + 4, barY + 1, 138, barH - 2);
+    modeChipRect_ = {lcdX + 144, barY, 40, barH};
+    loopRangeRect_ = {lcdX + 186, barY, kLcdW - 186, barH};
 
     // Retired standalone controls kept hidden
     modeButton_.setVisible(false);

@@ -114,14 +114,10 @@ public:
     void setRightDockWidth(int w);
     int trackHeaderWidth() const noexcept { return trackHeaderWidth_; }
     void setTrackHeaderWidth(int w);
+    void setTopDockedTransportBar(juce::Component* bar, int height);
     static constexpr int kRasterOffComboId = 100;
-    int rasterSteps() const noexcept
-    {
-        const int id = rasterCombo_.getSelectedId();
-        if (id == kRasterOffComboId)
-            return 0;
-        return id > 0 ? id : 2;
-    }
+    static constexpr std::array<int, 7> kRasterOptions = {0, 32, 16, 8, 4, 2, 1};
+    int rasterSteps() const noexcept { return currentRasterSteps_; }
     void setRasterSteps(int steps);
     double waveformScale() const noexcept { return waveScaleSlider_.getValue(); }
     void setWaveformScale(double scale);
@@ -273,7 +269,8 @@ private:
     std::unique_ptr<EdgeDockOpenButton> bottomDockOpenBtn_;
 
     juce::Label rasterLabel_{"Raster:", "Grid:"};
-    juce::ComboBox rasterCombo_;
+    std::array<juce::TextButton, 7> rasterButtons_;
+    int currentRasterSteps_ = 2;
 
     IconButton addTrackButton_{"AddTrack", IconButton::Icon::Plus, "Track"};
     bool highlightAddTrackBtn_ = false;
@@ -341,6 +338,8 @@ private:
     std::function<void()> onToggleVirtualKeyboard_;
     std::function<void()> onDockStateChanged_;
     std::unique_ptr<BottomDockPanel> dockPanel_;
+    juce::Component* topDockedTransportBar_ = nullptr;
+    int topDockedTransportH_ = 0;
     std::unique_ptr<ResizeSplitter> leftDockSplitter_;
     std::unique_ptr<ResizeSplitter> rightDockSplitter_;
     std::unique_ptr<ResizeSplitter> headerSplitter_;
