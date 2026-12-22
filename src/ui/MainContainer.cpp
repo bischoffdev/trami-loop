@@ -25,7 +25,7 @@ public:
         setUsingNativeTitleBar(true);
         setAlwaysOnTop(true);
         setResizable(true, false);
-        setResizeLimits(960, TransportBar::kHeight, 2600, TransportBar::kHeight);
+        setResizeLimits(1060, TransportBar::kHeight, 2600, TransportBar::kHeight + 80);
         setWantsKeyboardFocus(false);
     }
 
@@ -1253,7 +1253,7 @@ void MainContainer::showAboutDialog()
             populateFormattedChangelog();
             addAndMakeVisible(changelogEditor_);
 
-            setSize(580, 560);
+            setSize(640, 600);
         }
 
         void paint(juce::Graphics& g) override
@@ -1346,10 +1346,10 @@ void MainContainer::showAboutDialog()
             juce::StringArray lines;
             lines.addLines(raw);
 
-            const auto verFont = Typography::bold(13.5f);
-            const auto secFont = Typography::bold(11.5f);
-            const auto bodyFont = Typography::small(false);
-            const auto boldBodyFont = Typography::small(true);
+            const auto verFont = Typography::bold(16.0f);
+            const auto secFont = Typography::bold(13.5f);
+            const auto bodyFont = Typography::regular(13.0f);
+            const auto boldBodyFont = Typography::bold(13.0f);
 
             bool seenFirstVersion = false;
             for (const auto& rawLine : lines)
@@ -1443,9 +1443,11 @@ void retoneComponentColours(juce::Component& c)
         if (name.startsWith("jcclr_"))
         {
             const auto argb = static_cast<juce::uint32>(static_cast<int>(props.getValueAt(i)));
-            props.set(name, static_cast<int>(Palette::tone(juce::Colour(argb)).getARGB()));
+            props.set(name, static_cast<int>(Palette::invertLightness(juce::Colour(argb)).getARGB()));
         }
     }
+    if (auto* ed = dynamic_cast<juce::TextEditor*>(&c))
+        ed->applyColourToAllText(ed->findColour(juce::TextEditor::textColourId), true);
     for (auto* child : c.getChildren())
         retoneComponentColours(*child);
 }
@@ -1519,8 +1521,13 @@ void MainContainer::setLightTheme(bool light)
         if (auto* top = desktop.getComponent(i))
             retoneComponentColours(*top);
     for (int i = 0; i < desktop.getNumComponents(); ++i)
+    {
         if (auto* top = desktop.getComponent(i))
+        {
             top->sendLookAndFeelChange();
+            top->repaint();
+        }
+    }
 
     auto prefs = LayoutManager::loadPreferences();
     prefs.lightTheme = light;
@@ -4548,14 +4555,15 @@ void MainContainer::setTransportDockMode(TransportBar::DockMode mode,
             bounds = {fx, fy, fw, TransportBar::kHeight + 28};
         }
 
-        // Clamp to available display area
+        // Clamp to available display area; leave resize maxHeight generous so macOS native titlebar isn't clipped
         const auto area = juce::Desktop::getInstance().getDisplays().getTotalBounds(true);
-        const int clampedW = std::clamp(bounds.getWidth(), 960, std::max(960, area.getWidth()));
+        const int clampedW = std::clamp(bounds.getWidth(), 1080, std::max(1080, area.getWidth()));
         const int clampedX = std::clamp(bounds.getX(), area.getX(), std::max(area.getX(), area.getRight() - clampedW));
-        const int clampedY = std::clamp(bounds.getY(), area.getY(), std::max(area.getY(), area.getBottom() - 80));
-        floatingTransportWindow_->setBounds(clampedX, clampedY, clampedW, bounds.getHeight());
+        const int clampedY = std::clamp(bounds.getY(), area.getY(), std::max(area.getY(), area.getBottom() - 120));
+        floatingTransportWindow_->setTopLeftPosition(clampedX, clampedY);
         floatingTransportWindow_->setContentComponentSize(clampedW, TransportBar::kHeight);
         floatingTransportWindow_->setVisible(true);
+        floatingTransportWindow_->setContentComponentSize(clampedW, TransportBar::kHeight);
         floatingTransportWindow_->toFront(true);
     }
 

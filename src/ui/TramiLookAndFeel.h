@@ -32,13 +32,10 @@ enum class Theme
 inline Theme currentTheme = Theme::Dark;
 inline bool isLight() noexcept { return currentTheme == Theme::Light; }
 
-/// Maps a colour designed for the dark theme into the active theme. Dark: unchanged.
-/// Light: perceptually inverts lightness (HSL) while keeping hue/saturation/alpha, so dark
-/// panels become light panels and light text becomes dark text.
-inline juce::Colour tone(juce::Colour c) noexcept
+/// Perceptually inverts lightness (HSL) while keeping hue/saturation/alpha.
+/// Self-inverse: calling twice restores the original colour.
+inline juce::Colour invertLightness(juce::Colour c) noexcept
 {
-    if (!isLight())
-        return c;
     const float r = c.getFloatRed(), g = c.getFloatGreen(), b = c.getFloatBlue();
     const float mx = std::max({r, g, b}), mn = std::min({r, g, b});
     const float l = (mx + mn) * 0.5f;
@@ -58,6 +55,14 @@ inline juce::Colour tone(juce::Colour c) noexcept
             h += 1.0f;
     }
     return juce::Colour::fromHSL(h, std::min(1.0f, s), 1.0f - l, c.getFloatAlpha());
+}
+
+/// Maps a colour designed for the dark theme into the active theme. Dark: unchanged.
+/// Light: perceptually inverts lightness (HSL) while keeping hue/saturation/alpha, so dark
+/// panels become light panels and light text becomes dark text.
+inline juce::Colour tone(juce::Colour c) noexcept
+{
+    return isLight() ? invertLightness(c) : c;
 }
 inline juce::Colour tone(std::uint32_t argb) noexcept { return tone(juce::Colour(argb)); }
 
