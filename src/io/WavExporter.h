@@ -47,6 +47,11 @@ struct ExportOptions
     int loopStartStep = 0;
     int loopEndStep = 0;
     ExportMode mode = ExportMode::MasterMix;
+
+    // Optional output metadata tags (ID3v2 for MP3, Vorbis/FLAC/RIFF tags for other formats)
+    std::string title;
+    std::string artist;
+    std::string album;
 };
 
 class WavExporter

@@ -530,3 +530,58 @@ TEST_CASE("ProjectSerializer writes named .trami files, loads legacy project.tra
 
     std::filesystem::remove_all(baseTmp);
 }
+
+TEST_CASE("ProjectSerializer exports and imports self-contained portable .trami-zip archives")
+{
+    constexpr double rate = 44100.0;
+    const auto baseTmp = std::filesystem::temp_directory_path() / "trami_test_portable_zip";
+    std::filesystem::remove_all(baseTmp);
+    std::filesystem::create_directories(baseTmp / "ext");
+
+    // Create an external sample file outside the project
+    const auto extWav = baseTmp / "ext" / "ExternalKick.wav";
+    {
+        Song seed;
+        Sample s;
+        s.name = "ExternalKick";
+        s.fileName = "ExternalKick.wav";
+        s.durationSeconds = 0.4;
+        const auto id = seed.addSample(s);
+        StretchCache seedCache;
+        seedCache.setRawAudio(id, std::make_shared<const AudioData>(synth::kick(rate)));
+        REQUIRE(ProjectSerializer::saveProject(seed, seedCache, baseTmp / "seed"));
+        std::filesystem::copy_file(baseTmp / "seed" / "samples" / "ExternalKick.wav", extWav);
+    }
+
+    SampleImporter importer;
+    auto imp = importer.importFile(extWav, rate, SampleKind::OneShot, 1);
+    REQUIRE(imp.has_value());
+    REQUIRE_FALSE(imp->sample.sourcePath.empty());
+
+    Song song;
+    song.setBpm(132.0);
+    StretchCache cache;
+    const auto sid = song.addSample(imp->sample);
+    cache.setRawAudio(sid, std::make_shared<const AudioData>(std::move(imp->audio)));
+    const auto pat = song.addPattern("PortableSong", 2);
+    song.placeClip(pat, 0, sid, 0);
+
+    const auto zipPath = baseTmp / "SharedMix.trami-zip";
+    REQUIRE(ProjectSerializer::exportPortableArchive(song, cache, zipPath));
+    REQUIRE(std::filesystem::exists(zipPath));
+
+    // Delete the original external sample to prove the archive is 100% self-contained
+    std::filesystem::remove(extWav);
+    REQUIRE_FALSE(std::filesystem::exists(extWav));
+
+    StretchCache loadCache;
+    const auto extractDir = baseTmp / "extracted";
+    auto result = ProjectSerializer::importPortableArchive(zipPath, extractDir, loadCache, importer, rate);
+    REQUIRE(result.has_value());
+    REQUIRE(result->song.bpm() == Catch::Approx(132.0));
+    REQUIRE(result->song.samples().size() == 1);
+    REQUIRE_FALSE(result->song.samples().front().missing);
+    REQUIRE(loadCache.getRawAudio(result->song.samples().front().id) != nullptr);
+
+    std::filesystem::remove_all(baseTmp);
+}

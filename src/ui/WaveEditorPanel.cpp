@@ -738,9 +738,55 @@ bool WaveEditorPanel::keyPressed(const juce::KeyPress& key)
         applySampleDelete();
         return true;
     }
-    if (key.isKeyCode(juce::KeyPress::spaceKey) && key.getModifiers().isShiftDown())
+    const auto mods = key.getModifiers();
+    const bool isCmdOrCtrl = mods.isCommandDown() || mods.isCtrlDown();
+
+    if (key.isKeyCode(juce::KeyPress::spaceKey) && mods.isShiftDown())
     {
         togglePreview();
+        return true;
+    }
+    if (key == juce::KeyPress::escapeKey)
+    {
+        if (isPreviewing_)
+            stopPreview();
+        if (hasSelection())
+        {
+            selStartNorm_ = 0.0;
+            selEndNorm_ = 0.0;
+            syncControlsFromModel();
+            repaint(waveformRect_);
+        }
+        return true;
+    }
+    if (isCmdOrCtrl && key.isKeyCode('A'))
+    {
+        selStartNorm_ = 0.0;
+        selEndNorm_ = 1.0;
+        syncControlsFromModel();
+        repaint(waveformRect_);
+        return true;
+    }
+    if (!isCmdOrCtrl && (key.isKeyCode('L') || key.getTextCharacter() == 'l' || key.getTextCharacter() == 'L'))
+    {
+        if (loopBtn_ != nullptr)
+            loopBtn_->triggerClick();
+        return true;
+    }
+    if (!isCmdOrCtrl && (key.getTextCharacter() == '+' || key.getTextCharacter() == '=' ||
+                         key.getKeyCode() == juce::KeyPress::numberPadAdd))
+    {
+        setZoom(zoom_ * 1.5);
+        return true;
+    }
+    if (!isCmdOrCtrl && (key.getTextCharacter() == '-' || key.getKeyCode() == juce::KeyPress::numberPadSubtract))
+    {
+        setZoom(zoom_ / 1.5);
+        return true;
+    }
+    if (!isCmdOrCtrl && key.getTextCharacter() == '0')
+    {
+        setZoom(1.0);
         return true;
     }
     return false;
@@ -1460,7 +1506,7 @@ void WaveEditorPanel::makeSelectedClipUnique()
 
 void WaveEditorPanel::setZoom(double newZoom, double anchorNorm)
 {
-    const double clampedZoom = std::clamp(newZoom, 1.0, 16.0);
+    const double clampedZoom = std::clamp(newZoom, 1.0, 64.0);
     const double oldVis = 1.0 / zoom_;
     const double newVis = 1.0 / clampedZoom;
 
@@ -1477,7 +1523,7 @@ void WaveEditorPanel::setZoom(double newZoom, double anchorNorm)
 
 void WaveEditorPanel::syncZoomCorner()
 {
-    const float tx = std::clamp(static_cast<float>(std::log2(std::clamp(zoom_, 1.0, 16.0)) / 4.0), 0.0f, 1.0f);
+    const float tx = std::clamp(static_cast<float>(std::log2(std::clamp(zoom_, 1.0, 64.0)) / 6.0), 0.0f, 1.0f);
     const float logMinZ = std::log2(StudioOneZoomCorner::kMinZoomX);
     const float logMaxZ = std::log2(StudioOneZoomCorner::kMaxZoomX);
     const float zx = std::pow(2.0f, logMinZ + tx * (logMaxZ - logMinZ));
@@ -1796,7 +1842,7 @@ void WaveEditorPanel::mouseDown(const juce::MouseEvent& e)
     const int idx = hitTestMarker(e.getPosition());
     if (e.mods.isRightButtonDown())
     {
-        if (idx >= 0)
+        if (scope_ != Scope::ExplorerFile && idx >= 0)
         {
             if (Sample* s = song_.findSample(sampleId_))
             {
@@ -2166,7 +2212,7 @@ void WaveEditorPanel::mouseUp(const juce::MouseEvent& e)
 
 void WaveEditorPanel::mouseDoubleClick(const juce::MouseEvent& e)
 {
-    if (!waveformRect_.contains(e.getPosition()))
+    if (scope_ == Scope::ExplorerFile || !waveformRect_.contains(e.getPosition()))
         return;
 
     Sample* s = song_.findSample(sampleId_);

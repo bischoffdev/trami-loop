@@ -314,9 +314,40 @@ public:
             return;
         }
 
-        // "+ FX" row -> launch searchable Effect Picker popover right here!
+        // "+ FX" / "+N / + FX" row: if overflow slots are hidden, offer quick access to them + Insert FX
         if (slotIdx == shownSlots)
-            openAddFxPopover(localAreaToGlobal(juce::Rectangle<int>(2, row * kRowH + 2, getWidth() - 4, kRowH)));
+        {
+            const auto anchor = localAreaToGlobal(juce::Rectangle<int>(2, row * kRowH + 2, getWidth() - 4, kRowH));
+            if (chain != nullptr && numSlots > shownSlots)
+            {
+                juce::PopupMenu m;
+                m.addSectionHeader("Hidden FX Slots");
+                for (int s = shownSlots; s < numSlots; ++s)
+                {
+                    const auto& sl = (*chain)[static_cast<std::size_t>(s)];
+                    const juce::String lbl = juce::String::fromUTF8(sl.name.c_str()) + (sl.bypassed ? " (Bypassed)" : "");
+                    m.addItem(100 + s, lbl);
+                }
+                m.addSeparator();
+                m.addItem(1, "+ Insert FX...");
+                juce::Component::SafePointer<InsertRackView> safeThis(this);
+                m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchor),
+                                [safeThis, anchor](int res) {
+                                    if (safeThis == nullptr)
+                                        return;
+                                    if (res == 1)
+                                        safeThis->openAddFxPopover(anchor);
+                                    else if (res >= 100)
+                                        safeThis->owner_.engine_.pluginHost().openPluginEditor(
+                                            safeThis->kind_, static_cast<std::uint32_t>(safeThis->targetIndex_),
+                                            res - 100, true);
+                                });
+            }
+            else
+            {
+                openAddFxPopover(anchor);
+            }
+        }
     }
 
 private:
@@ -1090,6 +1121,7 @@ public:
 
             m.addSeparator();
             m.addItem(2, "Open Track FX");
+            m.addItem(3, "Rename Track...");
 
             m.showMenuAsync(
                 juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
@@ -1104,6 +1136,30 @@ public:
                         owner_.onRouteTracksToBus(targets, res - 101);
                     else if (res == 2 && owner_.onTrackFxClicked)
                         owner_.onTrackFxClicked(trackIndex_);
+                    else if (res == 3)
+                    {
+                        auto* aw = new juce::AlertWindow("Rename Track", "Enter new track name:",
+                                                         juce::MessageBoxIconType::NoIcon);
+                        aw->addTextEditor("name", trackName_, "Name:");
+                        aw->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
+                        aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+                        juce::Component::SafePointer<ChannelStrip> safeThis(this);
+                        aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, aw](int r) {
+                            if (r == 1 && safeThis != nullptr)
+                            {
+                                const juce::String newName = aw->getTextEditorContents("name").trim();
+                                if (newName.isNotEmpty())
+                                {
+                                    safeThis->owner_.song_.renamePatternTrack(
+                                        safeThis->owner_.patternId_, safeThis->trackIndex_, newName.toStdString());
+                                    safeThis->syncFromModel();
+                                    if (safeThis->owner_.onTrackMixChanged)
+                                        safeThis->owner_.onTrackMixChanged(safeThis->trackIndex_);
+                                }
+                            }
+                            delete aw;
+                        }), true);
+                    }
                 });
             return;
         }
@@ -1483,6 +1539,31 @@ public:
         panLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
         panLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
         panLabel_.setJustificationType(juce::Justification::centred);
+        panLabel_.setEditable(true, true, false);
+        panLabel_.setMouseCursor(juce::MouseCursor::IBeamCursor);
+        panLabel_.setTooltip("Click to type bus pan (e.g. L50, C, R50, -0.5, 0.5)");
+        panLabel_.onEditorShow = [this]()
+        {
+            if (auto* ed = panLabel_.getCurrentTextEditor())
+                ed->selectAll();
+        };
+        panLabel_.onTextChange = [this]()
+        {
+            const juce::String t = panLabel_.getText().trim().toUpperCase();
+            float pan = static_cast<float>(panSlider_.getValue());
+            if (t == "C" || t == "CENTER" || t == "0")
+                pan = 0.0f;
+            else if (t.startsWith("L"))
+                pan = -std::clamp(t.substring(1).getFloatValue() / 100.0f, 0.0f, 1.0f);
+            else if (t.startsWith("R"))
+                pan = std::clamp(t.substring(1).getFloatValue() / 100.0f, 0.0f, 1.0f);
+            else
+            {
+                const float v = t.getFloatValue();
+                pan = (std::abs(v) > 1.0f) ? std::clamp(v / 100.0f, -1.0f, 1.0f) : std::clamp(v, -1.0f, 1.0f);
+            }
+            panSlider_.setValue(pan, juce::sendNotificationSync);
+        };
         addAndMakeVisible(panLabel_);
 
         fader_.setSliderStyle(juce::Slider::LinearVertical);
@@ -1514,6 +1595,27 @@ public:
         volLabel_.setColour(juce::Label::outlineColourId, Palette::tone(0xff32323c));
         volLabel_.setColour(juce::Label::textColourId, Palette::tone(0xffd8d8e4));
         volLabel_.setJustificationType(juce::Justification::centred);
+        volLabel_.setEditable(true, true, false);
+        volLabel_.setMouseCursor(juce::MouseCursor::IBeamCursor);
+        volLabel_.setTooltip("Click to type bus volume in dB (e.g. -6.0, 0, +3)");
+        volLabel_.onEditorShow = [this]()
+        {
+            if (auto* ed = volLabel_.getCurrentTextEditor())
+                ed->selectAll();
+        };
+        volLabel_.onTextChange = [this]()
+        {
+            const juce::String t = volLabel_.getText().trim().toLowerCase();
+            float gain = 1.0f;
+            if (t.contains("inf") || t == "mute")
+                gain = 0.0f;
+            else
+            {
+                const float db = t.replace("db", "").trim().getFloatValue();
+                gain = std::clamp(std::pow(10.0f, db / 20.0f), 0.0f, 2.0f);
+            }
+            fader_.setValue(gain, juce::sendNotificationSync);
+        };
         addAndMakeVisible(volLabel_);
 
         syncFromModel();
@@ -1807,10 +1909,13 @@ public:
         if (nextL < 0.001f) nextL = 0.0f;
         if (nextR < 0.001f) nextR = 0.0f;
         const bool nextClip = clipped;
-        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f || nextClip != clipped_)
+        const float nextLufs = owner_.engine_.sequencer().outputLevels().lufs;
+        if (std::abs(nextL - peakL_) > 1e-5f || std::abs(nextR - peakR_) > 1e-5f ||
+            std::abs(nextLufs - lufs_) > 0.15f || nextClip != clipped_)
         {
             peakL_ = nextL;
             peakR_ = nextR;
+            lufs_ = nextLufs;
             clipped_ = nextClip;
             repaint();
         }
@@ -1908,6 +2013,26 @@ public:
             g.drawText("CLIP", clipRect_.toNearestInt(), juce::Justification::centred, false);
         }
 
+        // Momentary LUFS loudness readout (streaming/podcast target reference)
+        if (!lufsRect_.isEmpty())
+        {
+            g.setColour(Palette::tone(0xff141418));
+            g.fillRoundedRectangle(lufsRect_, 2.0f);
+            g.setColour(Palette::tone(0xff2d2d36));
+            g.drawRoundedRectangle(lufsRect_, 2.0f, 0.8f);
+
+            const bool silent = (lufs_ <= -69.0f);
+            const juce::Colour txtCol = silent
+                                            ? Palette::textDim.withAlpha(0.6f)
+                                            : (lufs_ > -9.0f ? juce::Colour(0xffef4444)
+                                                             : (lufs_ > -13.5f ? juce::Colour(0xfff59e0b)
+                                                                               : juce::Colour(0xff34d399)));
+            g.setColour(txtCol);
+            g.setFont(Typography::micro(true));
+            const juce::String txt = silent ? "--.- LUFS" : (juce::String(lufs_, 1) + " LUFS");
+            g.drawText(txt, lufsRect_.toNearestInt(), juce::Justification::centred, false);
+        }
+
         if (!meterRect_.isEmpty())
             drawVerticalStereoMeter(g, meterRect_, peakL_, peakR_);
     }
@@ -1931,6 +2056,8 @@ public:
         area.removeFromTop(4);
 
         clipRect_ = area.removeFromTop(14).toFloat();
+        area.removeFromTop(3);
+        lufsRect_ = area.removeFromTop(14).toFloat();
         area.removeFromTop(4);
 
         volLabel_.setBounds(area.removeFromBottom(17));
@@ -1952,9 +2079,11 @@ private:
     juce::Label volLabel_;
 
     juce::Rectangle<float> clipRect_;
+    juce::Rectangle<float> lufsRect_;
     juce::Rectangle<float> meterRect_;
     float peakL_ = 0.0f;
     float peakR_ = 0.0f;
+    float lufs_ = -70.0f;
     bool clipped_ = false;
 };
 

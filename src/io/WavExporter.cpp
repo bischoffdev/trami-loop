@@ -46,7 +46,8 @@ public:
         close();
     }
 
-    bool open(const juce::File& jFile, double sampleRate, int bitrateKbps)
+    bool open(const juce::File& jFile, double sampleRate, int bitrateKbps,
+              const std::string& title = {}, const std::string& artist = {}, const std::string& album = {})
     {
         jFile.deleteFile();
         stream_ = std::make_unique<juce::FileOutputStream>(jFile);
@@ -73,6 +74,15 @@ public:
         lame_set_VBR(lame_, vbr_off);
         lame_set_brate(lame_, std::clamp(bitrateKbps, 64, 320));
         lame_set_quality(lame_, 2); // High quality psychoacoustic model
+
+        if (!title.empty() || !artist.empty() || !album.empty())
+        {
+            id3tag_init(lame_);
+            id3tag_v2_only(lame_);
+            if (!title.empty())  id3tag_set_title(lame_, title.c_str());
+            if (!artist.empty()) id3tag_set_artist(lame_, artist.c_str());
+            if (!album.empty())  id3tag_set_album(lame_, album.c_str());
+        }
 
         if (lame_init_params(lame_) < 0)
         {
@@ -137,9 +147,30 @@ std::unique_ptr<juce::AudioFormatWriter> createWriterForFormat(const ExportOptio
     if (auto* fos = dynamic_cast<juce::FileOutputStream*>(stream.get()); fos == nullptr || !fos->openedOk())
         return nullptr;
 
+    std::unordered_map<juce::String, juce::String> meta;
+    if (!options.title.empty())
+    {
+        const auto t = juce::String::fromUTF8(options.title.c_str());
+        meta["INAM"] = t;
+        meta["TITLE"] = t;
+    }
+    if (!options.artist.empty())
+    {
+        const auto a = juce::String::fromUTF8(options.artist.c_str());
+        meta["IART"] = a;
+        meta["ARTIST"] = a;
+    }
+    if (!options.album.empty())
+    {
+        const auto al = juce::String::fromUTF8(options.album.c_str());
+        meta["IPRD"] = al;
+        meta["ALBUM"] = al;
+    }
+
     auto writerOpts = juce::AudioFormatWriterOptions{}
                           .withSampleRate(options.sampleRate)
-                          .withNumChannels(2);
+                          .withNumChannels(2)
+                          .withMetadataValues(meta);
 
     switch (options.format)
     {
@@ -222,7 +253,8 @@ bool renderSongToFile(const Song& songToRender, const SampleBank& bank, StretchC
     if (options.format == ExportFormat::Mp3)
     {
         mp3Writer = std::make_unique<Mp3FileWriter>();
-        if (!mp3Writer->open(jFile, options.sampleRate, options.mp3BitrateKbps))
+        if (!mp3Writer->open(jFile, options.sampleRate, options.mp3BitrateKbps,
+                             options.title, options.artist, options.album))
             return false;
     }
     else

@@ -20,6 +20,9 @@ public:
 
     void closeButtonPressed() override;
     void focusKeyboard();
+    void releaseAllNotes();
+    void setOnUnhandledKey(std::function<bool(const juce::KeyPress&)> cb);
+    bool keyPressed(const juce::KeyPress& key) override;
 
     /// Adjusts the virtual keyboard to target the newly selected MIDI track
     /// (updates live routing, channel, drum octave, and window title/status).
@@ -37,6 +40,7 @@ private:
     class ContentComponent;
     inline static VirtualMidiKeyboardWindow* activeInstance_ = nullptr;
     std::function<void()> onClose_;
+    std::function<bool(const juce::KeyPress&)> onUnhandledKey_;
     ContentComponent* content_ = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VirtualMidiKeyboardWindow)

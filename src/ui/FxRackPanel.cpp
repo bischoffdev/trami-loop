@@ -26,6 +26,14 @@ public:
         repaint();
     }
 
+    void addSelectedPlugin()
+    {
+        if (plugins_.empty() || !onAddPlugin)
+            return;
+        const int idx = (selectedIndex_ >= 0 && selectedIndex_ < static_cast<int>(plugins_.size())) ? selectedIndex_ : 0;
+        onAddPlugin(plugins_[static_cast<std::size_t>(idx)]);
+    }
+
     void setWidthHint(int width)
     {
         if (widthHint_ != width)
@@ -87,7 +95,9 @@ public:
             g.fillRoundedRectangle(fmtRect.toFloat(), 3.0f);
             g.setColour(Palette::textDim);
             g.setFont(Typography::micro(true));
-            const juce::String shortFmt = d.pluginFormatName.containsIgnoreCase("AudioUnit") ? "AU" : d.pluginFormatName;
+            const juce::String shortFmt = d.pluginFormatName.containsIgnoreCase("Built-in")
+                                              ? "STOCK"
+                                              : (d.pluginFormatName.containsIgnoreCase("AudioUnit") ? "AU" : d.pluginFormatName);
             g.drawText(shortFmt, fmtRect, juce::Justification::centred, false);
 
             // Name + manufacturer
@@ -228,8 +238,11 @@ public:
 
     void mouseUp(const juce::MouseEvent& e) override
     {
-        if (previewRect_.contains(e.position) && onEdit_)
+        if (e.getNumberOfClicks() == 1 && !e.mouseWasDraggedSinceMouseDown() &&
+            previewRect_.contains(e.position) && onEdit_)
+        {
             onEdit_();
+        }
     }
 
     void setSignalLevels(float inLevel, float outLevel) noexcept
@@ -244,8 +257,7 @@ public:
 
     void mouseDoubleClick(const juce::MouseEvent&) override
     {
-        if (onEdit_)
-            onEdit_();
+        // Handled cleanly on single-click in mouseUp so double-clicking never toggles UI 3 times
     }
 
     void paint(juce::Graphics& g) override
@@ -704,6 +716,12 @@ FxRackPanel::FxRackPanel(Song& song, AudioEngine& engine, PatternId patternId)
     searchBox_.setColour(juce::TextEditor::textColourId, Palette::text);
     searchBox_.setColour(juce::TextEditor::outlineColourId, Palette::gridLine);
     searchBox_.onTextChange = [this]() { applyPluginFilter(); };
+    searchBox_.onReturnKey = [this]()
+    {
+        if (browserList_ != nullptr)
+            browserList_->addSelectedPlugin();
+    };
+    searchBox_.onEscapeKey = [this]() { searchBox_.clear(); };
     addAndMakeVisible(searchBox_);
 
     browserList_ = std::make_unique<PluginBrowserList>();

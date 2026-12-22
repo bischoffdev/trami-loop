@@ -65,6 +65,23 @@ public:
     std::function<void(const juce::File&, juce::Point<int> screenPos)> onFileContextMenu;
     std::function<void(const juce::File&)> onFileDragStart;
 
+    std::function<void()> onGoUpRequested;
+
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (auto* vp = findParentComponentOfClass<juce::Viewport>())
+        {
+            const float delta = (std::abs(wheel.deltaX) > 0.001f) ? wheel.deltaX : wheel.deltaY;
+            const int stepPx = juce::roundToInt(-delta * 180.0f);
+            if (stepPx != 0)
+            {
+                vp->setViewPosition(std::max(0, vp->getViewPositionX() + stepPx), vp->getViewPositionY());
+                return;
+            }
+        }
+        juce::Component::mouseWheelMove(e, wheel);
+    }
+
     void setFiles(std::vector<juce::File> files, int folderCount = 0)
     {
         files_ = std::move(files);
@@ -213,6 +230,14 @@ public:
 
     bool keyPressed(const juce::KeyPress& key) override
     {
+        if (key == juce::KeyPress::backspaceKey ||
+            (key == juce::KeyPress::upKey && key.getModifiers().isAltDown()))
+        {
+            if (onGoUpRequested)
+                onGoUpRequested();
+            return true;
+        }
+
         if (files_.empty())
             return false;
 
@@ -236,6 +261,24 @@ public:
                 onFileDoubleClicked(chosen);
             }
             return true;
+        }
+        else if (!key.getModifiers().isCommandDown() && !key.getModifiers().isCtrlDown() &&
+                 !key.getModifiers().isAltDown() && key.getTextCharacter() >= 32)
+        {
+            // Type-ahead jump to next file/folder starting with typed character
+            const juce::String ch = juce::String::charToString(key.getTextCharacter()).toLowerCase();
+            const int startIdx = (selectedIndex_ >= 0) ? ((selectedIndex_ + 1) % count) : 0;
+            for (int offset = 0; offset < count; ++offset)
+            {
+                const int idx = (startIdx + offset) % count;
+                if (files_[static_cast<std::size_t>(idx)].getFileName().toLowerCase().startsWith(ch))
+                {
+                    next = idx;
+                    break;
+                }
+            }
+            if (next == selectedIndex_)
+                return false;
         }
         else
         {
@@ -618,6 +661,15 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
                         });
     };
     fileListView_->onFileDragStart = [this](const juce::File& file) { startSampleDrag(file); };
+    fileListView_->onGoUpRequested = [this]()
+    {
+        if (currentDirectory_.exists())
+        {
+            const auto parent = currentDirectory_.getParentDirectory();
+            if (parent.isDirectory() && parent != currentDirectory_)
+                selectDirectory(parent);
+        }
+    };
 
     fileListViewport_ = std::make_unique<juce::Viewport>();
     fileListViewport_->setViewedComponent(fileListView_.get(), false);
@@ -684,6 +736,10 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
         });
     };
     addAndMakeVisible(browseFolderButton_);
+
+    pinFolderButton_.setTooltip("Pin / unpin current folder as a Favorite in the folder tree");
+    pinFolderButton_.onClick = [this]() { togglePinCurrentFolder(); };
+    addAndMakeVisible(pinFolderButton_);
 
     pathLabel_.setFont(Typography::regular(11.0f));
     pathLabel_.setColour(juce::Label::textColourId, Palette::textDim);
@@ -767,6 +823,18 @@ SampleBrowserPanel::SampleBrowserPanel(Song& song, AudioEngine& engine, StretchC
         }
     };
     addAndMakeVisible(addOneShotButton_);
+
+    // Quick-filter search box for the current folder
+    searchBox_.setTextToShowWhenEmpty("Filter files...", Palette::textDim.withAlpha(0.55f));
+    searchBox_.setFont(Typography::small(false));
+    searchBox_.setColour(juce::TextEditor::backgroundColourId, Palette::tone(0xff14161a));
+    searchBox_.setColour(juce::TextEditor::outlineColourId, Palette::gridLine);
+    searchBox_.setColour(juce::TextEditor::focusedOutlineColourId, Palette::accent);
+    searchBox_.setColour(juce::TextEditor::textColourId, Palette::text);
+    searchBox_.setTooltip("Filter files & folders in the current directory (Esc to clear)");
+    searchBox_.onTextChange = [this]() { applyFileFilter(); };
+    searchBox_.onEscapeKey = [this]() { searchBox_.clear(); };
+    addAndMakeVisible(searchBox_);
 
     previewWorkerThread_ = std::thread([this]() { previewWorkerLoop(); });
     populateFilesForDirectory(root);
@@ -908,6 +976,17 @@ void SampleBrowserPanel::rebuildFolderTreeRoots()
                                           ? projectDirectory_.getFileName()
                                           : projectDirectory_.getFullPathName();
         folderTreeRoot_->addSubItem(new FolderTreeItem(*this, projectDirectory_, "Project (" + projName + ")"));
+    }
+
+    // User-pinned Favorite folders
+    for (const auto& favPath : favoriteFolders_)
+    {
+        const juce::File favDir(favPath);
+        if (favDir.isDirectory())
+        {
+            const juce::String favName = favDir.getFileName().isNotEmpty() ? favDir.getFileName() : favDir.getFullPathName();
+            folderTreeRoot_->addSubItem(new FolderTreeItem(*this, favDir, "* " + favName));
+        }
     }
 
     // Optional demo samples root
@@ -1071,6 +1150,7 @@ void SampleBrowserPanel::populateFilesForDirectory(juce::File dir)
 
     currentDirectory_ = dir;
     pathLabel_.setText(dir.getFullPathName(), juce::dontSendNotification);
+    updatePinButtonState();
 
     selectedFile_ = juce::File{};
     selectedAudio_.reset();
@@ -1138,8 +1218,9 @@ void SampleBrowserPanel::populateFilesForDirectory(juce::File dir)
             if (safeThis == nullptr || gen != safeThis->dirScanGeneration_.load(std::memory_order_acquire))
                 return;
 
-            safeThis->fileListView_->setFiles(std::move(combined), folderCount);
-            safeThis->fileListViewport_->setViewPosition(0, 0);
+            safeThis->allDirectoryFiles_ = std::move(combined);
+            safeThis->allDirectoryFolderCount_ = folderCount;
+            safeThis->applyFileFilter();
             juce::String summary;
             if (folderCount > 0 && audioCount > 0)
                 summary = juce::String(folderCount) + " folder" + (folderCount == 1 ? "" : "s") + ", " +
@@ -1669,6 +1750,64 @@ void SampleBrowserPanel::applyToolPreferences(const juce::String& dirPath, bool 
     resized();
 }
 
+void SampleBrowserPanel::setFavoriteFolders(const juce::StringArray& favs)
+{
+    favoriteFolders_ = favs;
+    rebuildFolderTreeRoots();
+    updatePinButtonState();
+}
+
+void SampleBrowserPanel::togglePinCurrentFolder()
+{
+    if (!currentDirectory_.isDirectory())
+        return;
+    const juce::String path = currentDirectory_.getFullPathName();
+    const int idx = favoriteFolders_.indexOf(path);
+    if (idx >= 0)
+        favoriteFolders_.remove(idx);
+    else
+        favoriteFolders_.add(path);
+    rebuildFolderTreeRoots();
+    updatePinButtonState();
+}
+
+void SampleBrowserPanel::updatePinButtonState()
+{
+    const bool pinned = currentDirectory_.isDirectory() &&
+                        favoriteFolders_.contains(currentDirectory_.getFullPathName());
+    pinFolderButton_.setButtonText(pinned ? "Pinned" : "Pin");
+    pinFolderButton_.setColour(juce::TextButton::buttonColourId,
+                               pinned ? Palette::accent.withAlpha(0.28f) : Palette::surface);
+    pinFolderButton_.setColour(juce::TextButton::textColourOffId,
+                               pinned ? Palette::accent : Palette::textDim);
+}
+
+void SampleBrowserPanel::applyFileFilter()
+{
+    const juce::String query = searchBox_.getText().trim().toLowerCase();
+    if (query.isEmpty())
+    {
+        fileListView_->setFiles(allDirectoryFiles_, allDirectoryFolderCount_);
+    }
+    else
+    {
+        std::vector<juce::File> filtered;
+        int filteredFolders = 0;
+        for (std::size_t i = 0; i < allDirectoryFiles_.size(); ++i)
+        {
+            const auto& f = allDirectoryFiles_[i];
+            if (f.getFileName().toLowerCase().contains(query))
+            {
+                filtered.push_back(f);
+                if (static_cast<int>(i) < allDirectoryFolderCount_)
+                    ++filteredFolders;
+            }
+        }
+        fileListView_->setFiles(std::move(filtered), filteredFolders);
+    }
+    fileListViewport_->setViewPosition(0, 0);
+}
+
 void SampleBrowserPanel::resized()
 {
     const bool narrow = (getWidth() < 460);
@@ -1738,12 +1877,26 @@ void SampleBrowserPanel::resized()
     upFolderButton_.setBounds(topBar.removeFromLeft(24));
     topBar.removeFromLeft(4);
     browseFolderButton_.setBounds(topBar.removeFromLeft(24));
+    topBar.removeFromLeft(4);
+    pinFolderButton_.setBounds(topBar.removeFromLeft(Typography::scaledPx(48)));
     topBar.removeFromLeft(8);
 
     addOneShotButton_.setBounds(topBar.removeFromRight(88));
     topBar.removeFromRight(4);
     addLoopButton_.setBounds(topBar.removeFromRight(68));
     topBar.removeFromRight(8);
+
+    const int searchW = std::clamp(topBar.getWidth() / 3, 110, 190);
+    if (topBar.getWidth() >= searchW + 60)
+    {
+        searchBox_.setVisible(true);
+        searchBox_.setBounds(topBar.removeFromRight(searchW).reduced(0, 1));
+        topBar.removeFromRight(6);
+    }
+    else
+    {
+        searchBox_.setVisible(false);
+    }
 
     pathLabel_.setBounds(topBar);
 

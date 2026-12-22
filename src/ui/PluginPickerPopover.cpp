@@ -388,7 +388,9 @@ void PluginPickerPopover::paintListBoxItem(int rowNumber, juce::Graphics& g, int
     }
 
     // Format badge on the right
-    const juce::String fmt = entry.desc.pluginFormatName.containsIgnoreCase("AudioUnit") ? "AU" : "VST3";
+    const juce::String fmt = entry.desc.pluginFormatName.containsIgnoreCase("Built-in")
+                                 ? "STOCK"
+                                 : (entry.desc.pluginFormatName.containsIgnoreCase("AudioUnit") ? "AU" : "VST3");
     const int badgeW = Typography::scaledPx(40);
     const int badgeH = Typography::scaledPx(18);
     const juce::Rectangle<float> badgeRect(static_cast<float>(width - badgeW - 8),

@@ -65,10 +65,18 @@ struct ToolPreferences
     bool pianoFold = false;
 
     juce::String explorerDirectory;
+    juce::StringArray explorerFavorites;
     bool explorerAutoPreview = true;
     bool explorerSyncPreview = true;
     float previewVolume = 0.85f;
     int explorerTreeWidth = 230;
+
+    int exportFormatId = 1;
+    int exportSampleRateId = 44100;
+    int exportQualityId = 24;
+    int exportModeId = 1;
+    int exportRangeId = 1;
+    juce::String exportOutputDir;
 
     juce::String skippedUpdateVersion;
 

@@ -133,7 +133,7 @@ bool isSupportedProjectPath(const std::filesystem::path& p)
         return !ProjectSerializer::resolveProjectFile(p).empty();
 
     const auto ext = juce::String::fromUTF8(p.extension().string().c_str()).toLowerCase();
-    return ext == ".trami" || ext == ".acd" || ext == ".acd-zip" || ext == ".acp" || ext == ".acp-zip";
+    return ext == ".trami" || ext == ".trami-zip" || ext == ".acd" || ext == ".acd-zip" || ext == ".acp" || ext == ".acp-zip";
 }
 
 std::filesystem::path pathFromJuceString(const juce::String& s)

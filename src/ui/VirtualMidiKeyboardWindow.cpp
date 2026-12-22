@@ -591,6 +591,11 @@ public:
 
     bool keyPressed(const juce::KeyPress& key) override
     {
+        // Let Cmd/Ctrl/Alt shortcuts (Cmd+S, Cmd+Z, Cmd+K, etc.) bubble to the main window
+        const auto mods = key.getModifiers();
+        if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+            return false;
+
         // Consume mapped keys & control keys so they don't trigger OS beep or bubble to main window
         const auto& spec = layoutSpecFor(layout_);
         const int code = std::toupper(key.getKeyCode());
@@ -598,8 +603,8 @@ public:
 
         if (code == spec.octDownKey || chChar == spec.octDownKey) { changeOctave(-1); return true; }
         if (code == spec.octUpKey   || chChar == spec.octUpKey)   { changeOctave(1);  return true; }
-        if (code == spec.velDownKey || chChar == spec.velDownKey) { changeVelocity(-15); return true; }
-        if (code == spec.velUpKey   || chChar == spec.velUpKey)   { changeVelocity(15);  return true; }
+        if (code == spec.velDownKey || chChar == spec.velDownKey) { changeVelocity(-10); return true; }
+        if (code == spec.velUpKey   || chChar == spec.velUpKey)   { changeVelocity(10);  return true; }
         if (key == juce::KeyPress::tabKey)
         {
             syncKeyboardState();
@@ -928,6 +933,29 @@ void VirtualMidiKeyboardWindow::focusKeyboard()
     toFront(true);
     if (content_ != nullptr)
         content_->grabKeyboardFocus();
+}
+
+void VirtualMidiKeyboardWindow::releaseAllNotes()
+{
+    if (content_ != nullptr)
+        content_->releaseAllNotes();
+}
+
+void VirtualMidiKeyboardWindow::setOnUnhandledKey(std::function<bool(const juce::KeyPress&)> cb)
+{
+    onUnhandledKey_ = std::move(cb);
+}
+
+bool VirtualMidiKeyboardWindow::keyPressed(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::escapeKey)
+    {
+        closeButtonPressed();
+        return true;
+    }
+    if (onUnhandledKey_ && onUnhandledKey_(key))
+        return true;
+    return juce::DocumentWindow::keyPressed(key);
 }
 
 void VirtualMidiKeyboardWindow::setTargetTrack(int trackIndex, const juce::String& trackName,

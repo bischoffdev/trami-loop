@@ -48,6 +48,10 @@ public:
     void showRecentProjectsPopup(juce::Rectangle<int> anchorScreenBounds);
     void openProjectFile(const std::filesystem::path& chosen);
     void showExportDialog();
+    void importMidiFileDialog();
+    void importMidiFile(const std::filesystem::path& path, int startStep = 0);
+    void exportMidiFileDialog();
+    void exportPortableArchiveDialog();
     void findMissingSamplesDialog();
     void collectAllAndSave();
     void showSettingsDialog();
@@ -114,6 +118,9 @@ private:
         kMenuFileSaveAs,
         kMenuFileRename,
         kMenuFileExport,
+        kMenuFileImportMidi,
+        kMenuFileExportMidi,
+        kMenuFileExportPortable,
         kMenuFileCollect,
         kMenuFileFindMissing,
         kMenuFileRecentBase = 1100,
@@ -146,8 +153,10 @@ private:
         kMenuSettingsFontSizeInc = 4111,
         kMenuSettingsFontSizeReset = 4112,
         kMenuHelpShortcuts = 5001,
-        kMenuHelpCheckUpdates = 5002,
-        kMenuHelpAbout = 5003
+        kMenuHelpDocs = 5002,
+        kMenuHelpReportBug = 5003,
+        kMenuHelpCheckUpdates = 5004,
+        kMenuHelpAbout = 5005
     };
 
     class UpdateBanner;

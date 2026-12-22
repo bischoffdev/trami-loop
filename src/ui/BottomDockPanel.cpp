@@ -1001,12 +1001,7 @@ BottomDockPanel::BottomDockPanel(Song& song, AudioEngine& engine, StretchCache& 
                     if (onRevealRequested)
                         onRevealRequested();
                 }
-                else if (activeTab_ == tab)
-                {
-                    if (onCollapseRequested)
-                        onCollapseRequested();
-                }
-                else
+                else if (activeTab_ != tab)
                 {
                     setActiveTab(tab);
                 }
@@ -2167,7 +2162,19 @@ void BottomDockPanel::resized()
 {
     auto topBar = juce::Rectangle<int>(0, 0, getWidth(), kTabBarHeight);
 
-    constexpr int kTabW = 84;
+    // Reserve right-side Collapse & Detach buttons first so tabs never overlap them at narrow widths
+    collapseButton_->setBounds(topBar.removeFromRight(26).reduced(2, 3));
+    detachButton_->setBounds(topBar.removeFromRight(26).reduced(2, 3));
+
+    int visibleTabs = 0;
+    for (int i = 0; i < kTabCount; ++i)
+    {
+        const auto zone = tabZone(static_cast<Tab>(i));
+        if (zone == DockZone::Bottom || zone == DockZone::Floating)
+            ++visibleTabs;
+    }
+    const int tabW = (visibleTabs > 0) ? std::min(84, std::max(44, topBar.getWidth() / visibleTabs)) : 84;
+
     for (int i = 0; i < kTabCount; ++i)
     {
         const auto tab = static_cast<Tab>(i);
@@ -2175,14 +2182,11 @@ void BottomDockPanel::resized()
         {
             const auto zone = tabZone(tab);
             if (zone == DockZone::Bottom || zone == DockZone::Floating)
-                btn->setBounds(topBar.removeFromLeft(kTabW));
+                btn->setBounds(topBar.removeFromLeft(tabW));
             else
                 btn->setBounds({});
         }
     }
-
-    collapseButton_->setBounds(topBar.removeFromRight(26).reduced(2, 3));
-    detachButton_->setBounds(topBar.removeFromRight(26).reduced(2, 3));
     topBar.removeFromRight(6);
     contextLabel_.setBounds(topBar.reduced(4, 2));
 

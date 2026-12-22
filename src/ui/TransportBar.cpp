@@ -316,7 +316,7 @@ public:
         setColour(juce::Label::textColourId, Palette::tone(0xffe2e8f0));
         setJustificationType(juce::Justification::centred);
         setEditable(true, true, false);
-        setTooltip("Tempo in BPM (20 - 300). Drag up/down, scroll, or click to type");
+        setTooltip("Tempo in BPM (20 - 300). Drag up/down, scroll, click to type, or Shift+Click to Tap Tempo");
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
 
         onEditorShow = [this]()
@@ -346,6 +346,30 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override
     {
+        if (e.mods.isShiftDown() && !e.mods.isPopupMenu())
+        {
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            if (!tapTimesMs_.empty() && (nowMs - tapTimesMs_.back()) > 2500.0)
+                tapTimesMs_.clear();
+            tapTimesMs_.push_back(nowMs);
+            if (tapTimesMs_.size() > 5)
+                tapTimesMs_.erase(tapTimesMs_.begin());
+            if (tapTimesMs_.size() >= 2)
+            {
+                const double avgIntervalMs = (tapTimesMs_.back() - tapTimesMs_.front()) /
+                                             static_cast<double>(tapTimesMs_.size() - 1);
+                if (avgIntervalMs > 180.0 && avgIntervalMs < 3000.0)
+                {
+                    const double tappedBpm = std::clamp(std::round(60000.0 / avgIntervalMs), 20.0, 300.0);
+                    song_.setBpm(tappedBpm);
+                    if (onModified_)
+                        onModified_();
+                    if (onUpdate_)
+                        onUpdate_();
+                }
+            }
+            return;
+        }
         dragStartBpm_ = song_.bpm();
         dragStartY_ = e.getScreenY();
         isDragging_ = false;
@@ -403,6 +427,7 @@ private:
     double dragStartBpm_ = 120.0;
     int dragStartY_ = 0;
     bool isDragging_ = false;
+    std::vector<double> tapTimesMs_;
 };
 
 // ==============================================================================
@@ -777,6 +802,23 @@ public:
                    juce::Justification::centred, false);
     }
 
+    std::function<void()> onCpuClicked;
+    std::function<void()> onMidiClicked;
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        const float divX = static_cast<float>(getWidth()) - 34.0f;
+        if (static_cast<float>(e.x) >= divX)
+        {
+            if (onMidiClicked)
+                onMidiClicked();
+        }
+        else if (onCpuClicked)
+        {
+            onCpuClicked();
+        }
+    }
+
 private:
     float cpuLoad_ = 0.0f;
     float secondaryLoad_ = 0.0f;
@@ -1125,6 +1167,15 @@ TransportBar::TransportBar(Song& song, AudioEngine& engine,
 
     // Studio One style Performance Indicator (CPU & Voice/Disk load bars)
     performanceIndicator_ = std::make_unique<PerformanceIndicator>();
+    performanceIndicator_->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    performanceIndicator_->onCpuClicked = [this]() {
+        if (onOpenAudioSettings_)
+            onOpenAudioSettings_();
+    };
+    performanceIndicator_->onMidiClicked = [this]() {
+        if (onOpenMidiSettings_)
+            onOpenMidiSettings_();
+    };
     addAndMakeVisible(performanceIndicator_.get());
 
     // MIDI Input Activity Indicator (next to Performance)
@@ -1321,29 +1372,35 @@ void TransportBar::mouseDown(const juce::MouseEvent& e)
             menu.addItem(5, "Loop 16 Bars", true, (loopEnd_ - loopStart_) == 16);
             menu.addSeparator();
             menu.addItem(6, "Expand to Full Length", true, loopStart_ == 0 && loopEnd_ == std::max(2, song_.lengthBars()));
-            menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(this), [this](int result) {
+            const int startBar = std::max(0, loopStart_);
+            menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(this), [this, startBar](int result) {
                 if (!onLoopRangeChanged_) return;
-                if (result == 1) onLoopRangeChanged_(0, 1);
-                else if (result == 2) onLoopRangeChanged_(0, 2);
-                else if (result == 3) onLoopRangeChanged_(0, 4);
-                else if (result == 4) onLoopRangeChanged_(0, 8);
-                else if (result == 5) onLoopRangeChanged_(0, 16);
+                if (result == 1) onLoopRangeChanged_(startBar, startBar + 1);
+                else if (result == 2) onLoopRangeChanged_(startBar, startBar + 2);
+                else if (result == 3) onLoopRangeChanged_(startBar, startBar + 4);
+                else if (result == 4) onLoopRangeChanged_(startBar, startBar + 8);
+                else if (result == 5) onLoopRangeChanged_(startBar, startBar + 16);
                 else if (result == 6) onLoopRangeChanged_(0, std::max(2, song_.lengthBars()));
             });
         }
         else
         {
             const int spb = song_.stepsPerBar();
+            const int startStep = std::max(0, loopStart_);
             menu.addItem(1, "Loop 1 Bar", true, (loopEnd_ - loopStart_) == spb);
             menu.addItem(2, "Loop 2 Bars", true, (loopEnd_ - loopStart_) == spb * 2);
             menu.addItem(3, "Loop 4 Bars", true, (loopEnd_ - loopStart_) == spb * 4);
+            menu.addItem(5, "Loop 8 Bars", true, (loopEnd_ - loopStart_) == spb * 8);
+            menu.addItem(6, "Loop 16 Bars", true, (loopEnd_ - loopStart_) == spb * 16);
             menu.addSeparator();
             menu.addItem(4, "Expand to Full Length");
-            menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(this), [this, spb](int result) {
+            menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(this), [this, spb, startStep](int result) {
                 if (!onLoopRangeChanged_) return;
-                if (result == 1) onLoopRangeChanged_(0, spb);
-                else if (result == 2) onLoopRangeChanged_(0, spb * 2);
-                else if (result == 3) onLoopRangeChanged_(0, spb * 4);
+                if (result == 1) onLoopRangeChanged_(startStep, startStep + spb);
+                else if (result == 2) onLoopRangeChanged_(startStep, startStep + spb * 2);
+                else if (result == 3) onLoopRangeChanged_(startStep, startStep + spb * 4);
+                else if (result == 5) onLoopRangeChanged_(startStep, startStep + spb * 8);
+                else if (result == 6) onLoopRangeChanged_(startStep, startStep + spb * 16);
                 else if (result == 4) onLoopRangeChanged_(0, 0); // entire pattern
             });
         }

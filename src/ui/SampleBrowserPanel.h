@@ -46,6 +46,8 @@ public:
     void selectDirectory(juce::File dir);
 
     juce::String currentDirectoryPath() const { return currentDirectory_.getFullPathName(); }
+    const juce::StringArray& favoriteFolders() const noexcept { return favoriteFolders_; }
+    void setFavoriteFolders(const juce::StringArray& favs);
     bool isAutoPreviewEnabled() const noexcept { return autoPreviewToggle_.getToggleState(); }
     bool isSyncPreviewEnabled() const noexcept { return syncPreviewToggle_.getToggleState(); }
     float previewVolume() const noexcept { return static_cast<float>(previewVolumeSlider_.getValue()); }
@@ -99,6 +101,10 @@ private:
     juce::ComboBox driveSelector_;
     IconButton upFolderButton_{"Up", IconButton::Icon::Undo, ""};
     IconButton browseFolderButton_{"Browse", IconButton::Icon::Open, ""};
+    juce::TextButton pinFolderButton_{"Pin"};
+    juce::StringArray favoriteFolders_;
+    void togglePinCurrentFolder();
+    void updatePinButtonState();
     std::unique_ptr<juce::FileChooser> folderChooser_;
     std::vector<juce::File> driveList_;
 
@@ -112,6 +118,10 @@ private:
     IconButton addOneShotButton_{"AddOneShot", IconButton::Icon::Duplicate, "+ One-Shot"};
 
     juce::Label pathLabel_;
+    juce::TextEditor searchBox_;
+    std::vector<juce::File> allDirectoryFiles_;
+    int allDirectoryFolderCount_ = 0;
+    void applyFileFilter();
     juce::Label fileNameLabel_;
     juce::Label fileDetailsLabel_;
 

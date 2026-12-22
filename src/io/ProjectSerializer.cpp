@@ -2,6 +2,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include <set>
+
 namespace trami
 {
 namespace
@@ -1167,6 +1169,134 @@ std::optional<Song> ProjectSerializer::loadProject(const std::filesystem::path& 
     }
 
     return song;
+}
+
+bool ProjectSerializer::exportPortableArchive(const Song& song, const StretchCache& stretchCache,
+                                              const std::filesystem::path& zipPath)
+{
+    std::error_code ec;
+    const auto stem = zipPath.stem().string().empty() ? std::string("TramiLoopProject") : zipPath.stem().string();
+    const auto stagingRoot =
+        std::filesystem::temp_directory_path(ec) / ("trami_portable_" + std::to_string(juce::Time::getHighResolutionTicks()));
+    const auto stagingDir = stagingRoot / stem;
+
+    if (ec || !std::filesystem::create_directories(stagingDir, ec))
+        return false;
+
+    // Make a copy of the song where every loaded sample is owned by the bundle (sourcePath cleared)
+    // so saveProject writes all audio into stagingDir/samples/ with zero external path dependencies.
+    Song portableSong = song;
+    std::set<std::string> usedNames;
+    auto toLower = [](const std::string& s) {
+        return juce::String::fromUTF8(s.c_str()).toLowerCase().toStdString();
+    };
+    for (const auto& s : portableSong.samples())
+    {
+        if (s.sourcePath.empty() && !s.fileName.empty())
+            usedNames.insert(toLower(s.fileName));
+    }
+
+    for (const auto& sConst : song.samples())
+    {
+        if (Sample* s = portableSong.findSample(sConst.id))
+        {
+            if (!s->sourcePath.empty() && stretchCache.getRawAudio(s->id) != nullptr)
+            {
+                std::string fname = s->fileName.empty() ? (s->name + ".wav") : s->fileName;
+                if (fname.size() < 4 || toLower(fname.substr(fname.size() - 4)) != ".wav")
+                    fname += ".wav";
+                std::string candidate = fname;
+                int suffix = 2;
+                while (usedNames.count(toLower(candidate)) > 0)
+                {
+                    const auto p = std::filesystem::path(fname);
+                    candidate = p.stem().string() + "_" + std::to_string(suffix++) + p.extension().string();
+                }
+                usedNames.insert(toLower(candidate));
+                s->fileName = candidate;
+                s->sourcePath.clear();
+            }
+        }
+    }
+
+    const bool saved = saveProject(portableSong, stretchCache, stagingDir);
+    if (!saved)
+    {
+        std::filesystem::remove_all(stagingRoot, ec);
+        return false;
+    }
+
+    juce::ZipFile::Builder builder;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(stagingDir, ec))
+    {
+        if (ec || !entry.is_regular_file())
+            continue;
+        const auto rel = std::filesystem::relative(entry.path(), stagingDir, ec);
+        if (ec)
+            continue;
+        const juce::File srcFile(juce::String::fromUTF8(entry.path().string().c_str()));
+        const juce::String relPath = juce::String::fromUTF8(rel.generic_string().c_str());
+        builder.addFile(srcFile, 6, relPath);
+    }
+
+    const juce::File outZip(juce::String::fromUTF8(zipPath.string().c_str()));
+    outZip.getParentDirectory().createDirectory();
+    outZip.deleteFile();
+    bool ok = false;
+    {
+        juce::FileOutputStream outStream(outZip);
+        if (outStream.openedOk())
+            ok = builder.writeToStream(outStream, nullptr);
+    }
+
+    std::filesystem::remove_all(stagingRoot, ec);
+    return ok;
+}
+
+std::optional<ProjectSerializer::PortableImportResult> ProjectSerializer::importPortableArchive(
+    const std::filesystem::path& zipPath, const std::filesystem::path& extractDir, StretchCache& stretchCache,
+    SampleImporter& importer, double sampleRate)
+{
+    const juce::File jZip(juce::String::fromUTF8(zipPath.string().c_str()));
+    if (!jZip.existsAsFile())
+        return std::nullopt;
+
+    juce::ZipFile zip(jZip);
+    if (zip.getNumEntries() == 0)
+        return std::nullopt;
+
+    std::error_code ec;
+    std::filesystem::create_directories(extractDir, ec);
+    if (ec)
+        return std::nullopt;
+
+    const juce::File jExtractDir(juce::String::fromUTF8(extractDir.string().c_str()));
+    const auto res = zip.uncompressTo(jExtractDir, true);
+    if (res.failed())
+        return std::nullopt;
+
+    // Locate the project directory (either extractDir itself or a single nested directory containing *.trami)
+    std::filesystem::path resolvedDir = extractDir;
+    if (resolveProjectFile(resolvedDir).empty())
+    {
+        for (const auto& entry : std::filesystem::directory_iterator(extractDir, ec))
+        {
+            if (entry.is_directory() && !resolveProjectFile(entry.path()).empty())
+            {
+                resolvedDir = entry.path();
+                break;
+            }
+        }
+    }
+
+    if (resolveProjectFile(resolvedDir).empty())
+        return std::nullopt;
+
+    auto loaded = loadProject(resolvedDir, stretchCache, importer, sampleRate);
+    if (!loaded.has_value())
+        return std::nullopt;
+
+    return PortableImportResult{std::move(*loaded), resolvedDir};
 }
 
 } // namespace trami

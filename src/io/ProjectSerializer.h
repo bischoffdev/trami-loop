@@ -40,6 +40,24 @@ public:
     /// Loads a project from projectDir/<Name>.trami (or legacy project.trami) and decodes audio files in projectDir/samples/.
     static std::optional<Song> loadProject(const std::filesystem::path& projectDir, StretchCache& stretchCache,
                                           SampleImporter& importer, double sampleRate);
+
+    /// Exports a self-contained portable project archive (.trami-zip) bundling the .trami file
+    /// and all referenced audio samples inside a single zip file for sharing across machines.
+    static bool exportPortableArchive(const Song& song, const StretchCache& stretchCache,
+                                      const std::filesystem::path& zipPath);
+
+    struct PortableImportResult
+    {
+        Song song;
+        std::filesystem::path extractedProjectDir;
+    };
+
+    /// Extracts a portable .trami-zip archive into `extractDir` and loads the contained project.
+    static std::optional<PortableImportResult> importPortableArchive(const std::filesystem::path& zipPath,
+                                                                     const std::filesystem::path& extractDir,
+                                                                     StretchCache& stretchCache,
+                                                                     SampleImporter& importer,
+                                                                     double sampleRate);
 };
 
 } // namespace trami

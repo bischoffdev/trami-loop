@@ -1,4 +1,6 @@
 #include "engine/PluginHost.h"
+#include "engine/BuiltInFx.h"
+#include "ui/VirtualMidiKeyboardWindow.h"
 
 #include <algorithm>
 #include <cstring>
@@ -194,6 +196,38 @@ public:
         captureNow();
         if (onClose_)
             onClose_(this);
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        const auto mods = key.getModifiers();
+        if (!mods.isCommandDown() && !mods.isCtrlDown() && !mods.isAltDown())
+        {
+            auto* focused = juce::Component::getCurrentlyFocusedComponent();
+            if (dynamic_cast<juce::TextEditor*>(focused) == nullptr)
+            {
+                if (auto* vkb = VirtualMidiKeyboardWindow::activeInstance(); vkb != nullptr && vkb->isVisible())
+                {
+                    if (vkb->handleForwardedKeyPressed(key))
+                        return true;
+                }
+            }
+        }
+        return juce::DocumentWindow::keyPressed(key);
+    }
+
+    bool keyStateChanged(bool isKeyDown) override
+    {
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        if (dynamic_cast<juce::TextEditor*>(focused) == nullptr)
+        {
+            if (auto* vkb = VirtualMidiKeyboardWindow::activeInstance(); vkb != nullptr && vkb->isVisible())
+            {
+                if (vkb->handleForwardedKeyStateChanged(isKeyDown))
+                    return true;
+            }
+        }
+        return juce::DocumentWindow::keyStateChanged(isKeyDown);
     }
 
 private:
@@ -401,7 +435,7 @@ bool PluginHost::isInstrumentPlugin(const juce::PluginDescription& desc) noexcep
 
 juce::Array<juce::PluginDescription> PluginHost::availableEffectPlugins() const
 {
-    juce::Array<juce::PluginDescription> result;
+    juce::Array<juce::PluginDescription> result = BuiltInFx::allDescriptions();
     for (const auto& desc : knownPlugins_.getTypes())
     {
         if (isAudioEffectPlugin(desc))
@@ -412,7 +446,7 @@ juce::Array<juce::PluginDescription> PluginHost::availableEffectPlugins() const
 
 juce::Array<juce::PluginDescription> PluginHost::availableInstrumentPlugins() const
 {
-    juce::Array<juce::PluginDescription> result;
+    juce::Array<juce::PluginDescription> result = BuiltInFx::allInstrumentDescriptions();
     for (const auto& desc : knownPlugins_.getTypes())
     {
         if (isInstrumentPlugin(desc))
@@ -967,6 +1001,25 @@ int PluginHost::scanDefaultPluginPaths(std::function<void(const juce::String&)> 
 
 std::unique_ptr<juce::AudioPluginInstance> PluginHost::instantiateSlot(const PluginSlot& slot)
 {
+    std::unique_ptr<juce::AudioPluginInstance> instance;
+    if (BuiltInFx::isBuiltIn(slot.fileOrIdentifier))
+    {
+        instance = BuiltInFx::createInstance(juce::String::fromUTF8(slot.fileOrIdentifier.c_str()));
+        if (instance != nullptr)
+        {
+            instance->setNonRealtime(false);
+            instance->setPlayHead(&playHead_);
+            instance->prepareToPlay(sampleRate_, maxBlockSize_);
+            if (!slot.stateBase64.empty())
+            {
+                juce::MemoryOutputStream decoded;
+                if (juce::Base64::convertFromBase64(decoded, juce::String::fromUTF8(slot.stateBase64.c_str())))
+                    instance->setStateInformation(decoded.getData(), static_cast<int>(decoded.getDataSize()));
+            }
+        }
+        return instance;
+    }
+
     juce::PluginDescription desc;
     bool matched = false;
 
@@ -995,7 +1048,6 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::instantiateSlot(const Plu
     }
 
     juce::String errorMessage;
-    std::unique_ptr<juce::AudioPluginInstance> instance;
     try
     {
         instance = formatManager_.createPluginInstance(desc, sampleRate_, maxBlockSize_, errorMessage);

@@ -545,7 +545,8 @@ void TrackHeaderList::showFolderContextMenu(int folderId, juce::Point<int> scree
     m.addItem(7, "Recolor Tracks Inside...", hasChildTracks);
     m.addSeparator();
     m.addItem(4, "Ungroup Folder (Keep Tracks)");
-    m.addItem(5, "Delete Folder and Tracks");
+    m.addSeparator();
+    m.addItem(5, "Delete Folder and Tracks...");
 
     juce::Component::SafePointer<TrackHeaderList> safeThis(this);
     m.showMenuAsync(
@@ -655,15 +656,47 @@ void TrackHeaderList::showFolderContextMenu(int folderId, juce::Point<int> scree
             }
             else if (result == 5)
             {
-                if (safeThis->onPushUndo_)
-                    safeThis->onPushUndo_();
-                safeThis->song_.deleteTrackFolderWithTracks(safeThis->patternId_, folderId);
-                safeThis->selectedTracks_.clear();
-                if (safeThis->onSelectionVisualsChanged_)
-                    safeThis->onSelectionVisualsChanged_(safeThis->selectedTracks_);
-                safeThis->updateFromModel();
-                if (safeThis->onFoldersChanged_)
-                    safeThis->onFoldersChanged_();
+                auto doDeleteFolder = [safeThis, folderId]()
+                {
+                    if (safeThis == nullptr)
+                        return;
+                    if (safeThis->onPushUndo_)
+                        safeThis->onPushUndo_();
+                    safeThis->song_.deleteTrackFolderWithTracks(safeThis->patternId_, folderId);
+                    safeThis->selectedTracks_.clear();
+                    if (safeThis->onSelectionVisualsChanged_)
+                        safeThis->onSelectionVisualsChanged_(safeThis->selectedTracks_);
+                    safeThis->updateFromModel();
+                    if (safeThis->onFoldersChanged_)
+                        safeThis->onFoldersChanged_();
+                };
+
+                int childCount = 0;
+                if (const auto* p = safeThis->song_.findPattern(safeThis->patternId_))
+                {
+                    for (const auto& trk : p->tracks)
+                        if (trk.folderId == folderId)
+                            ++childCount;
+                }
+                if (childCount > 0)
+                {
+                    juce::AlertWindow::showOkCancelBox(
+                        juce::MessageBoxIconType::WarningIcon,
+                        "Delete Folder and Tracks",
+                        "Delete this folder and all " + juce::String(childCount) +
+                            (childCount == 1 ? " track inside it?" : " tracks inside it?"),
+                        "Delete",
+                        "Cancel",
+                        safeThis.getComponent(),
+                        juce::ModalCallbackFunction::create([doDeleteFolder](int res) {
+                            if (res == 1)
+                                doDeleteFolder();
+                        }));
+                }
+                else
+                {
+                    doDeleteFolder();
+                }
             }
         });
 }
@@ -772,6 +805,8 @@ void TrackHeaderList::showColorPickerForTrack(int track, juce::Rectangle<int> an
         curColor,
         [this, track](std::uint32_t chosenArgb)
         {
+            if (onPushUndo_)
+                onPushUndo_();
             for (int target : targetTracksFor(track))
                 song_.setPatternTrackColor(patternId_, target, chosenArgb);
             if (onTrackColorChanged_)
@@ -893,6 +928,8 @@ void TrackHeaderList::updateFromModel()
                     juce::String txt = lbl->getText().trim();
                     if (txt.startsWith(juce::String(t + 1) + ". "))
                         txt = txt.substring((juce::String(t + 1) + ". ").length()).trim();
+                    if (onPushUndo_)
+                        onPushUndo_();
                     song_.renamePatternTrack(patternId_, t, txt.toStdString());
                     if (onTrackRenamed_)
                         onTrackRenamed_(t, txt.toStdString());
@@ -2603,7 +2640,10 @@ void TrackHeaderList::filesDropped(const juce::StringArray& files, int /*x*/, in
 
     const int t = pointToTrack({10, y});
     if (onFileDropped_)
-        onFileDropped_(files[0], t);
+    {
+        for (int i = 0; i < files.size(); ++i)
+            onFileDropped_(files[i], (i == 0) ? t : -1);
+    }
 }
 
 bool TrackHeaderList::isInterestedInDragSource(const SourceDetails& dragSourceDetails)

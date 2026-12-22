@@ -42,6 +42,7 @@ public:
     void setOnShowToast(std::function<void(const juce::String&)> cb) { onShowToast_ = std::move(cb); }
     void setOnSwingChanged(std::function<void(double)> cb) { onSwingChanged_ = std::move(cb); }
     void setOnTimeSignatureChanged(std::function<void()> cb) { onTimeSignatureChanged_ = std::move(cb); }
+    void setOnOpenAudioSettings(std::function<void()> cb) { onOpenAudioSettings_ = std::move(cb); }
     void setOnOpenMidiSettings(std::function<void()> cb) { onOpenMidiSettings_ = std::move(cb); }
     void setOnRemoteBindingsEdited(std::function<void()> cb) { onRemoteBindingsEdited_ = std::move(cb); }
 
@@ -140,6 +141,7 @@ private:
     std::function<void(const juce::String&)> onShowToast_;
     std::function<void(double)> onSwingChanged_;
     std::function<void()> onTimeSignatureChanged_;
+    std::function<void()> onOpenAudioSettings_;
     std::function<void()> onOpenMidiSettings_;
     std::function<void()> onRemoteBindingsEdited_;
     std::function<void(DockMode)> onDockModeRequested_;

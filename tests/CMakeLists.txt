@@ -11,6 +11,7 @@ add_executable(trami_tests
     VersionTests.cpp
     ../src/io/SampleImporter.cpp
     ../src/io/ProjectSerializer.cpp
+    ../src/io/MidiFileIO.cpp
     ../src/io/WavExporter.cpp
     ../src/io/AcidChunkReader.cpp
     ../src/io/AcidProjectReader.cpp

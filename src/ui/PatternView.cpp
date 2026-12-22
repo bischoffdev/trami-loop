@@ -2,6 +2,7 @@
 #include "ui/PluginPickerPopover.h"
 
 #include "io/AcidChunkReader.h"
+#include "io/MidiFileIO.h"
 #include "model/Timing.h"
 #include "ui/StudioOneZoomCorner.h"
 #include "ui/TramiLookAndFeel.h"
@@ -2104,8 +2105,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     trackHeaders_->setOnTrackRenamed(
         [this](int, const std::string&)
         {
-            if (onPushUndo_)
-                onPushUndo_();
             if (grid_ != nullptr)
                 grid_->repaint();
             if (dockPanel_ != nullptr)
@@ -2143,8 +2142,6 @@ PatternView::PatternView(Song& song, AudioEngine& engine, StretchCache& stretchC
     trackHeaders_->setOnTrackColorChanged(
         [this]()
         {
-            if (onPushUndo_)
-                onPushUndo_();
             if (grid_ != nullptr)
                 grid_->repaint();
             if (dockPanel_ != nullptr)
@@ -2623,7 +2620,13 @@ void PatternView::syncToolbarTogglesFromSong()
 {
     autoCrossfadeToggle_.setToggleState(song_.autoCrossfadeEnabled(), juce::dontSendNotification);
     envLockToggle_.setToggleState(song_.envelopeLockEnabled(), juce::dontSendNotification);
-    rippleEditToggle_.setToggleState(song_.rippleEditEnabled(), juce::dontSendNotification);
+    const bool rippleOn = song_.rippleEditEnabled();
+    rippleEditToggle_.setToggleState(rippleOn, juce::dontSendNotification);
+    optionsButton_.setButtonText(rippleOn ? "Ripple ON *" : "Edit Modes");
+    optionsButton_.setColour(juce::TextButton::buttonColourId,
+                             rippleOn ? juce::Colour(0xfff59e0b).withAlpha(0.28f) : Palette::surface);
+    optionsButton_.setColour(juce::TextButton::textColourOffId,
+                             rippleOn ? juce::Colour(0xfffbbf24) : Palette::text);
 }
 
 void PatternView::clipFxRequested(ClipId clipId)
@@ -2651,7 +2654,8 @@ void PatternView::jumpToClip(ClipId clipId)
             {
                 grid_->setSelectedClip(clipId);
                 const int clipX = grid_->stepToX(c.startStep);
-                const int clipY = PatternGrid::kRulerHeight + t * grid_->trackHeight();
+                const int rowY = grid_->trackRowY(t);
+                const int clipY = (rowY >= 0) ? rowY : (PatternGrid::kRulerHeight + t * grid_->trackHeight());
                 const int viewW = std::max(1, gridViewport_->getViewWidth());
                 const int viewH = std::max(1, gridViewport_->getViewHeight());
                 const int targetX = std::max(0, clipX - viewW / 4);
@@ -2674,7 +2678,8 @@ void PatternView::jumpToTrack(int track)
     if (track < 0 || track >= static_cast<int>(pat->tracks.size()))
         return;
 
-    const int trackY = PatternGrid::kRulerHeight + track * grid_->trackHeight();
+    const int rowY = grid_->trackRowY(track);
+    const int trackY = (rowY >= 0) ? rowY : (PatternGrid::kRulerHeight + track * grid_->trackHeight());
     const int viewH = std::max(1, gridViewport_->getViewHeight());
     const int targetY = std::max(0, trackY - viewH / 3);
     gridViewport_->setViewPosition(gridViewport_->getViewPositionX(), targetY);
@@ -5372,7 +5377,11 @@ void PatternView::clipsDeleteRequested(const std::vector<ClipId>& clipIds)
 void PatternView::clipCutRequested(ClipId clipId)
 {
     if (grid_ != nullptr)
-        grid_->setSelectedClip(clipId);
+    {
+        const auto& sel = grid_->selectedClips();
+        if (std::find(sel.begin(), sel.end(), clipId) == sel.end())
+            grid_->setSelectedClip(clipId);
+    }
     cutSelectedClip();
 }
 
@@ -6123,6 +6132,56 @@ void PatternView::importAndAssignToTrack(const juce::String& filePath, int targe
                                          std::optional<SampleKind> explicitKind)
 {
     const std::filesystem::path p(filePath.toStdString());
+    if (MidiFileIO::isMidiFile(p))
+    {
+        auto imported = MidiFileIO::importMidiFile(p);
+        if (!imported.has_value() || imported->tracks.empty())
+            return;
+
+        if (onPushUndo_)
+            onPushUndo_();
+
+        const int targetStep = hasSpecificStep ? std::max(0, step) : 0;
+        double maxEndStep = 0.0;
+        for (const auto& mt : imported->tracks)
+        {
+            const int newTrack = song_.addMidiTrackToPattern(currentPattern_, mt.name);
+            if (newTrack < 0)
+                continue;
+            if (mt.channel >= 1 && mt.channel <= 16)
+            {
+                song_.setPatternTrackMidiInput(currentPattern_, newTrack, "", mt.channel, true);
+                song_.setTrackMidiOutputChannel(currentPattern_, newTrack, mt.channel);
+            }
+            if (mt.isDrumTrack)
+                song_.setPatternTrackDrumMode(currentPattern_, newTrack, true);
+            if (auto clipId = song_.placeMidiClip(currentPattern_, newTrack, targetStep, mt.lengthSteps))
+            {
+                if (Clip* clip = song_.findClip(currentPattern_, *clipId))
+                {
+                    clip->midiNotes = mt.notes;
+                    clip->midiCC = mt.ccEvents;
+                }
+                maxEndStep = std::max(maxEndStep, static_cast<double>(targetStep) + mt.lengthSteps);
+            }
+        }
+
+        const int spb = song_.stepsPerBar();
+        const int neededBars = std::max(1, static_cast<int>(std::ceil((maxEndStep - 1e-4) / static_cast<double>(spb))));
+        if (const auto* pat = song_.findPattern(currentPattern_); pat != nullptr && neededBars > pat->lengthBars)
+            song_.setPatternLength(currentPattern_, neededBars);
+
+        autoAdjustPatternLength();
+        updateLengthSelector();
+        trackHeaders_->updateFromModel();
+        publishSnapshotQuick();
+        republish();
+        resized();
+        if (onShowToast_)
+            onShowToast_("Imported " + juce::String(static_cast<int>(imported->tracks.size())) + " MIDI track(s)");
+        return;
+    }
+
     if (!importer_.isSupportedFormat(p))
         return;
 
@@ -7229,7 +7288,7 @@ void PatternView::resized()
     if (ruler_ != nullptr)
         ruler_->setBounds(gridX, contentY, gridW, PatternGrid::kRulerHeight);
 
-    // Keep clip view zoom relative to the grid viewport width (and apply good initial auto-fit on startup)
+    // Apply initial auto-fit on startup, then keep zoom stable when resizing window or toggling side docks
     const int effectiveViewW = std::max(0, gridW - StudioOneZoomCorner::kThickness - 4);
     if (!isUpdatingZoom_ && effectiveViewW >= 120)
     {
@@ -7239,53 +7298,7 @@ void PatternView::resized()
             fitZoomToProject(8, 32);
             return;
         }
-        else if (lastGridViewportW_ >= 120 && effectiveViewW != lastGridViewportW_)
-        {
-            const float scale = static_cast<float>(effectiveViewW) / static_cast<float>(lastGridViewportW_);
-            const float newZoomX =
-                std::clamp(zoomX_ * scale, StudioOneZoomCorner::kMinZoomX, StudioOneZoomCorner::kMaxZoomX);
-            const int prevVpX = gridViewport_->getViewPositionX();
-            lastGridViewportW_ = effectiveViewW;
-
-            if (std::abs(newZoomX - zoomX_) > 0.0002f)
-            {
-                isUpdatingZoom_ = true;
-                zoomX_ = newZoomX;
-                song_.setPatternZoom(zoomX_, zoomY_);
-                gridViewport_->zoomCorner().setZoomLevels(zoomX_, zoomY_);
-                grid_->setZoom(zoomX_, zoomY_);
-                isUpdatingZoom_ = false;
-
-                const auto* pat = song_.findPattern(currentPattern_);
-                const int totalSteps = pat != nullptr ? pat->lengthSteps() : kStepsPerBar;
-                const int neededGridWidth = grid_->stepToX(totalSteps);
-                const int neededGridHeight =
-                    PatternGrid::kRulerHeight + grid_->totalTracksHeight() + grid_->trackHeight();
-                const int finalGridH = std::max(timelineH, neededGridHeight);
-                trackHeaders_->setTrackHeight(grid_->trackHeight());
-                grid_->setSize(std::max(gridW, neededGridWidth), finalGridH);
-                gridViewport_->syncZoomBars();
-                trackHeaders_->setSize(headerW, finalGridH + StudioOneZoomCorner::kThickness);
-                gridViewport_->setViewPosition(std::max(0, juce::roundToInt(static_cast<float>(prevVpX) * scale)),
-                                               gridViewport_->getViewPositionY());
-                trackHeadersViewport_->setViewPosition(0, gridViewport_->getViewPositionY());
-                if (ruler_ != nullptr)
-                {
-                    ruler_->setScrollX(gridViewport_->getViewPositionX());
-                    ruler_->repaint();
-                }
-                if (masterBusLane_ != nullptr)
-                {
-                    masterBusLane_->setScrollX(gridViewport_->getViewPositionX());
-                    masterBusLane_->repaint();
-                }
-                return;
-            }
-        }
-        else
-        {
-            lastGridViewportW_ = effectiveViewW;
-        }
+        lastGridViewportW_ = effectiveViewW;
     }
 
     const auto* pat = song_.findPattern(currentPattern_);

@@ -194,6 +194,8 @@ void PatternGrid::clearCursor()
 
 void PatternGrid::setPlayheadStep(double step)
 {
+    if (std::abs(playheadStep_ - step) > 1e-4)
+        lastClickedStepOnClip_ = -1.0;
     playheadStep_ = step;
     repaint();
 }
@@ -2662,7 +2664,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
         }
     }
 
-    if (e.mods.isRightButtonDown())
+    if (e.mods.isRightButtonDown() && e.getPosition().y >= kRulerHeight)
     {
         const auto* patForRClick = song_.findPattern(patternId_);
         const int rClickTrack = yToTrack(e.getPosition().y);
@@ -3078,8 +3080,8 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
                                     listener_.clipsTransposeSet(targets, -12);
                                 }
                             });
+            return;
         }
-        return;
     }
 
     const auto* pat = song_.findPattern(patternId_);
@@ -3218,7 +3220,7 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             return;
         }
 
-        // Top 11px of ruler (blue loop bar): Paint loop region directly (or drag start/end edge handles)
+        // Top 11px of ruler (blue loop bar): drag handles to resize, drag inside to slide region, or paint a fresh region
         if (my <= 11)
         {
             if (std::abs(mx - startX) <= 8)
@@ -3228,6 +3230,13 @@ void PatternGrid::mouseDown(const juce::MouseEvent& e)
             else if (std::abs(mx - endX) <= 8)
             {
                 rulerDragMode_ = RulerDragMode::ResizeEnd;
+            }
+            else if (mx > startX + 8 && mx < endX - 8)
+            {
+                rulerDragMode_ = RulerDragMode::MoveRegion;
+                rulerDragRegionAnchorStep_ = snapStep;
+                rulerDragOriginalStart_ = loopStartStep_;
+                rulerDragOriginalEnd_ = loopEndStep_;
             }
             else
             {
@@ -4705,7 +4714,8 @@ bool PatternGrid::isInterestedInFileDrag(const juce::StringArray& files)
 {
     for (const auto& f : files)
     {
-        if (SampleImporter::isSupportedExtension(f))
+        if (SampleImporter::isSupportedExtension(f) ||
+            f.endsWithIgnoreCase(".mid") || f.endsWithIgnoreCase(".midi"))
             return true;
     }
     return false;
@@ -4750,9 +4760,11 @@ void PatternGrid::filesDropped(const juce::StringArray& files, int x, int y)
     const auto [track, step] = pointToTrackAndStep({x, y});
     const auto* pat = song_.findPattern(patternId_);
     const int numTracks = pat != nullptr ? static_cast<int>(pat->tracks.size()) : 0;
-    const int targetTrack = (track >= 0 && track < numTracks) ? track : -1;
+    const int firstTargetTrack = (track >= 0 && track < numTracks) ? track : -1;
+    const int clampedStep = std::max(0, step);
 
-    listener_.fileDroppedOnGrid(files[0], targetTrack, std::max(0, step));
+    for (int i = 0; i < files.size(); ++i)
+        listener_.fileDroppedOnGrid(files[i], (i == 0) ? firstTargetTrack : -1, clampedStep);
 }
 
 bool PatternGrid::isInterestedInDragSource(const SourceDetails& dragSourceDetails)
@@ -5053,9 +5065,10 @@ bool PatternGrid::keyPressed(const juce::KeyPress& key)
     {
         if (!selectedClips_.empty())
         {
-            const double splitPos = (lastClickedStepOnClip_ > 0.0)
-                                        ? lastClickedStepOnClip_
-                                        : ((playheadStep_ > 0.0) ? playheadStep_ : static_cast<double>(cursorStep_));
+            const double splitPos = (playheadStep_ > 0.0)
+                                        ? playheadStep_
+                                        : ((lastClickedStepOnClip_ > 0.0) ? lastClickedStepOnClip_
+                                                                          : static_cast<double>(cursorStep_));
             listener_.clipSplitRequested(selectedClips_, splitPos);
             return true;
         }

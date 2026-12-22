@@ -4,6 +4,7 @@
 #include "engine/SnapshotBuilder.h"
 #include "engine/SnapshotExchange.h"
 #include "engine/StretchCache.h"
+#include "io/MidiFileIO.h"
 #include "io/ProjectSerializer.h"
 #include "io/SampleImporter.h"
 #include "model/Song.h"
@@ -787,4 +788,75 @@ TEST_CASE("Multi-channel shared MIDI instrument never leaves stuck notes on chan
     }
     REQUIRE(sawCh2OrphanOff);
     REQUIRE_FALSE(sawCh3PrematureOff);
+}
+
+TEST_CASE("MidiFileIO exports and imports Standard MIDI Files (.mid) with tempo, time signature, notes, and CC", "[midi][io]")
+{
+    Song song;
+    song.setBpm(124.0);
+    song.setTimeSignature(3, 4);
+    const auto pat = song.addPattern("MidiRoundTrip", 2);
+
+    const int leadTrk = song.addMidiTrackToPattern(pat, "Lead Synth");
+    song.setTrackMidiOutputChannel(pat, leadTrk, 2);
+    auto leadClipId = song.placeMidiClip(pat, leadTrk, 0, 24.0);
+    REQUIRE(leadClipId.has_value());
+    if (Clip* c = song.findClip(pat, *leadClipId))
+    {
+        c->midiNotes.push_back(MidiNote{60, 110, 2, 0.0, 4.0});
+        c->midiNotes.push_back(MidiNote{64, 95, 2, 8.0, 6.0});
+        c->midiCC.push_back(MidiCCEvent{64, 127, 2, 0.0});
+        c->midiCC.push_back(MidiCCEvent{64, 0, 2, 12.0});
+    }
+
+    const int drumTrk = song.addMidiTrackToPattern(pat, "Drums");
+    song.setTrackMidiOutputChannel(pat, drumTrk, 10);
+    auto drumClipId = song.placeMidiClip(pat, drumTrk, 0, 24.0);
+    REQUIRE(drumClipId.has_value());
+    if (Clip* c = song.findClip(pat, *drumClipId))
+    {
+        c->midiNotes.push_back(MidiNote{36, 120, 10, 0.0, 2.0});
+        c->midiNotes.push_back(MidiNote{38, 105, 10, 8.0, 2.0});
+    }
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / "trami_test_midi_io";
+    std::filesystem::remove_all(tmpDir);
+    std::filesystem::create_directories(tmpDir);
+    const auto midPath = tmpDir / "roundtrip.mid";
+
+    REQUIRE(MidiFileIO::isMidiFile(midPath));
+    REQUIRE(MidiFileIO::exportMidiFile(song, pat, midPath));
+    REQUIRE(std::filesystem::exists(midPath));
+
+    auto imp = MidiFileIO::importMidiFile(midPath);
+    REQUIRE(imp.has_value());
+    REQUIRE(imp->bpm.has_value());
+    REQUIRE(*imp->bpm == Catch::Approx(124.0).margin(0.1));
+    REQUIRE(imp->timeSignature.has_value());
+    REQUIRE(imp->timeSignature->first == 3);
+    REQUIRE(imp->timeSignature->second == 4);
+    REQUIRE(imp->tracks.size() == 2);
+
+    const auto& t0 = imp->tracks[0];
+    REQUIRE(t0.name == "Lead Synth");
+    REQUIRE(t0.channel == 2);
+    REQUIRE_FALSE(t0.isDrumTrack);
+    REQUIRE(t0.notes.size() == 2);
+    REQUIRE(t0.notes[0].note == 60);
+    REQUIRE(t0.notes[0].velocity == 110);
+    REQUIRE(t0.notes[0].startStep == Catch::Approx(0.0).margin(0.05));
+    REQUIRE(t0.notes[0].lengthSteps == Catch::Approx(4.0).margin(0.05));
+    REQUIRE(t0.notes[1].note == 64);
+    REQUIRE(t0.notes[1].startStep == Catch::Approx(8.0).margin(0.05));
+    REQUIRE(t0.ccEvents.size() == 2);
+    REQUIRE(t0.ccEvents[0].controller == 64);
+    REQUIRE(t0.ccEvents[0].value == 127);
+
+    const auto& t1 = imp->tracks[1];
+    REQUIRE(t1.name == "Drums");
+    REQUIRE(t1.channel == 10);
+    REQUIRE(t1.isDrumTrack);
+    REQUIRE(t1.notes.size() == 2);
+
+    std::filesystem::remove_all(tmpDir);
 }

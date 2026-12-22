@@ -338,7 +338,7 @@ void TrackPropertiesComponent::loadFromModel()
             ? (juce::String::fromUTF8(trk.instrument->name.c_str()) + " [" +
                juce::String::fromUTF8(trk.instrument->format.c_str()) + "]" +
                (trk.instrument->bypassed ? " (Bypassed)" : ""))
-            : "None (Click INST on track header to load a VST3/AU instrument)";
+            : "None (Click + Instrument on track header to load a VST3/AU instrument)";
         midiInstrumentValue_.setText(instText, juce::dontSendNotification);
 
         const juce::String clipsText = juce::String(trk.clips.size()) +
@@ -379,10 +379,9 @@ void TrackPropertiesComponent::loadFromModel()
     if (s != nullptr)
     {
         const int beats = std::max(1, static_cast<int>(std::round(s->loopCycleBeats())));
-        if (beatsCombo_.indexOfItemId(beats) >= 0)
-            beatsCombo_.setSelectedId(beats, juce::dontSendNotification);
-        else
-            beatsCombo_.setSelectedId(4, juce::dontSendNotification);
+        if (beatsCombo_.indexOfItemId(beats) < 0)
+            beatsCombo_.addItem(juce::String(beats) + (beats == 1 ? " Beat" : " Beats"), beats);
+        beatsCombo_.setSelectedId(beats, juce::dontSendNotification);
 
         if (s->rootNote >= 0)
             rootNoteCombo_.setSelectedId((s->rootNote % 12) + 1, juce::dontSendNotification);
@@ -436,6 +435,9 @@ void TrackPropertiesComponent::applyGeneralChanges(bool bpmEdited)
     if (!hasValidTrack())
         return;
 
+    if (onPushUndo)
+        onPushUndo();
+
     const int typeId = trackTypeCombo_.getSelectedId();
     const SampleKind newKind = (typeId == 2) ? SampleKind::OneShot : SampleKind::Loop;
 
@@ -470,7 +472,18 @@ void TrackPropertiesComponent::applyGeneralChanges(bool bpmEdited)
         {
             const double editedBpm = origBpmEditor_.getText().getDoubleValue();
             if (editedBpm >= 20.0 && editedBpm <= 300.0)
+            {
                 s->acidBpm = editedBpm;
+            }
+            else
+            {
+                const double fallbackBpm = (s->acidBpm > 0.0) ? s->acidBpm : s->originalBpm();
+                const bool prevLoading = isLoading_;
+                isLoading_ = true;
+                origBpmEditor_.setText(fallbackBpm > 0.0 ? juce::String(fallbackBpm, 2) : "120.00",
+                                       juce::dontSendNotification);
+                isLoading_ = prevLoading;
+            }
         }
 
         stretchCache_.invalidateSample(sampleId_);
@@ -485,6 +498,9 @@ void TrackPropertiesComponent::applySummaryChanges()
 {
     if (!hasValidTrack())
         return;
+
+    if (onPushUndo)
+        onPushUndo();
 
     const std::string newTitle = titleEditor_.getText().trim().toStdString();
     if (!newTitle.empty())

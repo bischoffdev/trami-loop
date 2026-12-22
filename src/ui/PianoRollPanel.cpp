@@ -278,7 +278,11 @@ void PianoRollPanel::showQuantizeModeMenu()
                        [safeThis](int res)
                        {
                            if (safeThis != nullptr && res >= 1 && res <= 3)
+                           {
                                safeThis->quantizeModeCombo_.setSelectedId(res, juce::dontSendNotification);
+                               static constexpr const char* kQLabels[] = {"Q: Starts", "Q: S+Len", "Q: 50%"};
+                               safeThis->quantizeBtn_.setButtonText(kQLabels[res - 1]);
+                           }
                        });
 }
 
@@ -1812,6 +1816,34 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
                 selectedIndices_.clear();
                 selectedIndices_.insert(hit);
             }
+
+            // Alt+Drag on a note duplicates all selected notes and drags the copies in one gesture
+            if (!rightEdge && e.mods.isAltDown())
+            {
+                auto notes = c->midiNotes;
+                std::unordered_set<int> newSel;
+                int newPrimary = hit;
+                for (int idx : selectedIndices_)
+                {
+                    if (idx >= 0 && idx < static_cast<int>(c->midiNotes.size()))
+                    {
+                        const int dupIdx = static_cast<int>(notes.size());
+                        notes.push_back(c->midiNotes[static_cast<std::size_t>(idx)]);
+                        newSel.insert(dupIdx);
+                        if (idx == hit)
+                            newPrimary = dupIdx;
+                    }
+                }
+                commitNotes(notes, true);
+                selectedIndices_ = std::move(newSel);
+                hit = newPrimary;
+                dragUndoPushed_ = true;
+            }
+            else
+            {
+                dragUndoPushed_ = false;
+            }
+
             dragPrimaryIndex_ = hit;
             dragStartPt_ = pt;
             lastDragPt_ = pt;
@@ -1819,37 +1851,10 @@ void PianoRollPanel::mouseDown(const juce::MouseEvent& e)
             dragStartScrollTopRow_ = scrollTopRow_;
             dragStartScrollXSteps_ = scrollXSteps_;
             dragOriginalNotes_ = c->midiNotes;
-            dragUndoPushed_ = false;
             dragMode_ = rightEdge ? DragMode::ResizeNote : DragMode::MoveNotes;
             auditionNoteOn(c->midiNotes[static_cast<std::size_t>(hit)].note,
                            c->midiNotes[static_cast<std::size_t>(hit)].velocity);
             repaint();
-        }
-        else if (isDrumMode() && !e.mods.isShiftDown())
-        {
-            // Single-click & paint-drag in Drum Mode places hits immediately
-            const double absStep = snapStep(xToStep(static_cast<float>(pt.x)));
-            Clip* targetClip = ensureClipForStep(absStep, true);
-            if (targetClip == nullptr)
-                return;
-            const double relStep = std::max(0.0, absStep - targetClip->startStep + targetClip->offsetSteps);
-            const int note = yToNote(static_cast<float>(pt.y));
-            auto notes = targetClip->midiNotes;
-            MidiNote n;
-            n.note = static_cast<std::uint8_t>(note);
-            n.velocity = 100;
-            n.channel = 1;
-            n.startStep = relStep;
-            n.lengthSteps = std::max(0.25, gridDivisionSteps_);
-            notes.push_back(n);
-            selectedIndices_.clear();
-            selectedIndices_.insert(static_cast<int>(notes.size()) - 1);
-            dragMode_ = DragMode::PaintDrum;
-            dragUndoPushed_ = true;
-            lastPaintedDrumStep_ = absStep;
-            lastPaintedDrumNote_ = note;
-            commitNotes(notes, true);
-            auditionNoteOn(note, 100);
         }
         else
         {
@@ -2208,8 +2213,16 @@ void PianoRollPanel::mouseDoubleClick(const juce::MouseEvent& e)
     n.startStep = relStep;
     n.lengthSteps = std::max(0.25, gridDivisionSteps_);
     notes.push_back(n);
+    selectedIndices_.clear();
+    selectedIndices_.insert(static_cast<int>(notes.size()) - 1);
     commitNotes(notes, true);
     auditionNoteOn(note, 100);
+    juce::Component::SafePointer<PianoRollPanel> safeThis(this);
+    const int playedNote = note;
+    juce::Timer::callAfterDelay(200, [safeThis, playedNote]() {
+        if (safeThis != nullptr && safeThis->auditioningNote_ == playedNote)
+            safeThis->auditionNoteOff();
+    });
 }
 
 void PianoRollPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
@@ -2575,6 +2588,70 @@ bool PianoRollPanel::keyPressed(const juce::KeyPress& key)
     if (!isCmdOrCtrl && (key.isKeyCode('Q') || key.getTextCharacter() == 'q' || key.getTextCharacter() == 'Q'))
     {
         applyCurrentQuantize();
+        return true;
+    }
+
+    if (key == juce::KeyPress::escapeKey)
+    {
+        if (!selectedIndices_.empty())
+        {
+            selectedIndices_.clear();
+            repaint();
+            return true;
+        }
+        return false;
+    }
+
+    if (!selectedIndices_.empty() &&
+        (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey ||
+         key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey))
+    {
+        if (onPushUndo_)
+            onPushUndo_();
+
+        const bool isShift = key.getModifiers().isShiftDown();
+        if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
+        {
+            const int delta = (key == juce::KeyPress::upKey ? 1 : -1) * (isShift ? 12 : 1);
+            int lastPitch = -1;
+            int lastVel = 100;
+            for (int idx : selectedIndices_)
+            {
+                if (idx >= 0 && idx < static_cast<int>(c->midiNotes.size()))
+                {
+                    auto& n = c->midiNotes[static_cast<std::size_t>(idx)];
+                    n.note = static_cast<std::uint8_t>(std::clamp(static_cast<int>(n.note) + delta, 0, 127));
+                    lastPitch = n.note;
+                    lastVel = n.velocity;
+                }
+            }
+            if (lastPitch >= 0)
+            {
+                auditionNoteOn(lastPitch, lastVel);
+                juce::Component::SafePointer<PianoRollPanel> safeThis(this);
+                const int playedNote = lastPitch;
+                juce::Timer::callAfterDelay(180, [safeThis, playedNote]() {
+                    if (safeThis != nullptr && safeThis->auditioningNote_ == playedNote)
+                        safeThis->auditionNoteOff();
+                });
+            }
+        }
+        else
+        {
+            const double nudge = (key == juce::KeyPress::rightKey ? 1.0 : -1.0) *
+                                 (isShift ? 0.25 : std::max(0.25, gridDivisionSteps_));
+            for (int idx : selectedIndices_)
+            {
+                if (idx >= 0 && idx < static_cast<int>(c->midiNotes.size()))
+                {
+                    auto& n = c->midiNotes[static_cast<std::size_t>(idx)];
+                    n.startStep = std::max(0.0, n.startStep + nudge);
+                }
+            }
+        }
+        if (onMidiChanged_)
+            onMidiChanged_();
+        repaint();
         return true;
     }
 

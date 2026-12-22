@@ -354,6 +354,7 @@ Sequencer::OutputLevels Sequencer::outputLevels() const noexcept
         outPeakR_.load(std::memory_order_relaxed),
         outRmsL_.load(std::memory_order_relaxed),
         outRmsR_.load(std::memory_order_relaxed),
+        outLufs_.load(std::memory_order_relaxed),
         clipOccurred_.load(std::memory_order_relaxed)
     };
 }
@@ -742,6 +743,16 @@ void Sequencer::process(float* left, float* right, int numSamples) noexcept
     const float denom = static_cast<float>(std::max(1, numSamples));
     outRmsL_.store(std::sqrt(sumSqL / denom), std::memory_order_relaxed);
     outRmsR_.store(std::sqrt(sumSqR / denom), std::memory_order_relaxed);
+
+    // 400 ms momentary loudness estimate (LUFS, BS.1770 channel-sum energy)
+    const double blockMeanSq = static_cast<double>(sumSqL + sumSqR) / static_cast<double>(denom);
+    const double blockSec = static_cast<double>(numSamples) / std::max(8000.0, sampleRate_);
+    const double alpha = 1.0 - std::exp(-blockSec / 0.4);
+    lufsMeanSq_ += alpha * (blockMeanSq - lufsMeanSq_);
+    const float lufsVal = (lufsMeanSq_ > 1e-7)
+                              ? static_cast<float>(std::clamp(-0.691 + 10.0 * std::log10(lufsMeanSq_), -70.0, 6.0))
+                              : -70.0f;
+    outLufs_.store(lufsVal, std::memory_order_relaxed);
 
     if (peakL > 1.0001f || peakR > 1.0001f)
         clipOccurred_.store(true, std::memory_order_relaxed);

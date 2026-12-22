@@ -195,6 +195,7 @@ public:
         float peakR = 0.0f;
         float rmsL = 0.0f;
         float rmsR = 0.0f;
+        float lufs = -70.0f;
         bool clipped = false;
     };
     OutputLevels outputLevels() const noexcept;
@@ -565,6 +566,8 @@ private:
     std::atomic<float> outPeakR_{0.0f};
     std::atomic<float> outRmsL_{0.0f};
     std::atomic<float> outRmsR_{0.0f};
+    std::atomic<float> outLufs_{-70.0f};
+    double lufsMeanSq_ = 0.0;
     std::atomic<bool> clipOccurred_{false};
 };
 

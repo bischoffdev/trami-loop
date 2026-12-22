@@ -1,6 +1,7 @@
 #include "ui/MainContainer.h"
 #include "BinaryData.h"
 #include "io/AcidProjectReader.h"
+#include "io/MidiFileIO.h"
 #include "model/Version.h"
 #include "ui/TramiLookAndFeel.h"
 
@@ -151,7 +152,7 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
     patternView_->setOnPushUndo([this]() { pushUndoState(); });
     patternView_->setOnOpenProject([this]() { openProjectDialog(); });
     patternView_->setOnOpenRecentMenu([this](juce::Rectangle<int> screenBounds) { showRecentProjectsPopup(screenBounds); });
-    patternView_->setOnSaveProject([this]() { saveProjectDialog(false, {}, true); });
+    patternView_->setOnSaveProject([this]() { saveProjectDialog(false, {}, false); });
     patternView_->setOnSaveProjectAs([this]() { saveProjectDialog(true); });
     patternView_->setOnSongRenamed([this](const juce::String& newName)
     {
@@ -211,6 +212,7 @@ MainContainer::MainContainer(Song& song, AudioEngine& engine, StretchCache& stre
         if (patternView_ != nullptr)
             patternView_->onTimeSignatureChanged();
     });
+    transportBar_->setOnOpenAudioSettings([this]() { showSettingsDialog(); });
     transportBar_->setOnOpenMidiSettings([this]() { showMidiSettingsDialog(); });
     transportBar_->setOnRemoteBindingsEdited([this]() { saveMidiRemotePreferences(); });
     transportBar_->setOnDockModeRequested([this](TransportBar::DockMode mode) { setTransportDockMode(mode); });
@@ -340,7 +342,11 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addItem(kMenuFileCollect, "Collect All Samples and Save");
         menu.addItem(kMenuFileFindMissing, "Find Missing Samples...");
         menu.addSeparator();
-        menu.addItem(kMenuFileExport, "Export...\t" + mod + "E");
+        menu.addItem(kMenuFileImportMidi, "Import MIDI File (.mid)...");
+        menu.addSeparator();
+        menu.addItem(kMenuFileExport, "Export Audio...\t" + mod + "E");
+        menu.addItem(kMenuFileExportMidi, "Export MIDI File (.mid)...");
+        menu.addItem(kMenuFileExportPortable, "Export Portable Project (.trami-zip)...");
     }
     else if (topLevelMenuIndex == 1) // Edit
     {
@@ -465,6 +471,8 @@ juce::PopupMenu MainContainer::getMenuForIndex(int topLevelMenuIndex, const juce
     else if (topLevelMenuIndex == 4) // Help
     {
         menu.addItem(kMenuHelpShortcuts, "Keyboard Shortcuts...\t" + mod + "/");
+        menu.addItem(kMenuHelpDocs, "User Guide & Website...");
+        menu.addItem(kMenuHelpReportBug, "Report a Bug / Request a Feature...");
         menu.addSeparator();
         menu.addItem(kMenuHelpCheckUpdates, "Check for Updates...");
         menu.addSeparator();
@@ -480,11 +488,14 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
     {
         case kMenuFileNew:       newProjectDialog(); break;
         case kMenuFileOpen:      openProjectDialog(); break;
-        case kMenuFileSave:      saveProjectDialog(false, {}, true); break;
+        case kMenuFileSave:      saveProjectDialog(false, {}, false); break;
         case kMenuFileSaveAs:    saveProjectDialog(true); break;
         case kMenuFileRename:    renameProjectDialog(); break;
-        case kMenuFileExport:    showExportDialog(); break;
-        case kMenuFileCollect:   collectAllAndSave(); break;
+        case kMenuFileExport:         showExportDialog(); break;
+        case kMenuFileImportMidi:     importMidiFileDialog(); break;
+        case kMenuFileExportMidi:     exportMidiFileDialog(); break;
+        case kMenuFileExportPortable: exportPortableArchiveDialog(); break;
+        case kMenuFileCollect:        collectAllAndSave(); break;
         case kMenuFileFindMissing: findMissingSamplesDialog(); break;
         case kMenuEditUndo:      performUndo(); break;
         case kMenuEditRedo:      performRedo(); break;
@@ -577,6 +588,8 @@ void MainContainer::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/)
         case kMenuSettingsFontSizeDec: setBaseFontSize(Typography::baseSize() - 1.0f); break;
         case kMenuSettingsFontSizeReset: setBaseFontSize(Typography::kDefaultBaseSize); break;
         case kMenuHelpShortcuts: showKeyboardShortcutsDialog(); break;
+        case kMenuHelpDocs:      juce::URL("https://tramiloop.com").launchInDefaultBrowser(); break;
+        case kMenuHelpReportBug: juce::URL("https://github.com/bischoffdev/trami-loop/issues").launchInDefaultBrowser(); break;
         case kMenuHelpCheckUpdates: checkForUpdates(true); break;
         case kMenuHelpAbout: showAboutDialog(); break;
         case kMenuFileRecentClear: clearRecentProjects(); break;
@@ -896,6 +909,7 @@ void MainContainer::restoreLastSessionLayout()
             dock->explorer().applyToolPreferences(
                 prefs.explorerDirectory, prefs.explorerAutoPreview,
                 prefs.explorerSyncPreview, prefs.explorerTreeWidth);
+            dock->explorer().setFavoriteFolders(prefs.explorerFavorites);
             dock->explorer().setPreviewVolume(prefs.previewVolume);
         }
     }
@@ -958,6 +972,7 @@ void MainContainer::saveLastSessionLayout()
 
             const auto& exp = dock->explorer();
             prefs.explorerDirectory = exp.currentDirectoryPath();
+            prefs.explorerFavorites = exp.favoriteFolders();
             prefs.explorerAutoPreview = exp.isAutoPreviewEnabled();
             prefs.explorerSyncPreview = exp.isSyncPreviewEnabled();
             prefs.explorerTreeWidth = exp.treeWidth();
@@ -1178,8 +1193,9 @@ void MainContainer::showAboutDialog()
     class AboutPanel final : public juce::Component
     {
     public:
-        AboutPanel()
-            : icon_(juce::ImageCache::getFromMemory(BinaryData::icon128_png, BinaryData::icon128_pngSize)),
+        explicit AboutPanel(AudioEngine& engine)
+            : engine_(engine),
+              icon_(juce::ImageCache::getFromMemory(BinaryData::icon128_png, BinaryData::icon128_pngSize)),
               websiteLink_("https://tramiloop.com", juce::URL("https://tramiloop.com")),
               githubLink_("github.com/bischoffdev/trami-loop", juce::URL("https://github.com/bischoffdev/trami-loop")),
               licenseLink_("View GNU AGPL v3.0 License", juce::URL("https://www.gnu.org/licenses/agpl-3.0.html"))
@@ -1199,6 +1215,30 @@ void MainContainer::showAboutDialog()
             addAndMakeVisible(websiteLink_);
             addAndMakeVisible(githubLink_);
             addAndMakeVisible(licenseLink_);
+
+            copySysInfoBtn_.setButtonText("Copy System Info");
+            copySysInfoBtn_.setTooltip("Copy TramiLoop version, OS, and audio device settings for bug reports");
+            copySysInfoBtn_.onClick = [this]()
+            {
+                juce::String info;
+                info << "TramiLoop v" << versionStr_ << "\n";
+                info << "OS: " << juce::SystemStats::getOperatingSystemName() << " ("
+                     << (juce::SystemStats::isOperatingSystem64Bit() ? "64-bit" : "32-bit") << ")\n";
+                info << "CPU: " << juce::SystemStats::getCpuModel() << " ("
+                     << juce::SystemStats::getNumCpus() << " cores)\n";
+                if (auto* dev = engine_.deviceManager().getCurrentAudioDevice())
+                {
+                    info << "Audio: " << dev->getName() << " @ " << engine_.sampleRate() << " Hz, "
+                         << dev->getCurrentBufferSizeSamples() << " samples";
+                }
+                else
+                {
+                    info << "Audio: " << engine_.sampleRate() << " Hz";
+                }
+                juce::SystemClipboard::copyTextToClipboard(info);
+                copySysInfoBtn_.setButtonText("Copied!");
+            };
+            addAndMakeVisible(copySysInfoBtn_);
 
             // Scrollable Changelog viewer (parsed from embedded CHANGELOG.md)
             changelogEditor_.setMultiLine(true, true);
@@ -1295,6 +1335,7 @@ void MainContainer::showAboutDialog()
             websiteLink_.setBounds(96, 98, std::max(100, w - 120), 18);
             githubLink_.setBounds(96, 118, std::max(100, w - 120), 18);
             licenseLink_.setBounds(36, 208, 240, 18);
+            copySysInfoBtn_.setBounds(w - 156, 244, 132, 22);
             changelogEditor_.setBounds(24, 270, std::max(120, w - 48), std::max(80, h - 290));
         }
 
@@ -1371,9 +1412,11 @@ void MainContainer::showAboutDialog()
             changelogEditor_.setCaretPosition(0);
         }
 
+        AudioEngine& engine_;
         juce::Image icon_;
         juce::String versionStr_;
         juce::TextEditor changelogEditor_;
+        juce::TextButton copySysInfoBtn_;
         juce::HyperlinkButton websiteLink_;
         juce::HyperlinkButton githubLink_;
         juce::HyperlinkButton licenseLink_;
@@ -1381,7 +1424,7 @@ void MainContainer::showAboutDialog()
 
     juce::DialogWindow::LaunchOptions opt;
     opt.dialogTitle = "About TramiLoop";
-    opt.content.setOwned(new AboutPanel());
+    opt.content.setOwned(new AboutPanel(engine_));
     opt.dialogBackgroundColour = Palette::background;
     opt.escapeKeyTriggersCloseButton = true;
     opt.useNativeTitleBar = true;
@@ -1548,23 +1591,47 @@ void MainContainer::newProjectDialog()
         }
     }
 
-    if (hasContent)
+    auto doCreateBlankProject = [this]()
     {
-        juce::AlertWindow::showOkCancelBox(
-            juce::MessageBoxIconType::QuestionIcon,
-            "New Project",
-            "Are you sure you want to create a new project?\nAny unsaved changes will be lost.",
-            "Choose Location...",
-            "Cancel",
-            this,
-            juce::ModalCallbackFunction::create([this](int result) {
-                if (result == 1)
-                    promptNewProjectLocation();
-            }));
+        if (engine_.recorder().state() != RecordState::Idle)
+            engine_.recorder().stop();
+
+        engine_.sequencer().requestPlaying(false);
+        engine_.sequencer().requestRewind();
+        engine_.pluginHost().clearAllChains();
+
+        const auto prefs = LayoutManager::loadPreferences();
+        song_ = Song{};
+        song_.setAutoCrossfadeEnabled(prefs.autoCrossfade);
+        song_.setEnvelopeLockEnabled(prefs.envelopeLock);
+        song_.setRippleEditEnabled(prefs.rippleEdit);
+        const auto songPattern = song_.addPattern("Unnamed Song", 1);
+
+        stretchCache_.clear();
+        currentProjectDir_.reset();
+        currentProjectName_ = "Unnamed Song";
+        currentProjectIsAcidImport_ = false;
+        history_.clear();
+        undoAudioStack_.clear();
+        redoAudioStack_.clear();
+
+        engine_.sequencer().setMasterVolume(song_.masterVolume());
+        markDirty(false);
+
+        patternView_->setPattern(songPattern, true);
+        updateAllViews();
+        updateWindowTitle();
+        patternView_->fitZoomToProject(8, 32);
+        showToast("New project created");
+    };
+
+    if (isDirty_ || hasContent)
+    {
+        confirmDiscardUnsavedChanges("New Project", std::move(doCreateBlankProject));
     }
     else
     {
-        promptNewProjectLocation();
+        doCreateBlankProject();
     }
 }
 
@@ -1857,8 +1924,8 @@ void MainContainer::openProjectDialog()
             initialLoc = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
 
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Open project (*.trami, *.acd, *.acd-zip, *.acp, *.acp-zip)", initialLoc,
-            "*.trami;*.acd;*.acd-zip;*.acp;*.acp-zip", true);
+            "Open project (*.trami, *.trami-zip, *.acd, *.acd-zip, *.acp, *.acp-zip)", initialLoc,
+            "*.trami;*.trami-zip;*.acd;*.acd-zip;*.acp;*.acp-zip", true);
 
         fileChooser_->launchAsync(
             juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1874,6 +1941,66 @@ void MainContainer::openProjectFile(const std::filesystem::path& chosen)
 {
     if (chosen.empty())
         return;
+
+    if (MidiFileIO::isMidiFile(chosen))
+    {
+        importMidiFile(chosen, 0);
+        return;
+    }
+
+    // Handle portable self-contained .trami-zip project archives
+    {
+        const auto ext = juce::String::fromUTF8(chosen.extension().string().c_str()).toLowerCase();
+        if (ext == ".trami-zip")
+        {
+            if (engine_.recorder().state() != RecordState::Idle)
+                engine_.recorder().stop();
+            engine_.sequencer().requestPlaying(false);
+            engine_.sequencer().requestRewind();
+            engine_.sequencer().stopPreview();
+            engine_.pluginHost().clearAllChains();
+
+            const std::string stem = chosen.stem().string().empty() ? std::string("ImportedProject") : chosen.stem().string();
+            std::filesystem::path extractDir = chosen.parent_path() / stem;
+            std::error_code ec;
+            int suffix = 2;
+            while (std::filesystem::exists(extractDir, ec))
+                extractDir = chosen.parent_path() / (stem + "_" + std::to_string(suffix++));
+
+            stretchCache_.clear();
+            auto imported = ProjectSerializer::importPortableArchive(
+                chosen, extractDir, stretchCache_, importer_, engine_.sampleRate());
+            if (!imported.has_value())
+            {
+                showToast("Could not open portable project archive", true);
+                return;
+            }
+
+            song_ = std::move(imported->song);
+            currentProjectDir_ = imported->extractedProjectDir;
+            currentProjectName_ = juce::String::fromUTF8(imported->extractedProjectDir.filename().string().c_str());
+            currentProjectIsAcidImport_ = false;
+            history_.clear();
+            undoAudioStack_.clear();
+            redoAudioStack_.clear();
+            markDirty(false);
+            addRecentProject(ProjectSerializer::projectFilePath(*currentProjectDir_));
+
+            if (!song_.patterns().empty())
+            {
+                const auto pid = song_.patterns().front().id;
+                if (auto* pat = song_.findPattern(pid))
+                    engine_.pluginHost().syncFromPattern(*pat);
+                patternView_->setPattern(pid, true);
+            }
+            engine_.sequencer().setMasterVolume(song_.masterVolume());
+            updateAllViews();
+            updateWindowTitle();
+            patternView_->fitZoomToProject(8, 32);
+            showToast("Opened portable project: " + currentProjectName_);
+            return;
+        }
+    }
 
     // Check if chosen file is an ACID project (.acd or .acd-zip)
     // Run asynchronously with a cancelable progress dialog so slow/partially unreadable
@@ -2946,29 +3073,260 @@ void MainContainer::toggleVirtualMidiKeyboard()
 {
     if (virtualKeyboardWindow_ != nullptr)
     {
-        virtualKeyboardWindow_.reset();
+        const bool show = !virtualKeyboardWindow_->isVisible();
+        if (!show)
+        {
+            virtualKeyboardWindow_->releaseAllNotes();
+            virtualKeyboardWindow_->setVisible(false);
+            grabKeyboardFocus();
+        }
+        else
+        {
+            virtualKeyboardWindow_->setVisible(true);
+            virtualKeyboardWindow_->focusKeyboard();
+            if (patternView_ != nullptr)
+                patternView_->syncVirtualKeyboardTarget();
+        }
         if (patternView_ != nullptr)
-            patternView_->setVirtualKeyboardActive(false);
+            patternView_->setVirtualKeyboardActive(show);
         menuItemsChanged();
         return;
     }
 
+    juce::Component::SafePointer<MainContainer> safeThis(this);
     virtualKeyboardWindow_ = std::make_unique<VirtualMidiKeyboardWindow>(
         engine_,
-        [this]() {
-            juce::MessageManager::callAsync([this]() {
-                virtualKeyboardWindow_.reset();
-                if (patternView_ != nullptr)
-                    patternView_->setVirtualKeyboardActive(false);
-                menuItemsChanged();
+        [safeThis]() {
+            juce::MessageManager::callAsync([safeThis]() {
+                if (safeThis == nullptr)
+                    return;
+                if (safeThis->virtualKeyboardWindow_ != nullptr)
+                {
+                    safeThis->virtualKeyboardWindow_->releaseAllNotes();
+                    safeThis->virtualKeyboardWindow_->setVisible(false);
+                }
+                if (safeThis->patternView_ != nullptr)
+                    safeThis->patternView_->setVirtualKeyboardActive(false);
+                safeThis->grabKeyboardFocus();
+                safeThis->menuItemsChanged();
             });
         });
+    virtualKeyboardWindow_->setOnUnhandledKey([safeThis](const juce::KeyPress& key) -> bool {
+        if (safeThis != nullptr)
+            return safeThis->keyPressed(key);
+        return false;
+    });
     if (patternView_ != nullptr)
     {
         patternView_->syncVirtualKeyboardTarget();
         patternView_->setVirtualKeyboardActive(true);
     }
     menuItemsChanged();
+}
+
+void MainContainer::importMidiFileDialog()
+{
+    juce::File initial = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    if (currentProjectDir_.has_value())
+        initial = juce::File(juce::String::fromUTF8(currentProjectDir_->string().c_str())).getParentDirectory();
+
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Import Standard MIDI File (*.mid, *.midi)", initial, "*.mid;*.midi", true);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& fc) {
+            const auto file = fc.getResult();
+            if (file != juce::File{})
+                importMidiFile(std::filesystem::path(file.getFullPathName().toStdString()), 0);
+        });
+}
+
+void MainContainer::importMidiFile(const std::filesystem::path& path, int startStep)
+{
+    auto imported = MidiFileIO::importMidiFile(path);
+    if (!imported.has_value() || imported->tracks.empty())
+    {
+        showToast("No MIDI notes found in " + juce::String::fromUTF8(path.filename().string().c_str()), true);
+        return;
+    }
+
+    if (song_.patterns().empty())
+        song_.addPattern("Unnamed Song", 4);
+    const PatternId pid = song_.patterns().front().id;
+    const Pattern* patBefore = song_.findPattern(pid);
+    const bool projectWasEmpty = (patBefore == nullptr || patBefore->tracks.empty());
+
+    pushUndoState();
+
+    // Adopt imported BPM & time signature if importing into an empty project
+    if (projectWasEmpty)
+    {
+        if (imported->bpm.has_value())
+            song_.setBpm(*imported->bpm);
+        if (imported->timeSignature.has_value())
+            song_.setTimeSignature(imported->timeSignature->first, imported->timeSignature->second);
+    }
+
+    const int clampedStart = std::max(0, startStep);
+    double maxEndStep = 0.0;
+    int addedCount = 0;
+
+    for (const auto& mt : imported->tracks)
+    {
+        const int newTrack = song_.addMidiTrackToPattern(pid, mt.name);
+        if (newTrack < 0)
+            continue;
+        if (mt.channel >= 1 && mt.channel <= 16)
+        {
+            song_.setPatternTrackMidiInput(pid, newTrack, "", mt.channel, true);
+            song_.setTrackMidiOutputChannel(pid, newTrack, mt.channel);
+        }
+        if (mt.isDrumTrack)
+            song_.setPatternTrackDrumMode(pid, newTrack, true);
+        if (auto clipId = song_.placeMidiClip(pid, newTrack, clampedStart, mt.lengthSteps))
+        {
+            if (Clip* clip = song_.findClip(pid, *clipId))
+            {
+                clip->midiNotes = mt.notes;
+                clip->midiCC = mt.ccEvents;
+            }
+            maxEndStep = std::max(maxEndStep, static_cast<double>(clampedStart) + mt.lengthSteps);
+            ++addedCount;
+        }
+    }
+
+    const int spb = song_.stepsPerBar();
+    const int neededBars = std::max(1, static_cast<int>(std::ceil((maxEndStep - 1e-4) / static_cast<double>(spb))));
+    if (const auto* pat = song_.findPattern(pid); pat != nullptr && neededBars > pat->lengthBars)
+        song_.setPatternLength(pid, neededBars);
+
+    markDirty(true);
+    updateAllViews();
+    if (patternView_ != nullptr && projectWasEmpty)
+        patternView_->fitZoomToProject(8, 32);
+    showToast("Imported " + juce::String(addedCount) + (addedCount == 1 ? " MIDI track" : " MIDI tracks"));
+}
+
+void MainContainer::exportMidiFileDialog()
+{
+    if (song_.patterns().empty())
+    {
+        showToast("Nothing to export", true);
+        return;
+    }
+
+    const PatternId pid = song_.patterns().front().id;
+    bool hasMidiNotes = false;
+    if (const auto* pat = song_.findPattern(pid))
+    {
+        for (const auto& trk : pat->tracks)
+        {
+            if (!trk.isMidi())
+                continue;
+            for (const auto& cl : trk.clips)
+                if (!cl.midiNotes.empty() || !cl.midiCC.empty())
+                    hasMidiNotes = true;
+        }
+    }
+    if (!hasMidiNotes)
+    {
+        showToast("No MIDI clips to export", true);
+        return;
+    }
+
+    juce::File initial = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    if (currentProjectDir_.has_value())
+        initial = juce::File(juce::String::fromUTF8(currentProjectDir_->string().c_str()));
+    initial = initial.getChildFile(activeProjectDisplayName() + ".mid");
+
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Export Standard MIDI File (*.mid)", initial, "*.mid", true);
+    juce::Component::SafePointer<MainContainer> safeThis(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+            juce::FileBrowserComponent::warnAboutOverwriting,
+        [safeThis, pid](const juce::FileChooser& fc) {
+            if (safeThis == nullptr)
+                return;
+            auto dest = fc.getResult();
+            if (dest == juce::File{})
+                return;
+            if (!dest.hasFileExtension(".mid;.midi"))
+                dest = dest.withFileExtension(".mid");
+
+            const bool ok = MidiFileIO::exportMidiFile(
+                safeThis->song_, pid, std::filesystem::path(dest.getFullPathName().toStdString()));
+            if (ok)
+            {
+                juce::AlertWindow::showOkCancelBox(
+                    juce::MessageBoxIconType::InfoIcon,
+                    "MIDI Export Complete",
+                    "Exported:\n" + dest.getFullPathName(),
+                    "Open Folder", "Close", safeThis.getComponent(),
+                    juce::ModalCallbackFunction::create([dest](int res) {
+                        if (res == 1 && dest.exists())
+                            dest.revealToUser();
+                    }));
+            }
+            else
+            {
+                safeThis->showToast("Failed to export MIDI file", true);
+            }
+        });
+}
+
+void MainContainer::exportPortableArchiveDialog()
+{
+    if (patternView_ != nullptr)
+        song_.setLoopRange(patternView_->loopStartStep(), patternView_->loopEndStep());
+    if (transportBar_ != nullptr)
+        song_.setLoopEnabled(transportBar_->isLooping());
+    if (!song_.patterns().empty())
+    {
+        if (auto* pat = song_.findPattern(song_.patterns().front().id))
+            engine_.pluginHost().captureStatesIntoPattern(*pat);
+    }
+
+    juce::File initial = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    if (currentProjectDir_.has_value())
+        initial = juce::File(juce::String::fromUTF8(currentProjectDir_->string().c_str())).getParentDirectory();
+    initial = initial.getChildFile(activeProjectDisplayName() + ".trami-zip");
+
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Export Portable Project Archive (*.trami-zip)", initial, "*.trami-zip", true);
+    juce::Component::SafePointer<MainContainer> safeThis(this);
+    fileChooser_->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+            juce::FileBrowserComponent::warnAboutOverwriting,
+        [safeThis](const juce::FileChooser& fc) {
+            if (safeThis == nullptr)
+                return;
+            auto dest = fc.getResult();
+            if (dest == juce::File{})
+                return;
+            if (!dest.hasFileExtension(".trami-zip"))
+                dest = dest.withFileExtension(".trami-zip");
+
+            const bool ok = ProjectSerializer::exportPortableArchive(
+                safeThis->song_, safeThis->stretchCache_,
+                std::filesystem::path(dest.getFullPathName().toStdString()));
+            if (ok)
+            {
+                juce::AlertWindow::showOkCancelBox(
+                    juce::MessageBoxIconType::InfoIcon,
+                    "Portable Project Exported",
+                    "All project data and audio samples bundled into:\n" + dest.getFullPathName(),
+                    "Open Folder", "Close", safeThis.getComponent(),
+                    juce::ModalCallbackFunction::create([dest](int res) {
+                        if (res == 1 && dest.exists())
+                            dest.revealToUser();
+                    }));
+            }
+            else
+            {
+                safeThis->showToast("Failed to export portable project archive", true);
+            }
+        });
 }
 
 void MainContainer::findMissingSamplesDialog()
@@ -3222,8 +3580,55 @@ void MainContainer::showExportDialog()
             };
             addAndMakeVisible(cancelButton_);
 
+            nameEditor_.onReturnKey = [this]() { startExport(); };
+
+            // Optional Metadata Tags (Title / Artist / Album)
+            metaHeader_.setFont(Typography::bold(12.0f));
+            metaHeader_.setColour(juce::Label::textColourId, Palette::accent);
+            addAndMakeVisible(metaHeader_);
+            for (auto* ed : {&metaTitleEditor_, &metaArtistEditor_, &metaAlbumEditor_})
+            {
+                ed->setFont(Typography::small(false));
+                ed->setColour(juce::TextEditor::backgroundColourId, Palette::background);
+                ed->setColour(juce::TextEditor::textColourId, Palette::text);
+                ed->setColour(juce::TextEditor::outlineColourId, Palette::gridLine);
+                ed->onReturnKey = [this]() { startExport(); };
+                addAndMakeVisible(ed);
+            }
+            metaTitleEditor_.setTextToShowWhenEmpty("Title (optional)", Palette::textDim.withAlpha(0.55f));
+            metaArtistEditor_.setTextToShowWhenEmpty("Artist (optional)", Palette::textDim.withAlpha(0.55f));
+            metaAlbumEditor_.setTextToShowWhenEmpty("Album (optional)", Palette::textDim.withAlpha(0.55f));
+            metaTitleEditor_.setText(nameEditor_.getText(), juce::dontSendNotification);
+
+            // Restore last-used Export Audio preferences
+            {
+                const auto savedPrefs = LayoutManager::loadPreferences();
+                if (savedPrefs.exportOutputDir.isNotEmpty())
+                {
+                    const juce::File savedDir(savedPrefs.exportOutputDir);
+                    if (savedDir.isDirectory())
+                    {
+                        outputDir_ = savedDir;
+                        folderPathLabel_.setText(outputDir_.getFullPathName(), juce::dontSendNotification);
+                    }
+                }
+                if (modeCombo_.indexOfItemId(savedPrefs.exportModeId) >= 0)
+                    modeCombo_.setSelectedId(savedPrefs.exportModeId, juce::dontSendNotification);
+                if (savedPrefs.exportRangeId == 2 && rangeCombo_.isItemEnabled(2))
+                    rangeCombo_.setSelectedId(2, juce::dontSendNotification);
+                if (formatCombo_.indexOfItemId(savedPrefs.exportFormatId) >= 0)
+                {
+                    formatCombo_.setSelectedId(savedPrefs.exportFormatId, juce::dontSendNotification);
+                    rebuildQualityOptions();
+                }
+                if (rateCombo_.indexOfItemId(savedPrefs.exportSampleRateId) >= 0)
+                    rateCombo_.setSelectedId(savedPrefs.exportSampleRateId, juce::dontSendNotification);
+                if (qualityCombo_.indexOfItemId(savedPrefs.exportQualityId) >= 0)
+                    qualityCombo_.setSelectedId(savedPrefs.exportQualityId, juce::dontSendNotification);
+            }
+
             updateSummary();
-            setSize(Typography::scaledPx(560), Typography::scaledPx(455));
+            setSize(Typography::scaledPx(560), Typography::scaledPx(525));
         }
 
         ~ExportAudioDialogContent() override
@@ -3296,6 +3701,23 @@ void MainContainer::showExportDialog()
                 r.removeFromLeft(12);
                 qualityLabel_.setBounds(r.removeFromLeft(Typography::scaledPx(68)));
                 qualityCombo_.setBounds(r);
+                area.removeFromTop(gap);
+            }
+
+            dividerYs_.push_back(area.getY() + 2);
+            area.removeFromTop(10);
+
+            // Section 4: Metadata Tags (ID3 / Vorbis / FLAC / RIFF)
+            metaHeader_.setBounds(area.removeFromTop(hdrH));
+            area.removeFromTop(4);
+            {
+                auto r = area.removeFromTop(rowH);
+                const int thirdW = (r.getWidth() - 12) / 3;
+                metaTitleEditor_.setBounds(r.removeFromLeft(thirdW));
+                r.removeFromLeft(6);
+                metaArtistEditor_.setBounds(r.removeFromLeft(thirdW));
+                r.removeFromLeft(6);
+                metaAlbumEditor_.setBounds(r);
                 area.removeFromTop(gap);
             }
 
@@ -3519,6 +3941,21 @@ void MainContainer::showExportDialog()
             opt.loopStartStep = loopStartStep_;
             opt.loopEndStep = loopEndStep_;
             opt.mode = selectedMode();
+            opt.title = metaTitleEditor_.getText().trim().toStdString();
+            opt.artist = metaArtistEditor_.getText().trim().toStdString();
+            opt.album = metaAlbumEditor_.getText().trim().toStdString();
+
+            // Persist chosen Export Audio settings for next time
+            {
+                auto p = LayoutManager::loadPreferences();
+                p.exportFormatId = formatCombo_.getSelectedId();
+                p.exportSampleRateId = rateCombo_.getSelectedId();
+                p.exportQualityId = qualityCombo_.getSelectedId();
+                p.exportModeId = modeCombo_.getSelectedId();
+                p.exportRangeId = rangeCombo_.getSelectedId();
+                p.exportOutputDir = outputDir_.getFullPathName();
+                LayoutManager::savePreferences(p);
+            }
 
             const juce::String baseJ = nameEditor_.getText().trim().isNotEmpty() ? nameEditor_.getText().trim() : "mixdown";
             const auto planned = plannedOutputFiles(opt, baseJ);
@@ -3624,8 +4061,16 @@ void MainContainer::showExportDialog()
                                 ? ("Exported:\n" + juce::String::fromUTF8(written.front().string().c_str()))
                                 : ("Exported " + juce::String(static_cast<int>(written.size())) + " files to:\n" +
                                    juce::String::fromUTF8(destDir.string().c_str()));
-                            juce::AlertWindow::showMessageBoxAsync(
-                                juce::MessageBoxIconType::InfoIcon, "Export Complete", msg);
+                            const juce::File revealTarget = (written.size() == 1)
+                                ? juce::File(juce::String::fromUTF8(written.front().string().c_str()))
+                                : juce::File(juce::String::fromUTF8(destDir.string().c_str()));
+                            juce::AlertWindow::showOkCancelBox(
+                                juce::MessageBoxIconType::InfoIcon, "Export Complete", msg,
+                                "Open Folder", "Close", safeOwner.getComponent(),
+                                juce::ModalCallbackFunction::create([revealTarget](int res) {
+                                    if (res == 1 && revealTarget.exists())
+                                        revealTarget.revealToUser();
+                                }));
                         }
                         else
                         {
@@ -3653,6 +4098,10 @@ void MainContainer::showExportDialog()
         juce::Label folderPathLabel_;
         juce::TextButton browseButton_{"Browse..."};
         std::unique_ptr<juce::FileChooser> dirChooser_;
+        juce::Label metaHeader_{"MetaHdr", "Metadata Tags (ID3 / FLAC / OGG / WAV)"};
+        juce::TextEditor metaTitleEditor_;
+        juce::TextEditor metaArtistEditor_;
+        juce::TextEditor metaAlbumEditor_;
 
         juce::Label contentHeader_{"ContHdr", "Export Content"};
         juce::Label modeLabel_{"ModeLbl", "Export Mode:"};
@@ -3927,7 +4376,7 @@ bool MainContainer::keyPressed(const juce::KeyPress& key)
 
     if (isCmdOrCtrl && key.isKeyCode('S'))
     {
-        saveProjectDialog(mods.isShiftDown(), {}, !mods.isShiftDown());
+        saveProjectDialog(mods.isShiftDown(), {}, false);
         return true;
     }
 
@@ -3959,6 +4408,23 @@ bool MainContainer::keyPressed(const juce::KeyPress& key)
     {
         showSettingsDialog();
         return true;
+    }
+
+    // Bare 'B' toggles the Bottom Dock (as advertised in View menu & Shortcuts dialog)
+    if (!isCmdOrCtrl && !mods.isAltDown() && !mods.isShiftDown() &&
+        (key.isKeyCode('B') || key.getTextCharacter() == 'b' || key.getTextCharacter() == 'B'))
+    {
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        if (dynamic_cast<juce::TextEditor*>(focused) == nullptr && patternView_ != nullptr)
+        {
+            // If Virtual MIDI Keyboard is open, 'B' is a musical key — let the keyboard have it first
+            if (!(virtualKeyboardWindow_ != nullptr && virtualKeyboardWindow_->isVisible()))
+            {
+                patternView_->setDockVisible(!patternView_->isDockVisible());
+                menuItemsChanged();
+                return true;
+            }
+        }
     }
 
     // When the floating Virtual MIDI Keyboard is open, forward bare musical-typing keys to it

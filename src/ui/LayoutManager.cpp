@@ -91,10 +91,25 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
     p.pianoFold = static_cast<bool>(v.getProperty("pianoFold", p.pianoFold));
 
     p.explorerDirectory = v.getProperty("explorerDirectory", "").toString();
+    if (const auto* favArr = v.getProperty("explorerFavorites", {}).getArray())
+    {
+        for (const auto& item : *favArr)
+        {
+            const auto s = item.toString().trim();
+            if (s.isNotEmpty())
+                p.explorerFavorites.addIfNotAlreadyThere(s);
+        }
+    }
     p.explorerAutoPreview = static_cast<bool>(v.getProperty("explorerAutoPreview", p.explorerAutoPreview));
     p.explorerSyncPreview = static_cast<bool>(v.getProperty("explorerSyncPreview", p.explorerSyncPreview));
     p.previewVolume = std::clamp(static_cast<float>(static_cast<double>(v.getProperty("previewVolume", static_cast<double>(p.previewVolume)))), 0.0f, 1.5f);
     p.explorerTreeWidth = std::clamp(static_cast<int>(v.getProperty("explorerTreeWidth", p.explorerTreeWidth)), 130, 600);
+    p.exportFormatId = std::clamp(static_cast<int>(v.getProperty("exportFormatId", p.exportFormatId)), 1, 5);
+    p.exportSampleRateId = static_cast<int>(v.getProperty("exportSampleRateId", p.exportSampleRateId));
+    p.exportQualityId = static_cast<int>(v.getProperty("exportQualityId", p.exportQualityId));
+    p.exportModeId = std::clamp(static_cast<int>(v.getProperty("exportModeId", p.exportModeId)), 1, 3);
+    p.exportRangeId = std::clamp(static_cast<int>(v.getProperty("exportRangeId", p.exportRangeId)), 1, 2);
+    p.exportOutputDir = v.getProperty("exportOutputDir", "").toString();
     p.skippedUpdateVersion = v.getProperty("skippedUpdateVersion", "").toString().trim();
     p.mmcEnabled = static_cast<bool>(v.getProperty("mmcEnabled", p.mmcEnabled));
 
@@ -180,10 +195,24 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
 
     if (p.explorerDirectory.isNotEmpty())
         obj->setProperty("explorerDirectory", p.explorerDirectory);
+    if (!p.explorerFavorites.isEmpty())
+    {
+        juce::Array<juce::var> favArr;
+        for (const auto& f : p.explorerFavorites)
+            favArr.add(f);
+        obj->setProperty("explorerFavorites", favArr);
+    }
     obj->setProperty("explorerAutoPreview", p.explorerAutoPreview);
     obj->setProperty("explorerSyncPreview", p.explorerSyncPreview);
     obj->setProperty("previewVolume", static_cast<double>(p.previewVolume));
     obj->setProperty("explorerTreeWidth", p.explorerTreeWidth);
+    obj->setProperty("exportFormatId", p.exportFormatId);
+    obj->setProperty("exportSampleRateId", p.exportSampleRateId);
+    obj->setProperty("exportQualityId", p.exportQualityId);
+    obj->setProperty("exportModeId", p.exportModeId);
+    obj->setProperty("exportRangeId", p.exportRangeId);
+    if (p.exportOutputDir.isNotEmpty())
+        obj->setProperty("exportOutputDir", p.exportOutputDir);
     if (p.skippedUpdateVersion.isNotEmpty())
         obj->setProperty("skippedUpdateVersion", p.skippedUpdateVersion);
     obj->setProperty("mmcEnabled", p.mmcEnabled);
