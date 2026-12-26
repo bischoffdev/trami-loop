@@ -37,6 +37,13 @@ public:
     void prepareToPlay(double sampleRate, int maxBlockSize);
     void releaseResources();
 
+    /// Prepares all hosted plugins/instruments for clean offline bounce at `sampleRate` / `blockSize`
+    /// (`setNonRealtime(true)`, `prepareToPlay`, `reset`). Call on the message thread while live audio is suspended.
+    void prepareForOfflineExport(double sampleRate, int blockSize);
+    /// Restores all hosted plugins/instruments back to real-time playback (`setNonRealtime(false)`, `prepareToPlay`, `reset`).
+    void finishOfflineExport(double liveSampleRate, int liveBlockSize);
+    void resetForOfflineRender() override;
+
     /// Known scanned VST3 / AU effect & instrument plugins.
     const juce::KnownPluginList& knownPlugins() const noexcept { return knownPlugins_; }
     /// Returns true if a plugin scan has already been cached to disk (or plugins are loaded in memory).

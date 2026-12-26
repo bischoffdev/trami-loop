@@ -54,6 +54,14 @@ public:
     float outputPeak() const noexcept { return outPeak_.load(std::memory_order_relaxed); }
     void resetAllParametersToDefault();
 
+    // --- User Presets (stored globally outside of songs under AppData/TramiLoop/presets/<plugin>) ---
+    static juce::File presetDirectoryForPlugin(const juce::String& pluginIdentifier);
+    juce::StringArray availablePresetNames(const juce::File& customDir = {}) const;
+    virtual bool saveUserPreset(const juce::String& presetName, const juce::File& customDir = {});
+    virtual bool loadUserPreset(const juce::String& presetName, const juce::File& customDir = {});
+    bool deleteUserPreset(const juce::String& presetName, const juce::File& customDir = {});
+    const juce::String& currentPresetName() const noexcept { return currentPresetName_; }
+
     // juce::AudioPluginInstance overrides
     void fillInPluginDescription(juce::PluginDescription& description) const override;
     const juce::String getName() const override { return meta_.name; }
@@ -96,6 +104,7 @@ private:
     std::vector<juce::AudioParameterFloat*> params_;
     std::atomic<float> inPeak_{0.0f};
     std::atomic<float> outPeak_{0.0f};
+    juce::String currentPresetName_;
 };
 
 /// Registry & factory for all modular built-in TramiLoop stock effects.

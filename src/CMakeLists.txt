@@ -50,6 +50,9 @@ target_sources(TramiLoop PRIVATE
     app/MainWindow.cpp
     engine/AudioEngine.cpp
     engine/BuiltInFx.cpp
+    engine/BuiltInFxPack.cpp
+    engine/TramiSampler.cpp
+    engine/MidiDeviceWatcher.cpp
     engine/PluginHost.cpp
     io/SampleImporter.cpp
     io/ProjectSerializer.cpp
@@ -87,6 +90,10 @@ target_sources(TramiLoop PRIVATE
 
 if(APPLE)
     target_sources(TramiLoop PRIVATE engine/PluginThumbnailMac.mm)
+    set_source_files_properties(engine/MidiDeviceWatcher.cpp PROPERTIES COMPILE_OPTIONS "-fblocks")
+endif()
+if(WIN32)
+    target_link_libraries(TramiLoop PRIVATE cfgmgr32)
 endif()
 
 target_compile_definitions(TramiLoop PRIVATE

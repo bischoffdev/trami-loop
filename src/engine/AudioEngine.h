@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/AudioRecorder.h"
+#include "engine/MidiDeviceWatcher.h"
 #include "engine/MidiInputQueue.h"
 #include "engine/MidiRemoteMapper.h"
 #include "engine/PluginHost.h"
@@ -55,6 +56,8 @@ public:
     void setMidiInputEnabled(const juce::String& identifier, bool enabled);
     void enableAllAvailableMidiInputs();
     std::uint64_t midiActivityCount() const noexcept { return midiActivityCount_.load(std::memory_order_relaxed); }
+    /// Monotonic revision incremented whenever OS MIDI hot-plug / property notifications arrive.
+    std::uint64_t midiDevicesRevision() const noexcept { return midiDevicesRevision_.load(std::memory_order_acquire); }
 
     /// Injects a single MIDI message for immediate live auditioning on `trackIndex` (e.g. Piano Roll click).
     void sendAuditionMidi(int trackIndex, std::uint8_t status, std::uint8_t data1, std::uint8_t data2) noexcept;
@@ -68,13 +71,15 @@ public:
     const MidiRemoteMapper& midiRemote() const noexcept { return midiRemote_; }
 
     /// Per-device MIDI roles (Instrument vs Controller) and saved per-keyboard controller mappings.
+    /// Profiles are keyed by stable OS endpoint identifier (`deviceId`) with legacy `deviceName` fallback.
     void setMidiDeviceProfiles(const std::vector<MidiDeviceProfile>& profiles);
     std::vector<MidiDeviceProfile> midiDeviceProfiles() const;
-    MidiDeviceProfile midiDeviceProfile(const juce::String& deviceName) const;
-    void setMidiDeviceRoles(const juce::String& deviceName, bool enableInstrument, bool enableController);
-    void deleteMidiDeviceProfile(const juce::String& deviceName);
-    /// Returns the dedicated MidiRemoteMapper for `deviceName` (or global `midiRemote()` when empty).
-    MidiRemoteMapper& midiRemoteForDevice(const juce::String& deviceName);
+    MidiDeviceProfile midiDeviceProfile(const juce::String& deviceId, const juce::String& deviceName = {}) const;
+    void setMidiDeviceRoles(const juce::String& deviceId, const juce::String& deviceName,
+                            bool enableInstrument, bool enableController);
+    void deleteMidiDeviceProfile(const juce::String& deviceKey);
+    /// Returns the dedicated MidiRemoteMapper for `deviceId` (or global `midiRemote()` when empty).
+    MidiRemoteMapper& midiRemoteForDevice(const juce::String& deviceId, const juce::String& deviceName = {});
     /// Monotonic revision across global + all per-device remote mappers.
     std::uint64_t totalRemoteBindingRevision() const noexcept;
 
@@ -82,6 +87,8 @@ public:
     std::function<void(const MidiRemoteEvent&)> onRemoteAction;
     /// Invoked on the message thread whenever a MIDI Learn binding is captured or modified.
     std::function<void()> onRemoteMappingChanged;
+    /// Invoked on the message thread whenever MIDI endpoints are added, removed, or renamed by the OS.
+    std::function<void()> onMidiDevicesChanged;
     /// Invoked on the message thread whenever the active audio device sample rate changes
     /// (e.g. when sharing CoreAudio/WASAPI with another audio app) so snapshots/caches resync.
     std::function<void()> onAudioDeviceConfigChanged;
@@ -102,6 +109,12 @@ public:
 
     void publish(std::unique_ptr<PlaybackSnapshot> snapshot) { exchange_.publish(std::move(snapshot)); }
 
+    /// Suspends live audio output & plugin processing so an offline export has exclusive, glitch-free
+    /// access to `pluginHost()` at `exportSampleRate` (no audible fast-forward leak or SpinLock contention).
+    void beginOfflineExport(double exportSampleRate, int exportBlockSize);
+    /// Restores real-time plugin processing and live audio output after offline export completes.
+    void endOfflineExport();
+
 private:
     void audioDeviceIOCallbackWithContext(const float* const* inputs, int numInputs, float* const* outputs,
                                           int numOutputs, int numSamples,
@@ -111,15 +124,22 @@ private:
     void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     void handleAsyncUpdate() override;
+    void syncMidiDevicesFromOs();
     void timerCallback() override
     {
         exchange_.collectGarbage();
         if (sequencer_ != nullptr)
             sequencer_->collectPreviewGarbage();
+#if defined(_WIN32)
+        if (pendingWinMidiRefreshTicks_ > 0 && --pendingWinMidiRefreshTicks_ == 0)
+            syncMidiDevicesFromOs();
+#endif
     }
 
     struct DeviceProfileEntry
     {
+        std::string deviceId;
+        std::string deviceName;
         bool enableInstrument = true;
         bool enableController = true;
         std::shared_ptr<MidiRemoteMapper> mapper;
@@ -130,10 +150,16 @@ private:
     PluginHost pluginHost_;
     MidiInputQueue midiInputQueue_;
     MidiRemoteMapper midiRemote_;
+    std::unique_ptr<MidiDeviceWatcher> midiDeviceWatcher_;
     mutable juce::SpinLock midiProfilesLock_;
     std::unordered_map<std::string, DeviceProfileEntry> midiDeviceEntries_;
     std::uint64_t lastNotifiedRemoteRev_ = 1;
+    std::atomic<std::uint64_t> midiDevicesRevision_{1};
+    std::atomic<bool> midiDevicesChanged_{false};
     std::atomic<bool> deviceConfigChanged_{false};
+#if defined(_WIN32)
+    int pendingWinMidiRefreshTicks_ = 0;
+#endif
     double sampleRate_ = 0.0;
     std::unique_ptr<Sequencer> sequencer_;
     AudioRecorder recorder_;
@@ -142,6 +168,8 @@ private:
     std::atomic<std::uint64_t> midiActivityCount_{0};
     std::atomic<std::int64_t> lastCallbackTicks_{0};
     std::atomic<int> currentBlockSize_{512};
+    std::atomic<bool> offlineExportActive_{false};
+    std::atomic<bool> audioCallbackInFlight_{false};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEngine)
 };

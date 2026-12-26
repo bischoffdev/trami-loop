@@ -860,3 +860,23 @@ TEST_CASE("MidiFileIO exports and imports Standard MIDI Files (.mid) with tempo,
 
     std::filesystem::remove_all(tmpDir);
 }
+
+TEST_CASE("MidiDeviceProfile prefers stable endpoint IDs over display names with legacy fallback", "[midi]")
+{
+    MidiDeviceProfile modern;
+    modern.deviceId = "coremidi:12345678";
+    modern.deviceName = "KeyLab Essential 49";
+    REQUIRE(modern.storageKey() == "coremidi:12345678");
+
+    // Matches even after the user renames the endpoint in Audio MIDI Setup / Windows MIDI Settings
+    REQUIRE(modern.matchesEndpoint("coremidi:12345678", "Studio Master Keyboard"));
+    // Does not collide with a second identical hardware unit sharing the same display name
+    REQUIRE_FALSE(modern.matchesEndpoint("coremidi:99999999", "KeyLab Essential 49"));
+
+    // Legacy saved profile (name-only, empty deviceId) still matches by name until migrated
+    MidiDeviceProfile legacy;
+    legacy.deviceName = "KeyLab Essential 49";
+    REQUIRE(legacy.storageKey() == "KeyLab Essential 49");
+    REQUIRE(legacy.matchesEndpoint("coremidi:12345678", "KeyLab Essential 49"));
+    REQUIRE_FALSE(legacy.matchesEndpoint("coremidi:12345678", "Other Controller"));
+}

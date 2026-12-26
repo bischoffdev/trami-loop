@@ -55,12 +55,31 @@ struct MidiRemoteEvent
 };
 
 /// Saved per-device MIDI routing roles (Instrument vs Controller) and learned controller mappings.
+/// Identified by the OS's stable endpoint identifier (`deviceId`) when available, with
+/// `deviceName` preserved for display and backward-compatible lookup of legacy saved profiles.
 struct MidiDeviceProfile
 {
-    std::string deviceName;
+    std::string deviceId;         ///< Stable OS MIDI endpoint identifier (e.g. CoreMIDI UniqueID / Windows endpoint ID).
+    std::string deviceName;       ///< Human-readable display name (may change if the user renames the port).
     bool enableInstrument = true; ///< Route MIDI notes/CC from this device to armed MIDI instrument tracks.
     bool enableController = true; ///< Allow this device to trigger MMC & learned DAW remote controls.
     std::vector<MidiRemoteBinding> bindings;
+
+    /// Returns the canonical profile lookup key (`deviceId` when present, otherwise legacy `deviceName`).
+    const std::string& storageKey() const noexcept
+    {
+        return !deviceId.empty() ? deviceId : deviceName;
+    }
+
+    /// Returns true if this profile matches a live endpoint (by stable ID first, falling back to legacy name-only match).
+    bool matchesEndpoint(const std::string& endpointId, const std::string& endpointName) const noexcept
+    {
+        if (!deviceId.empty() && !endpointId.empty())
+            return deviceId == endpointId;
+        if (deviceId.empty() && !deviceName.empty() && !endpointName.empty())
+            return deviceName == endpointName;
+        return false;
+    }
 };
 
 /// Wait-free, allocation-free MIDI Remote Control & MMC mapper.

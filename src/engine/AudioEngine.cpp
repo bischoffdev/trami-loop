@@ -13,6 +13,7 @@ AudioEngine::AudioEngine()
 
 AudioEngine::~AudioEngine()
 {
+    midiDeviceWatcher_.reset();
     cancelPendingUpdate();
     stopTimer();
     deviceManager_.removeChangeListener(this);
@@ -111,6 +112,11 @@ juce::String AudioEngine::start()
     deviceManager_.addMidiInputDeviceCallback({}, this);
     if (!hasSavedState)
         enableAllAvailableMidiInputs();
+    syncMidiDevicesFromOs();
+    midiDeviceWatcher_ = std::make_unique<MidiDeviceWatcher>([this]() {
+        midiDevicesChanged_.store(true, std::memory_order_release);
+        triggerAsyncUpdate();
+    });
     deviceManager_.addChangeListener(this);
     startTimerHz(10);
     return {};
@@ -259,19 +265,25 @@ void AudioEngine::sendVirtualMidi(std::uint8_t status, std::uint8_t data1, std::
 
 void AudioEngine::setMidiDeviceProfiles(const std::vector<MidiDeviceProfile>& profiles)
 {
-    const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
-    midiDeviceEntries_.clear();
-    for (const auto& p : profiles)
     {
-        if (p.deviceName.empty())
-            continue;
-        DeviceProfileEntry entry;
-        entry.enableInstrument = p.enableInstrument;
-        entry.enableController = p.enableController;
-        entry.mapper = std::make_shared<MidiRemoteMapper>();
-        entry.mapper->setAllBindings(p.bindings);
-        midiDeviceEntries_[p.deviceName] = std::move(entry);
+        const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+        midiDeviceEntries_.clear();
+        for (const auto& p : profiles)
+        {
+            const std::string key = p.storageKey();
+            if (key.empty())
+                continue;
+            DeviceProfileEntry entry;
+            entry.deviceId = p.deviceId;
+            entry.deviceName = p.deviceName;
+            entry.enableInstrument = p.enableInstrument;
+            entry.enableController = p.enableController;
+            entry.mapper = std::make_shared<MidiRemoteMapper>();
+            entry.mapper->setAllBindings(p.bindings);
+            midiDeviceEntries_[key] = std::move(entry);
+        }
     }
+    syncMidiDevicesFromOs();
 }
 
 std::vector<MidiDeviceProfile> AudioEngine::midiDeviceProfiles() const
@@ -279,10 +291,11 @@ std::vector<MidiDeviceProfile> AudioEngine::midiDeviceProfiles() const
     const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
     std::vector<MidiDeviceProfile> out;
     out.reserve(midiDeviceEntries_.size());
-    for (const auto& [name, entry] : midiDeviceEntries_)
+    for (const auto& [key, entry] : midiDeviceEntries_)
     {
         MidiDeviceProfile p;
-        p.deviceName = name;
+        p.deviceId = entry.deviceId;
+        p.deviceName = !entry.deviceName.empty() ? entry.deviceName : key;
         p.enableInstrument = entry.enableInstrument;
         p.enableController = entry.enableController;
         if (entry.mapper != nullptr)
@@ -292,54 +305,161 @@ std::vector<MidiDeviceProfile> AudioEngine::midiDeviceProfiles() const
     return out;
 }
 
-MidiDeviceProfile AudioEngine::midiDeviceProfile(const juce::String& deviceName) const
+MidiDeviceProfile AudioEngine::midiDeviceProfile(const juce::String& deviceId, const juce::String& deviceName) const
 {
     MidiDeviceProfile p;
+    p.deviceId = deviceId.toStdString();
     p.deviceName = deviceName.toStdString();
     const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
-    auto it = midiDeviceEntries_.find(p.deviceName);
-    if (it != midiDeviceEntries_.end())
+
+    auto findEntry = [&]() -> const DeviceProfileEntry* {
+        if (!p.deviceId.empty())
+        {
+            if (auto it = midiDeviceEntries_.find(p.deviceId); it != midiDeviceEntries_.end())
+                return &it->second;
+        }
+        if (!p.deviceName.empty())
+        {
+            if (auto it = midiDeviceEntries_.find(p.deviceName); it != midiDeviceEntries_.end())
+            {
+                if (it->second.deviceId.empty() || p.deviceId.empty() || it->second.deviceId == p.deviceId)
+                    return &it->second;
+            }
+        }
+        return nullptr;
+    };
+
+    if (const auto* entry = findEntry())
     {
-        p.enableInstrument = it->second.enableInstrument;
-        p.enableController = it->second.enableController;
-        if (it->second.mapper != nullptr)
-            p.bindings = it->second.mapper->allBindings();
+        if (!entry->deviceId.empty())
+            p.deviceId = entry->deviceId;
+        if (p.deviceName.empty() && !entry->deviceName.empty())
+            p.deviceName = entry->deviceName;
+        p.enableInstrument = entry->enableInstrument;
+        p.enableController = entry->enableController;
+        if (entry->mapper != nullptr)
+            p.bindings = entry->mapper->allBindings();
     }
     return p;
 }
 
-void AudioEngine::setMidiDeviceRoles(const juce::String& deviceName, bool enableInstrument, bool enableController)
+void AudioEngine::setMidiDeviceRoles(const juce::String& deviceId, const juce::String& deviceName,
+                                     bool enableInstrument, bool enableController)
 {
-    const std::string key = deviceName.toStdString();
+    const std::string id = deviceId.toStdString();
+    const std::string name = deviceName.toStdString();
+    const std::string key = !id.empty() ? id : name;
     if (key.empty())
         return;
+
     const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    // Migrate legacy name-only entry if a stable endpoint ID is now known
+    if (!id.empty() && !name.empty() && id != name && midiDeviceEntries_.find(id) == midiDeviceEntries_.end())
+    {
+        if (auto legacy = midiDeviceEntries_.find(name); legacy != midiDeviceEntries_.end() && legacy->second.deviceId.empty())
+        {
+            auto migrated = std::move(legacy->second);
+            midiDeviceEntries_.erase(legacy);
+            migrated.deviceId = id;
+            migrated.deviceName = name;
+            midiDeviceEntries_[id] = std::move(migrated);
+        }
+    }
+
     auto& entry = midiDeviceEntries_[key];
+    if (!id.empty())
+        entry.deviceId = id;
+    if (!name.empty())
+        entry.deviceName = name;
     if (entry.mapper == nullptr)
         entry.mapper = std::make_shared<MidiRemoteMapper>();
     entry.enableInstrument = enableInstrument;
     entry.enableController = enableController;
 }
 
-void AudioEngine::deleteMidiDeviceProfile(const juce::String& deviceName)
+void AudioEngine::deleteMidiDeviceProfile(const juce::String& deviceKey)
 {
-    const std::string key = deviceName.toStdString();
+    const std::string key = deviceKey.toStdString();
     if (key.empty())
         return;
     const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
     midiDeviceEntries_.erase(key);
 }
 
-MidiRemoteMapper& AudioEngine::midiRemoteForDevice(const juce::String& deviceName)
+MidiRemoteMapper& AudioEngine::midiRemoteForDevice(const juce::String& deviceId, const juce::String& deviceName)
 {
-    const std::string key = deviceName.toStdString();
+    const std::string id = deviceId.toStdString();
+    const std::string name = deviceName.toStdString();
+    const std::string key = !id.empty() ? id : name;
     if (key.empty())
         return midiRemote_;
+
     const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+    if (!id.empty() && !name.empty() && id != name && midiDeviceEntries_.find(id) == midiDeviceEntries_.end())
+    {
+        if (auto legacy = midiDeviceEntries_.find(name); legacy != midiDeviceEntries_.end() && legacy->second.deviceId.empty())
+        {
+            auto migrated = std::move(legacy->second);
+            midiDeviceEntries_.erase(legacy);
+            migrated.deviceId = id;
+            migrated.deviceName = name;
+            midiDeviceEntries_[id] = std::move(migrated);
+        }
+    }
+
     auto& entry = midiDeviceEntries_[key];
+    if (!id.empty())
+        entry.deviceId = id;
+    if (!name.empty())
+        entry.deviceName = name;
     if (entry.mapper == nullptr)
         entry.mapper = std::make_shared<MidiRemoteMapper>();
     return *entry.mapper;
+}
+
+void AudioEngine::syncMidiDevicesFromOs()
+{
+    const auto liveDevices = juce::MidiInput::getAvailableDevices();
+    bool profilesUpdated = false;
+
+    {
+        const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
+        for (const auto& info : liveDevices)
+        {
+            const std::string id = info.identifier.toStdString();
+            const std::string name = info.name.toStdString();
+            if (id.empty())
+                continue;
+
+            if (auto it = midiDeviceEntries_.find(id); it != midiDeviceEntries_.end())
+            {
+                if (!name.empty() && it->second.deviceName != name)
+                {
+                    it->second.deviceName = name;
+                    profilesUpdated = true;
+                }
+            }
+            else if (!name.empty())
+            {
+                if (auto legacy = midiDeviceEntries_.find(name);
+                    legacy != midiDeviceEntries_.end() && legacy->second.deviceId.empty())
+                {
+                    auto migrated = std::move(legacy->second);
+                    midiDeviceEntries_.erase(legacy);
+                    migrated.deviceId = id;
+                    migrated.deviceName = name;
+                    midiDeviceEntries_[id] = std::move(migrated);
+                    profilesUpdated = true;
+                }
+            }
+        }
+    }
+
+    midiDevicesRevision_.fetch_add(1, std::memory_order_release);
+    if (profilesUpdated && onRemoteMappingChanged)
+        onRemoteMappingChanged();
+    if (onMidiDevicesChanged)
+        onMidiDevicesChanged();
 }
 
 std::uint64_t AudioEngine::totalRemoteBindingRevision() const noexcept
@@ -362,23 +482,35 @@ void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* source, const juce:
     std::shared_ptr<MidiRemoteMapper> learningDevMapper;
 
     {
+        const std::string devId = (source != nullptr) ? source->getIdentifier().toStdString() : std::string();
         const std::string devName = (source != nullptr) ? source->getName().toStdString() : std::string();
         const juce::SpinLock::ScopedLockType lk(midiProfilesLock_);
-        if (!devName.empty())
+        const DeviceProfileEntry* matchedEntry = nullptr;
+        if (!devId.empty())
         {
-            if (auto it = midiDeviceEntries_.find(devName); it != midiDeviceEntries_.end())
-            {
-                allowInstrument = it->second.enableInstrument;
-                allowController = it->second.enableController;
-                devMapper = it->second.mapper;
-            }
+            if (auto it = midiDeviceEntries_.find(devId); it != midiDeviceEntries_.end())
+                matchedEntry = &it->second;
+        }
+        if (matchedEntry == nullptr && !devName.empty())
+        {
+            if (auto it = midiDeviceEntries_.find(devName); it != midiDeviceEntries_.end() && it->second.deviceId.empty())
+                matchedEntry = &it->second;
+        }
+        if (matchedEntry != nullptr)
+        {
+            allowInstrument = matchedEntry->enableInstrument;
+            allowController = matchedEntry->enableController;
+            devMapper = matchedEntry->mapper;
         }
         // Check if any device profile is currently armed for MIDI Learn
-        for (const auto& [name, entry] : midiDeviceEntries_)
+        for (const auto& [key, entry] : midiDeviceEntries_)
         {
             if (entry.mapper != nullptr && entry.mapper->learningAction().has_value())
             {
-                if (devName.empty() || name == devName)
+                const bool matchesSource = (devId.empty() && devName.empty()) ||
+                                           (!devId.empty() && (key == devId || entry.deviceId == devId)) ||
+                                           (entry.deviceId.empty() && !devName.empty() && key == devName);
+                if (matchesSource)
                     learningDevMapper = entry.mapper;
                 break;
             }
@@ -465,6 +597,16 @@ void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* source, const juce:
 
 void AudioEngine::handleAsyncUpdate()
 {
+    if (midiDevicesChanged_.exchange(false, std::memory_order_acq_rel))
+    {
+        syncMidiDevicesFromOs();
+#if defined(_WIN32)
+        // WinMM caches port numbers asynchronously after CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL;
+        // do one bounded follow-up check ~300 ms later (zero continuous polling).
+        pendingWinMidiRefreshTicks_ = 3;
+#endif
+    }
+
     if (deviceConfigChanged_.exchange(false, std::memory_order_acq_rel))
     {
         if (onAudioDeviceConfigChanged)
@@ -558,11 +700,54 @@ void AudioEngine::audioDeviceStopped()
     pluginHost_.releaseResources();
 }
 
+void AudioEngine::beginOfflineExport(double exportSampleRate, int exportBlockSize)
+{
+    if (sequencer_ != nullptr)
+        sequencer_->requestPlaying(false);
+
+    offlineExportActive_.store(true, std::memory_order_release);
+
+    // Wait briefly for any in-flight real-time audio callback to exit before touching PluginHost.
+    for (int i = 0; i < 200 && audioCallbackInFlight_.load(std::memory_order_acquire); ++i)
+        juce::Thread::sleep(1);
+
+    pluginHost_.prepareForOfflineExport(exportSampleRate > 0.0 ? exportSampleRate : sampleRate_,
+                                        std::max(exportBlockSize, 512));
+}
+
+void AudioEngine::endOfflineExport()
+{
+    if (!offlineExportActive_.load(std::memory_order_acquire))
+        return;
+
+    const double liveSr = (sampleRate_ > 0.0) ? sampleRate_ : 44100.0;
+    const int liveBlock = std::max(currentBlockSize_.load(std::memory_order_relaxed), 512);
+    pluginHost_.finishOfflineExport(liveSr, liveBlock);
+
+    offlineExportActive_.store(false, std::memory_order_release);
+}
+
 void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputs, int numInputs, float* const* outputs,
                                                    int numOutputs, int numSamples,
                                                    const juce::AudioIODeviceCallbackContext&)
 {
     juce::ScopedNoDenormals noDenormals;
+
+    struct InFlightGuard
+    {
+        std::atomic<bool>& flag;
+        explicit InFlightGuard(std::atomic<bool>& f) noexcept : flag(f) { flag.store(true, std::memory_order_release); }
+        ~InFlightGuard() noexcept { flag.store(false, std::memory_order_release); }
+    } inFlightGuard(audioCallbackInFlight_);
+
+    if (offlineExportActive_.load(std::memory_order_acquire))
+    {
+        for (int ch = 0; ch < numOutputs; ++ch)
+            if (outputs[ch] != nullptr)
+                juce::FloatVectorOperations::clear(outputs[ch], numSamples);
+        return;
+    }
+
     const auto startTicks = juce::Time::getHighResolutionTicks();
     lastCallbackTicks_.store(startTicks, std::memory_order_relaxed);
     currentBlockSize_.store(std::max(1, numSamples), std::memory_order_relaxed);

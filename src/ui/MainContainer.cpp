@@ -1246,6 +1246,8 @@ void MainContainer::showAboutDialog()
             changelogEditor_.setScrollbarsShown(true);
             changelogEditor_.setCaretVisible(false);
             changelogEditor_.setPopupMenuEnabled(true);
+            changelogEditor_.setLineSpacing(1.38f);
+            changelogEditor_.setIndents(12, 10);
             changelogEditor_.setColour(juce::TextEditor::backgroundColourId, Palette::surface);
             changelogEditor_.setColour(juce::TextEditor::outlineColourId, Palette::gridLine);
             changelogEditor_.setColour(juce::TextEditor::focusedOutlineColourId, Palette::gridLine);
@@ -1346,14 +1348,23 @@ void MainContainer::showAboutDialog()
             juce::StringArray lines;
             lines.addLines(raw);
 
-            const auto verFont = Typography::bold(16.0f);
-            const auto secFont = Typography::bold(13.5f);
-            const auto bodyFont = Typography::regular(13.0f);
-            const auto boldBodyFont = Typography::bold(13.0f);
+            const auto verFont = Typography::bold(15.5f);
+            const auto dateFont = Typography::regular(12.0f);
+            const auto secFont = Typography::bold(11.5f);
+            const auto bodyFont = Typography::regular(12.5f);
+            const auto boldBodyFont = Typography::bold(12.5f);
+            const auto sepFont = Typography::regular(9.0f);
+
+            const juce::Colour addedCol(0xff34d399);
+            const juce::Colour changedCol(0xff38bdf8);
+            const juce::Colour fixedCol(0xfffbbf24);
 
             bool seenFirstVersion = false;
+            bool seenSectionInVersion = false;
+
             for (const auto& rawLine : lines)
             {
+                const int leadingSpaces = rawLine.length() - rawLine.trimStart().length();
                 const juce::String line = rawLine.trim();
                 if (line.isEmpty())
                     continue;
@@ -1366,27 +1377,60 @@ void MainContainer::showAboutDialog()
                 {
                     if (seenFirstVersion)
                     {
-                        changelogEditor_.setFont(bodyFont);
-                        changelogEditor_.insertTextAtCaret("\n");
+                        changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::gridLine);
+                        changelogEditor_.setFont(sepFont);
+                        changelogEditor_.insertTextAtCaret(juce::String::fromUTF8("\n\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\n\n"));
                     }
                     seenFirstVersion = true;
+                    seenSectionInVersion = false;
+
                     juce::String heading = line.substring(3).replace("[", "").replace("]", "");
-                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::accent);
-                    changelogEditor_.setFont(verFont);
-                    changelogEditor_.insertTextAtCaret(heading + "\n");
+                    const int dashPos = heading.indexOf(" - ");
+                    if (dashPos > 0)
+                    {
+                        const juce::String ver = "v" + heading.substring(0, dashPos).trim();
+                        const juce::String date = heading.substring(dashPos + 3).trim();
+                        changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::accent);
+                        changelogEditor_.setFont(verFont);
+                        changelogEditor_.insertTextAtCaret(ver);
+                        changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::textDim);
+                        changelogEditor_.setFont(dateFont);
+                        changelogEditor_.insertTextAtCaret(juce::String::fromUTF8("   \xc2\xb7   ") + date + "\n");
+                    }
+                    else
+                    {
+                        changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::accent);
+                        changelogEditor_.setFont(verFont);
+                        changelogEditor_.insertTextAtCaret(heading + "\n");
+                    }
                 }
                 else if (line.startsWith("### "))
                 {
-                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::ink());
+                    if (seenSectionInVersion)
+                    {
+                        changelogEditor_.setFont(sepFont);
+                        changelogEditor_.insertTextAtCaret("\n");
+                    }
+                    seenSectionInVersion = true;
+
+                    const juce::String secName = line.substring(4).trim();
+                    juce::Colour secCol = Palette::ink();
+                    if (secName.equalsIgnoreCase("Added"))        secCol = addedCol;
+                    else if (secName.equalsIgnoreCase("Changed")) secCol = changedCol;
+                    else if (secName.equalsIgnoreCase("Fixed"))   secCol = fixedCol;
+
+                    changelogEditor_.setColour(juce::TextEditor::textColourId, secCol);
                     changelogEditor_.setFont(secFont);
-                    changelogEditor_.insertTextAtCaret("  " + line.substring(4) + "\n");
+                    changelogEditor_.insertTextAtCaret(secName.toUpperCase() + "\n");
                 }
                 else if (line.startsWith("- "))
                 {
                     juce::String item = line.substring(2);
-                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::text);
+                    const bool isSub = (leadingSpaces >= 2);
+                    changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::textDim);
                     changelogEditor_.setFont(bodyFont);
-                    changelogEditor_.insertTextAtCaret(juce::String::fromUTF8("  \xe2\x80\xa2 "));
+                    changelogEditor_.insertTextAtCaret(isSub ? juce::String::fromUTF8("    \xe2\x97\xa6 ")
+                                                             : juce::String::fromUTF8("  \xe2\x80\xa2 "));
 
                     // Render **bold** lead-in cleanly
                     if (item.startsWith("**"))
@@ -1402,7 +1446,7 @@ void MainContainer::showAboutDialog()
                     }
 
                     // Strip remaining inline markdown markers for clean display
-                    item = item.replace("**", "").replace("`", "");
+                    item = item.replace("**", "").replace("`", "").replace("*", "");
                     changelogEditor_.setColour(juce::TextEditor::textColourId, Palette::text);
                     changelogEditor_.setFont(bodyFont);
                     changelogEditor_.insertTextAtCaret(item + "\n");
@@ -1743,8 +1787,27 @@ void MainContainer::saveProjectDialog(bool promptForNewLocation, std::function<v
         {
             if (!currentProjectDir_.has_value())
                 return;
+            std::optional<std::string> prevPatternName;
+            if (!song_.patterns().empty())
+            {
+                const auto& pat = song_.patterns().front();
+                const std::string folderName = currentProjectDir_->filename().string();
+                if (!folderName.empty() &&
+                    (pat.name.empty() || pat.name == "Unnamed Song" || pat.name == "Untitled Project"))
+                {
+                    prevPatternName = pat.name;
+                    song_.renamePattern(pat.id, folderName);
+                }
+            }
             if (ProjectSerializer::saveProject(song_, stretchCache_, *currentProjectDir_))
             {
+                if (prevPatternName.has_value())
+                {
+                    currentProjectName_ = juce::String::fromUTF8(currentProjectDir_->filename().string().c_str());
+                    if (patternView_ != nullptr)
+                        patternView_->updateLengthSelector();
+                    updateWindowTitle();
+                }
                 markDirty(false);
                 addRecentProject(ProjectSerializer::projectFilePath(*currentProjectDir_));
                 showToast("Project saved");
@@ -1753,6 +1816,8 @@ void MainContainer::saveProjectDialog(bool promptForNewLocation, std::function<v
             }
             else
             {
+                if (prevPatternName.has_value() && !song_.patterns().empty())
+                    song_.renamePattern(song_.patterns().front().id, *prevPatternName);
                 showToast("Failed to save project", true);
             }
         };
@@ -1835,20 +1900,39 @@ void MainContainer::saveProjectDialog(bool promptForNewLocation, std::function<v
                     dir = chosen.parent_path() / stem;
                 }
 
+                const std::string savedName = dir.filename().string();
+                std::optional<std::string> prevPatternName;
+                if (!song_.patterns().empty() && !savedName.empty())
+                {
+                    const auto& pat = song_.patterns().front();
+                    const bool shouldSyncSongName =
+                        pat.name.empty() || pat.name == "Unnamed Song" || pat.name == "Untitled Project" ||
+                        pat.name == currentProjectName_.toStdString();
+                    if (shouldSyncSongName)
+                    {
+                        prevPatternName = pat.name;
+                        song_.renamePattern(pat.id, savedName);
+                    }
+                }
+
                 if (ProjectSerializer::saveProject(song_, stretchCache_, dir))
                 {
                     currentProjectDir_ = dir;
-                    currentProjectName_ = juce::String::fromUTF8(dir.filename().string().c_str());
+                    currentProjectName_ = juce::String::fromUTF8(savedName.c_str());
                     currentProjectIsAcidImport_ = false;
+                    if (patternView_ != nullptr)
+                        patternView_->updateLengthSelector();
                     markDirty(false);
                     addRecentProject(ProjectSerializer::projectFilePath(dir));
                     updateWindowTitle();
-                    showToast("Project saved: " + juce::String(dir.filename().string()));
+                    showToast("Project saved: " + currentProjectName_);
                     if (onSaved)
                         onSaved();
                 }
                 else
                 {
+                    if (prevPatternName.has_value() && !song_.patterns().empty())
+                        song_.renamePattern(song_.patterns().front().id, *prevPatternName);
                     showToast("Failed to save project", true);
                 }
             }
@@ -2603,10 +2687,16 @@ void MainContainer::showMidiSettingsDialog()
             {
                 activeMapper().cancelLearn();
                 const int idx = profileCombo_.getSelectedId() - 1;
-                if (idx >= 0 && idx < static_cast<int>(profileNames_.size()))
-                    selectedProfileDevice_ = profileNames_[static_cast<std::size_t>(idx)];
+                if (idx >= 0 && idx < static_cast<int>(profileEntries_.size()))
+                {
+                    selectedProfileKey_ = profileEntries_[static_cast<std::size_t>(idx)].key;
+                    selectedProfileDisplayName_ = profileEntries_[static_cast<std::size_t>(idx)].displayName;
+                }
                 else
-                    selectedProfileDevice_.clear();
+                {
+                    selectedProfileKey_.clear();
+                    selectedProfileDisplayName_.clear();
+                }
                 syncRemoteRows();
             };
             addAndMakeVisible(profileCombo_);
@@ -2615,11 +2705,12 @@ void MainContainer::showMidiSettingsDialog()
             deleteProfileBtn_.setTooltip("Remove the saved mapping profile for this keyboard/controller");
             deleteProfileBtn_.onClick = [this]()
             {
-                if (selectedProfileDevice_.isEmpty())
+                if (selectedProfileKey_.isEmpty())
                     return;
                 activeMapper().cancelLearn();
-                engine_.deleteMidiDeviceProfile(selectedProfileDevice_);
-                selectedProfileDevice_.clear();
+                engine_.deleteMidiDeviceProfile(selectedProfileKey_);
+                selectedProfileKey_.clear();
+                selectedProfileDisplayName_.clear();
                 if (onBindingsSaved_)
                     onBindingsSaved_();
                 rebuildDeviceList();
@@ -2651,6 +2742,7 @@ void MainContainer::showMidiSettingsDialog()
 
             lastActivityCount_ = engine_.midiActivityCount();
             lastBindingRev_ = engine_.totalRemoteBindingRevision();
+            lastDevicesRev_ = engine_.midiDevicesRevision();
             rebuildDeviceList();
             rebuildProfileSelector();
             buildRemoteRows();
@@ -2664,9 +2756,9 @@ void MainContainer::showMidiSettingsDialog()
         {
             stopTimer();
             engine_.midiRemote().cancelLearn();
-            for (const auto& name : profileNames_)
-                if (name.isNotEmpty())
-                    engine_.midiRemoteForDevice(name).cancelLearn();
+            for (const auto& entry : profileEntries_)
+                if (entry.key.isNotEmpty())
+                    engine_.midiRemoteForDevice(entry.key, entry.displayName).cancelLearn();
         }
 
         void paint(juce::Graphics& g) override
@@ -2699,7 +2791,7 @@ void MainContainer::showMidiSettingsDialog()
             {
                 g.setColour(Palette::textDim);
                 g.setFont(Typography::body(false));
-                g.drawText("No MIDI input devices detected. Connect a controller and click Refresh Devices.",
+                g.drawText("No MIDI input devices detected. Connect a controller — devices appear automatically.",
                            deviceViewport_.getBounds().reduced(12), juce::Justification::centred);
             }
         }
@@ -2760,13 +2852,28 @@ void MainContainer::showMidiSettingsDialog()
             std::unique_ptr<juce::TextButton> clearButton;
         };
 
+        struct ProfileEntry
+        {
+            juce::String key;
+            juce::String displayName;
+        };
+
         MidiRemoteMapper& activeMapper()
         {
-            return engine_.midiRemoteForDevice(selectedProfileDevice_);
+            return engine_.midiRemoteForDevice(selectedProfileKey_, selectedProfileDisplayName_);
         }
 
         void timerCallback() override
         {
+            const auto devRev = engine_.midiDevicesRevision();
+            if (devRev != lastDevicesRev_)
+            {
+                lastDevicesRev_ = devRev;
+                rebuildDeviceList();
+                rebuildProfileSelector();
+                syncRemoteRows();
+            }
+
             const auto count = engine_.midiActivityCount();
             if (count != lastActivityCount_)
             {
@@ -2797,16 +2904,27 @@ void MainContainer::showMidiSettingsDialog()
             deviceListContainer_.removeAllChildren();
 
             const auto devices = engine_.availableMidiInputs();
+            std::unordered_map<std::string, int> nameTotals;
+            for (const auto& info : devices)
+                ++nameTotals[info.name.toStdString()];
+            std::unordered_map<std::string, int> nameSeen;
+
             for (const auto& info : devices)
             {
                 DeviceRow row;
                 row.identifier = info.identifier;
                 row.name = info.name;
 
-                const bool enabled = engine_.isMidiInputEnabled(info.identifier);
-                const auto prof = engine_.midiDeviceProfile(info.name);
+                const std::string rawName = info.name.toStdString();
+                const int occurrence = ++nameSeen[rawName];
+                const juce::String displayLabel = (nameTotals[rawName] > 1)
+                    ? (info.name + " (#" + juce::String(occurrence) + ")")
+                    : info.name;
 
-                row.enableToggle = std::make_unique<juce::ToggleButton>(info.name);
+                const bool enabled = engine_.isMidiInputEnabled(info.identifier);
+                const auto prof = engine_.midiDeviceProfile(info.identifier, info.name);
+
+                row.enableToggle = std::make_unique<juce::ToggleButton>(displayLabel);
                 row.enableToggle->setToggleState(enabled, juce::dontSendNotification);
                 row.notesToggle = std::make_unique<juce::ToggleButton>("Notes");
                 row.notesToggle->setTooltip("Route MIDI notes & expression from this device to armed MIDI instrument tracks");
@@ -2830,8 +2948,8 @@ void MainContainer::showMidiSettingsDialog()
                     notesBtn->setEnabled(on);
                     ctrlBtn->setEnabled(on);
                 };
-                auto saveRoles = [this, devName, notesBtn, ctrlBtn]() {
-                    engine_.setMidiDeviceRoles(devName, notesBtn->getToggleState(), ctrlBtn->getToggleState());
+                auto saveRoles = [this, id, devName, notesBtn, ctrlBtn]() {
+                    engine_.setMidiDeviceRoles(id, devName, notesBtn->getToggleState(), ctrlBtn->getToggleState());
                     if (onBindingsSaved_)
                         onBindingsSaved_();
                 };
@@ -2850,42 +2968,55 @@ void MainContainer::showMidiSettingsDialog()
         void rebuildProfileSelector()
         {
             profileCombo_.clear(juce::dontSendNotification);
-            profileNames_.clear();
+            profileEntries_.clear();
 
-            profileNames_.push_back(juce::String()); // Global
+            profileEntries_.push_back({juce::String(), juce::String()}); // Global
             profileCombo_.addItem("All Devices (Global)", 1);
 
-            std::unordered_set<std::string> connectedNames;
-            for (const auto& info : engine_.availableMidiInputs())
-                connectedNames.insert(info.name.toStdString());
+            const auto devices = engine_.availableMidiInputs();
+            std::unordered_map<std::string, int> nameTotals;
+            for (const auto& info : devices)
+                ++nameTotals[info.name.toStdString()];
+            std::unordered_map<std::string, int> nameSeen;
 
-            std::unordered_set<std::string> seen;
+            std::unordered_set<std::string> seenKeys;
             int id = 2;
-            for (const auto& info : engine_.availableMidiInputs())
+            for (const auto& info : devices)
             {
-                const std::string nm = info.name.toStdString();
-                if (nm.empty() || !seen.insert(nm).second)
+                const std::string key = info.identifier.isNotEmpty()
+                    ? info.identifier.toStdString()
+                    : info.name.toStdString();
+                if (key.empty() || !seenKeys.insert(key).second)
                     continue;
-                profileNames_.push_back(info.name);
-                profileCombo_.addItem(info.name, id++);
+                const std::string rawName = info.name.toStdString();
+                const int occurrence = ++nameSeen[rawName];
+                const juce::String label = (nameTotals[rawName] > 1)
+                    ? (info.name + " (#" + juce::String(occurrence) + ")")
+                    : info.name;
+                profileEntries_.push_back({juce::String::fromUTF8(key.c_str()), info.name});
+                profileCombo_.addItem(label, id++);
             }
 
             for (const auto& prof : engine_.midiDeviceProfiles())
             {
-                if (prof.deviceName.empty() || !seen.insert(prof.deviceName).second)
+                const std::string key = prof.storageKey();
+                if (key.empty() || !seenKeys.insert(key).second)
                     continue;
-                const juce::String jName = juce::String::fromUTF8(prof.deviceName.c_str());
-                profileNames_.push_back(jName);
-                const bool online = connectedNames.count(prof.deviceName) > 0;
-                profileCombo_.addItem(online ? jName : (jName + " (saved)"), id++);
+                const juce::String jKey = juce::String::fromUTF8(key.c_str());
+                const juce::String jName = !prof.deviceName.empty()
+                    ? juce::String::fromUTF8(prof.deviceName.c_str())
+                    : jKey;
+                profileEntries_.push_back({jKey, jName});
+                profileCombo_.addItem(jName + " (saved)", id++);
             }
 
             int selectIdx = 0;
-            for (std::size_t i = 0; i < profileNames_.size(); ++i)
+            for (std::size_t i = 0; i < profileEntries_.size(); ++i)
             {
-                if (profileNames_[i] == selectedProfileDevice_)
+                if (profileEntries_[i].key == selectedProfileKey_)
                 {
                     selectIdx = static_cast<int>(i);
+                    selectedProfileDisplayName_ = profileEntries_[i].displayName;
                     break;
                 }
             }
@@ -3012,7 +3143,7 @@ void MainContainer::showMidiSettingsDialog()
                 row.clearButton->setEnabled(binding.has_value());
             }
             clearAllBtn_.setEnabled(!rem.allBindings().empty());
-            deleteProfileBtn_.setEnabled(selectedProfileDevice_.isNotEmpty());
+            deleteProfileBtn_.setEnabled(selectedProfileKey_.isNotEmpty());
         }
 
         void layoutRemoteRows()
@@ -3051,8 +3182,9 @@ void MainContainer::showMidiSettingsDialog()
         juce::Label profileLabel_;
         juce::ComboBox profileCombo_;
         juce::TextButton deleteProfileBtn_;
-        juce::String selectedProfileDevice_;
-        std::vector<juce::String> profileNames_;
+        juce::String selectedProfileKey_;
+        juce::String selectedProfileDisplayName_;
+        std::vector<ProfileEntry> profileEntries_;
         juce::Label remoteHintLabel_;
         juce::TextButton clearAllBtn_;
         juce::Viewport remoteViewport_;
@@ -3061,6 +3193,7 @@ void MainContainer::showMidiSettingsDialog()
 
         std::uint64_t lastActivityCount_ = 0;
         std::uint64_t lastBindingRev_ = 0;
+        std::uint64_t lastDevicesRev_ = 0;
         std::optional<MidiRemoteAction> lastLearning_;
         int activityHoldTicks_ = 0;
     };
@@ -4000,8 +4133,8 @@ void MainContainer::showExportDialog()
             if (exporting_)
                 return;
 
-            // Pause live transport during offline bounce
-            engine_.sequencer().requestPlaying(false);
+            // Suspend live audio output & prepare hosted plugins exclusively for offline bounce at opt.sampleRate
+            engine_.beginOfflineExport(opt.sampleRate, 512);
 
             exporting_ = true;
             cancelFlag_->store(false, std::memory_order_release);
@@ -4050,6 +4183,8 @@ void MainContainer::showExportDialog()
                 const bool wasCanceled = cancelFlag->load(std::memory_order_acquire);
                 juce::MessageManager::callAsync([safeThis, safeOwner, ok, wasCanceled, written = std::move(written), destDir]()
                 {
+                    if (safeOwner != nullptr)
+                        safeOwner->engine_.endOfflineExport();
                     if (safeThis != nullptr)
                     {
                         safeThis->exporting_ = false;

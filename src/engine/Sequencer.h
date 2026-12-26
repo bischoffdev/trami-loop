@@ -72,6 +72,9 @@ public:
     virtual int trackLatencySamples(int /*trackIndex*/) const noexcept { return 0; }
     virtual int busLatencySamples(int /*busIndex*/) const noexcept { return 0; }
     virtual int masterLatencySamples() const noexcept { return 0; }
+
+    /// Clears internal DSP tails/voices before or after an offline bounce (called only when live audio is suspended).
+    virtual void resetForOfflineRender() {}
 };
 
 /// Real-time sequencer. Triggers snapshot events at their exact sample

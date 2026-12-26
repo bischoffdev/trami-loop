@@ -264,6 +264,9 @@ bool renderSongToFile(const Song& songToRender, const SampleBank& bank, StretchC
             return false;
     }
 
+    if (pluginProcessor != nullptr)
+        pluginProcessor->resetForOfflineRender();
+
     SnapshotExchange exchange;
     exchange.publish(std::move(snapshot));
     Sequencer sequencer(exchange, options.sampleRate);
@@ -315,15 +318,21 @@ bool renderSongToFile(const Song& songToRender, const SampleBank& bank, StretchC
 
         if (writeFrames > 0)
         {
+            const float* srcL = left.data() + dropInBlock;
+            const float* srcR = right.data() + dropInBlock;
+            // Clamp to [-1.0, +1.0] so peaks slightly above 0 dBFS never wrap or distort in LAME / integer PCM encoders.
+            for (int i = 0; i < writeFrames; ++i)
+            {
+                channelData[0][i] = std::clamp(srcL[i], -1.0f, 1.0f);
+                channelData[1][i] = std::clamp(srcR[i], -1.0f, 1.0f);
+            }
             if (mp3Writer != nullptr)
             {
-                if (!mp3Writer->writeBlock(left.data() + dropInBlock, right.data() + dropInBlock, writeFrames))
+                if (!mp3Writer->writeBlock(channelData[0], channelData[1], writeFrames))
                     return false;
             }
             else
             {
-                std::copy_n(left.data() + dropInBlock, writeFrames, channelData[0]);
-                std::copy_n(right.data() + dropInBlock, writeFrames, channelData[1]);
                 writer->writeFromAudioSampleBuffer(tempBuffer, 0, writeFrames);
             }
             rendered += writeFrames;
@@ -332,6 +341,9 @@ bool renderSongToFile(const Song& songToRender, const SampleBank& bank, StretchC
                 progress(static_cast<float>(rendered) / static_cast<float>(totalFrames));
         }
     }
+
+    if (pluginProcessor != nullptr)
+        pluginProcessor->resetForOfflineRender();
 
     if (mp3Writer != nullptr)
         return mp3Writer->finish();

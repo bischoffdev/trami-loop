@@ -236,7 +236,7 @@ public:
                         std::function<void(int)> onCloseGroup,
                         std::function<bool(const juce::KeyPress&)> onKeyPressed,
                         std::function<bool(bool)> onKeyStateChanged)
-        : DocumentWindow("TramiLoop", Palette::background, DocumentWindow::minimiseButton | DocumentWindow::closeButton),
+        : DocumentWindow("TramiLoop", Palette::background, DocumentWindow::allButtons),
           owner_(owner),
           groupId_(groupId),
           onCloseGroup_(std::move(onCloseGroup)),
@@ -245,7 +245,7 @@ public:
     {
         setUsingNativeTitleBar(true);
         setResizable(true, true);
-        setResizeLimits(420, 240, 3840, 2160);
+        setResizeLimits(420, 240, 16384, 16384);
         setWantsKeyboardFocus(true);
 
         host_ = std::make_unique<HostComponent>(owner_, [this]() { closeButtonPressed(); },

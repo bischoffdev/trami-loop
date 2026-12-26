@@ -400,6 +400,88 @@ void PluginHost::releaseResources()
     }
 }
 
+void PluginHost::resetForOfflineRender()
+{
+    const juce::SpinLock::ScopedLockType lock(audioLock_);
+    auto resetChain = [](std::vector<HostedSlot>& chain) {
+        for (auto& s : chain)
+            if (s.instance != nullptr)
+                s.instance->reset();
+    };
+    for (auto& [id, ch] : clipChains_)
+        resetChain(ch);
+    for (auto& [b, ch] : busChains_)
+        resetChain(ch);
+    resetChain(masterChain_);
+
+    for (auto& ts : tracks_)
+    {
+        const juce::SpinLock::ScopedLockType tLock(ts.lock);
+        if (ts.instrument.instance != nullptr)
+            ts.instrument.instance->reset();
+        resetChain(ts.fxChain);
+        ts.missedSustainOffMask.store(0, std::memory_order_relaxed);
+        ts.missedAllNotesOffMask.store(0, std::memory_order_relaxed);
+        for (std::size_t ch = 0; ch < 16; ++ch)
+        {
+            ts.missedNoteOffLo[ch].store(0, std::memory_order_relaxed);
+            ts.missedNoteOffHi[ch].store(0, std::memory_order_relaxed);
+        }
+    }
+}
+
+void PluginHost::prepareForOfflineExport(double sampleRate, int blockSize)
+{
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        auto setNonRtChain = [](std::vector<HostedSlot>& chain, bool nonRt) {
+            for (auto& s : chain)
+                if (s.instance != nullptr)
+                    s.instance->setNonRealtime(nonRt);
+        };
+        for (auto& [id, ch] : clipChains_)
+            setNonRtChain(ch, true);
+        for (auto& [b, ch] : busChains_)
+            setNonRtChain(ch, true);
+        setNonRtChain(masterChain_, true);
+        for (auto& ts : tracks_)
+        {
+            const juce::SpinLock::ScopedLockType tLock(ts.lock);
+            if (ts.instrument.instance != nullptr)
+                ts.instrument.instance->setNonRealtime(true);
+            setNonRtChain(ts.fxChain, true);
+        }
+    }
+    prepareToPlay(sampleRate, std::max(blockSize, 512));
+    resetForOfflineRender();
+}
+
+void PluginHost::finishOfflineExport(double liveSampleRate, int liveBlockSize)
+{
+    {
+        const juce::SpinLock::ScopedLockType lock(audioLock_);
+        auto setNonRtChain = [](std::vector<HostedSlot>& chain, bool nonRt) {
+            for (auto& s : chain)
+                if (s.instance != nullptr)
+                    s.instance->setNonRealtime(nonRt);
+        };
+        for (auto& [id, ch] : clipChains_)
+            setNonRtChain(ch, false);
+        for (auto& [b, ch] : busChains_)
+            setNonRtChain(ch, false);
+        setNonRtChain(masterChain_, false);
+        for (auto& ts : tracks_)
+        {
+            const juce::SpinLock::ScopedLockType tLock(ts.lock);
+            if (ts.instrument.instance != nullptr)
+                ts.instrument.instance->setNonRealtime(false);
+            setNonRtChain(ts.fxChain, false);
+        }
+    }
+    prepareToPlay(liveSampleRate, std::max(liveBlockSize, 512));
+    resetForOfflineRender();
+}
+
 bool PluginHost::isAudioEffectPlugin(const juce::PluginDescription& desc) noexcept
 {
     if (desc.isInstrument)

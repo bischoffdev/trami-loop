@@ -146,8 +146,9 @@ ToolPreferences LayoutManager::loadPreferences(juce::File prefsFile)
             if (!item.isObject())
                 continue;
             MidiDeviceProfile prof;
+            prof.deviceId = item.getProperty("deviceId", "").toString().toStdString();
             prof.deviceName = item.getProperty("deviceName", "").toString().toStdString();
-            if (prof.deviceName.empty())
+            if (prof.storageKey().empty())
                 continue;
             prof.enableInstrument = static_cast<bool>(item.getProperty("enableInstrument", true));
             prof.enableController = static_cast<bool>(item.getProperty("enableController", true));
@@ -235,9 +236,11 @@ bool LayoutManager::savePreferences(const ToolPreferences& p, juce::File prefsFi
     juce::Array<juce::var> profilesArr;
     for (const auto& prof : p.midiDeviceProfiles)
     {
-        if (prof.deviceName.empty())
+        if (prof.storageKey().empty())
             continue;
         auto* pObj = new juce::DynamicObject();
+        if (!prof.deviceId.empty())
+            pObj->setProperty("deviceId", juce::String::fromUTF8(prof.deviceId.c_str()));
         pObj->setProperty("deviceName", juce::String::fromUTF8(prof.deviceName.c_str()));
         pObj->setProperty("enableInstrument", prof.enableInstrument);
         pObj->setProperty("enableController", prof.enableController);

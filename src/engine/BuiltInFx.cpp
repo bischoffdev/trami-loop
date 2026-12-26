@@ -1,4 +1,6 @@
 #include "engine/BuiltInFx.h"
+#include "engine/BuiltInFxPack.h"
+#include "engine/TramiSampler.h"
 #include "ui/TramiLookAndFeel.h"
 #include "ui/VirtualMidiKeyboardWindow.h"
 
@@ -110,8 +112,53 @@ public:
         {
             plugin_.resetAllParametersToDefault();
             syncSlidersFromParams();
+            refreshPresetList();
         };
         addAndMakeVisible(resetBtn_);
+
+        presetLabel_.setText("Preset:", juce::dontSendNotification);
+        presetLabel_.setFont(Typography::small(true));
+        presetLabel_.setColour(juce::Label::textColourId, Palette::textDim);
+        presetLabel_.setJustificationType(juce::Justification::centredLeft);
+        addAndMakeVisible(presetLabel_);
+
+        presetCombo_.setTooltip("Load a saved user preset (shared across all songs)");
+        presetCombo_.setWantsKeyboardFocus(false);
+        presetCombo_.onChange = [this]()
+        {
+            if (updatingPresets_)
+                return;
+            const int selId = presetCombo_.getSelectedId();
+            if (selId == 1)
+            {
+                plugin_.resetAllParametersToDefault();
+                syncSlidersFromParams();
+                updatePresetButtons();
+            }
+            else if (selId >= 2)
+            {
+                const int idx = selId - 2;
+                if (idx >= 0 && idx < presetNames_.size())
+                {
+                    if (plugin_.loadUserPreset(presetNames_[idx]))
+                        syncSlidersFromParams();
+                    updatePresetButtons();
+                }
+            }
+        };
+        addAndMakeVisible(presetCombo_);
+
+        savePresetBtn_.setButtonText("Save");
+        savePresetBtn_.setTooltip("Save current settings as a reusable user preset");
+        savePresetBtn_.setWantsKeyboardFocus(false);
+        savePresetBtn_.onClick = [this]() { promptSavePreset(); };
+        addAndMakeVisible(savePresetBtn_);
+
+        deletePresetBtn_.setButtonText("Del");
+        deletePresetBtn_.setTooltip("Delete the selected user preset");
+        deletePresetBtn_.setWantsKeyboardFocus(false);
+        deletePresetBtn_.onClick = [this]() { promptDeletePreset(); };
+        addAndMakeVisible(deletePresetBtn_);
 
         knobs_.reserve(specs.size());
         for (std::size_t i = 0; i < specs.size(); ++i)
@@ -161,9 +208,10 @@ public:
         }
 
         syncSlidersFromParams();
+        refreshPresetList();
 
-        const int width = std::max(340, numParams * 84 + 68);
-        setSize(width, 196);
+        const int width = std::max(400, numParams * 84 + 68);
+        setSize(width, 228);
         setWantsKeyboardFocus(true);
         startTimerHz(25);
     }
@@ -232,7 +280,7 @@ public:
         g.drawText(badge, badgeRect.toNearestInt(), juce::Justification::centred, false);
 
         // Subtle recessed control deck
-        const auto deck = b.withTrimmedTop(50).reduced(12, 8).withTrimmedRight(36).toFloat();
+        const auto deck = b.withTrimmedTop(82).reduced(12, 8).withTrimmedRight(36).toFloat();
         g.setColour(Palette::surface);
         g.fillRoundedRectangle(deck, 7.0f);
         g.setColour(Palette::gridLine);
@@ -267,7 +315,16 @@ public:
     {
         resetBtn_.setBounds(getWidth() - 68, 9, 56, 22);
 
-        auto deck = getLocalBounds().withTrimmedTop(50).reduced(12, 8).withTrimmedRight(36).reduced(8, 8);
+        auto presetRow = getLocalBounds().withTrimmedTop(46).removeFromTop(26).reduced(12, 0);
+        presetLabel_.setBounds(presetRow.removeFromLeft(48));
+        presetRow.removeFromLeft(4);
+        deletePresetBtn_.setBounds(presetRow.removeFromRight(42));
+        presetRow.removeFromRight(4);
+        savePresetBtn_.setBounds(presetRow.removeFromRight(50));
+        presetRow.removeFromRight(6);
+        presetCombo_.setBounds(presetRow);
+
+        auto deck = getLocalBounds().withTrimmedTop(82).reduced(12, 8).withTrimmedRight(36).reduced(8, 8);
         if (knobs_.empty())
             return;
 
@@ -317,6 +374,85 @@ private:
         }
     }
 
+    void refreshPresetList()
+    {
+        updatingPresets_ = true;
+        presetCombo_.clear(juce::dontSendNotification);
+        presetNames_ = plugin_.availablePresetNames();
+        presetCombo_.addItem("Default", 1);
+        int selectedId = 1;
+        for (int i = 0; i < presetNames_.size(); ++i)
+        {
+            const int id = i + 2;
+            presetCombo_.addItem(presetNames_[i], id);
+            if (presetNames_[i] == plugin_.currentPresetName())
+                selectedId = id;
+        }
+        presetCombo_.setSelectedId(selectedId, juce::dontSendNotification);
+        updatingPresets_ = false;
+        updatePresetButtons();
+    }
+
+    void updatePresetButtons()
+    {
+        deletePresetBtn_.setEnabled(presetCombo_.getSelectedId() >= 2);
+    }
+
+    void promptSavePreset()
+    {
+        auto* aw = new juce::AlertWindow("Save Preset",
+                                         "Enter a name for this " + juce::String(plugin_.fxMeta().name) + " preset:",
+                                         juce::MessageBoxIconType::NoIcon);
+        aw->addTextEditor("name", plugin_.currentPresetName(), "Preset Name:");
+        aw->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        if (auto* ed = aw->getTextEditor("name"))
+            ed->selectAll();
+
+        juce::Component::SafePointer<BuiltInFxEditor> safeThis(this);
+        aw->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, aw](int result)
+        {
+            if (result == 1 && safeThis != nullptr)
+            {
+                const juce::String name = aw->getTextEditorContents("name").trim();
+                if (name.isNotEmpty() && !name.equalsIgnoreCase("Default"))
+                {
+                    safeThis->plugin_.saveUserPreset(name);
+                    safeThis->refreshPresetList();
+                }
+            }
+            delete aw;
+        }), false);
+    }
+
+    void promptDeletePreset()
+    {
+        const int selId = presetCombo_.getSelectedId();
+        if (selId < 2)
+            return;
+        const int idx = selId - 2;
+        if (idx < 0 || idx >= presetNames_.size())
+            return;
+        const juce::String targetName = presetNames_[idx];
+
+        juce::Component::SafePointer<BuiltInFxEditor> safeThis(this);
+        juce::AlertWindow::showOkCancelBox(
+            juce::MessageBoxIconType::WarningIcon,
+            "Delete Preset",
+            "Delete saved preset \"" + targetName + "\"?",
+            "Delete",
+            "Cancel",
+            this,
+            juce::ModalCallbackFunction::create([safeThis, targetName](int result)
+            {
+                if (result == 1 && safeThis != nullptr)
+                {
+                    safeThis->plugin_.deleteUserPreset(targetName);
+                    safeThis->refreshPresetList();
+                }
+            }));
+    }
+
     void timerCallback() override
     {
         const float inP = plugin_.inputPeak();
@@ -325,11 +461,17 @@ private:
         smoothedOut_ = std::max(outP, smoothedOut_ * 0.80f);
         if (smoothedIn_ < 0.001f) smoothedIn_ = 0.0f;
         if (smoothedOut_ < 0.001f) smoothedOut_ = 0.0f;
-        repaint(getWidth() - 52, 48, 52, getHeight() - 48);
+        repaint(getWidth() - 52, 80, 52, getHeight() - 80);
     }
 
     BuiltInEffectPlugin& plugin_;
     juce::TextButton resetBtn_;
+    juce::Label presetLabel_;
+    juce::ComboBox presetCombo_;
+    juce::TextButton savePresetBtn_;
+    juce::TextButton deletePresetBtn_;
+    juce::StringArray presetNames_;
+    bool updatingPresets_ = false;
     std::vector<std::unique_ptr<KnobSlot>> knobs_;
     float smoothedIn_ = 0.0f;
     float smoothedOut_ = 0.0f;
@@ -1263,6 +1405,158 @@ void BuiltInEffectPlugin::resetAllParametersToDefault()
         if (params_[i] != nullptr)
             params_[i]->setValueNotifyingHost(params_[i]->convertTo0to1(specs_[i].defaultVal));
     }
+    currentPresetName_.clear();
+}
+
+juce::File BuiltInEffectPlugin::presetDirectoryForPlugin(const juce::String& pluginIdentifier)
+{
+    juce::String slug = pluginIdentifier;
+    if (slug.startsWithIgnoreCase(BuiltInFx::kIdPrefix))
+        slug = slug.substring(static_cast<int>(std::strlen(BuiltInFx::kIdPrefix)));
+    slug = juce::File::createLegalFileName(slug.trim());
+    if (slug.isEmpty())
+        slug = "default";
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("TramiLoop")
+        .getChildFile("presets")
+        .getChildFile(slug);
+}
+
+juce::StringArray BuiltInEffectPlugin::availablePresetNames(const juce::File& customDir) const
+{
+    const juce::File dir = (customDir != juce::File{}) ? customDir : presetDirectoryForPlugin(meta_.identifier);
+    juce::StringArray names;
+    if (!dir.isDirectory())
+        return names;
+
+    for (const auto& f : dir.findChildFiles(juce::File::findFiles, false, "*.json"))
+    {
+        juce::String displayName = f.getFileNameWithoutExtension();
+        if (const auto parsed = juce::JSON::parse(f); parsed.isObject())
+        {
+            const juce::String savedName = parsed.getProperty("name", "").toString().trim();
+            if (savedName.isNotEmpty())
+                displayName = savedName;
+        }
+        if (displayName.isNotEmpty())
+            names.addIfNotAlreadyThere(displayName);
+    }
+    names.sort(true);
+    return names;
+}
+
+bool BuiltInEffectPlugin::saveUserPreset(const juce::String& presetName, const juce::File& customDir)
+{
+    const juce::String trimmed = presetName.trim();
+    if (trimmed.isEmpty())
+        return false;
+    const juce::String fileStem = juce::File::createLegalFileName(trimmed);
+    if (fileStem.isEmpty())
+        return false;
+
+    const juce::File dir = (customDir != juce::File{}) ? customDir : presetDirectoryForPlugin(meta_.identifier);
+    if (!dir.createDirectory())
+        return false;
+
+    auto* root = new juce::DynamicObject();
+    root->setProperty("version", 1);
+    root->setProperty("pluginId", juce::String(meta_.identifier));
+    root->setProperty("name", trimmed);
+
+    auto* paramsObj = new juce::DynamicObject();
+    for (std::size_t i = 0; i < params_.size() && i < specs_.size(); ++i)
+    {
+        if (params_[i] != nullptr)
+            paramsObj->setProperty(specs_[i].id, static_cast<double>(params_[i]->get()));
+    }
+    root->setProperty("params", juce::var(paramsObj));
+
+    const juce::File targetFile = dir.getChildFile(fileStem + ".json");
+    if (!targetFile.replaceWithText(juce::JSON::toString(juce::var(root), false)))
+        return false;
+
+    currentPresetName_ = trimmed;
+    return true;
+}
+
+bool BuiltInEffectPlugin::loadUserPreset(const juce::String& presetName, const juce::File& customDir)
+{
+    const juce::String trimmed = presetName.trim();
+    if (trimmed.isEmpty())
+        return false;
+    const juce::File dir = (customDir != juce::File{}) ? customDir : presetDirectoryForPlugin(meta_.identifier);
+    if (!dir.isDirectory())
+        return false;
+
+    juce::File targetFile = dir.getChildFile(juce::File::createLegalFileName(trimmed) + ".json");
+    if (!targetFile.existsAsFile())
+    {
+        // Fallback: search by stored JSON "name" field in case legal filename differs slightly
+        for (const auto& f : dir.findChildFiles(juce::File::findFiles, false, "*.json"))
+        {
+            if (const auto parsed = juce::JSON::parse(f); parsed.isObject())
+            {
+                if (parsed.getProperty("name", "").toString().trim() == trimmed)
+                {
+                    targetFile = f;
+                    break;
+                }
+            }
+        }
+    }
+    if (!targetFile.existsAsFile())
+        return false;
+
+    const auto parsed = juce::JSON::parse(targetFile);
+    if (!parsed.isObject())
+        return false;
+    const auto paramsVar = parsed.getProperty("params", {});
+    if (!paramsVar.isObject())
+        return false;
+
+    for (std::size_t i = 0; i < params_.size() && i < specs_.size(); ++i)
+    {
+        if (params_[i] != nullptr && paramsVar.hasProperty(specs_[i].id))
+        {
+            const float val = static_cast<float>(static_cast<double>(paramsVar.getProperty(specs_[i].id, specs_[i].defaultVal)));
+            params_[i]->setValueNotifyingHost(params_[i]->convertTo0to1(val));
+        }
+    }
+    currentPresetName_ = parsed.getProperty("name", trimmed).toString().trim();
+    return true;
+}
+
+bool BuiltInEffectPlugin::deleteUserPreset(const juce::String& presetName, const juce::File& customDir)
+{
+    const juce::String trimmed = presetName.trim();
+    if (trimmed.isEmpty())
+        return false;
+    const juce::File dir = (customDir != juce::File{}) ? customDir : presetDirectoryForPlugin(meta_.identifier);
+    if (!dir.isDirectory())
+        return false;
+
+    juce::File targetFile = dir.getChildFile(juce::File::createLegalFileName(trimmed) + ".json");
+    if (!targetFile.existsAsFile())
+    {
+        for (const auto& f : dir.findChildFiles(juce::File::findFiles, false, "*.json"))
+        {
+            if (const auto parsed = juce::JSON::parse(f); parsed.isObject())
+            {
+                if (parsed.getProperty("name", "").toString().trim() == trimmed)
+                {
+                    targetFile = f;
+                    break;
+                }
+            }
+        }
+    }
+    if (!targetFile.existsAsFile())
+        return false;
+
+    const bool ok = targetFile.deleteFile();
+    if (ok && currentPresetName_ == trimmed)
+        currentPresetName_.clear();
+    return ok;
 }
 
 void BuiltInEffectPlugin::fillInPluginDescription(juce::PluginDescription& d) const
@@ -1333,6 +1627,8 @@ void BuiltInEffectPlugin::getStateInformation(juce::MemoryBlock& destData)
 {
     juce::XmlElement xml("TramiBuiltInFxState");
     xml.setAttribute("id", meta_.identifier);
+    if (currentPresetName_.isNotEmpty())
+        xml.setAttribute("presetName", currentPresetName_);
     for (std::size_t i = 0; i < params_.size() && i < specs_.size(); ++i)
     {
         if (params_[i] != nullptr)
@@ -1345,6 +1641,7 @@ void BuiltInEffectPlugin::setStateInformation(const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary(data, sizeInBytes))
     {
+        currentPresetName_ = xml->getStringAttribute("presetName");
         for (std::size_t i = 0; i < params_.size() && i < specs_.size(); ++i)
         {
             if (params_[i] != nullptr && xml->hasAttribute(specs_[i].id))
@@ -1395,6 +1692,7 @@ juce::Array<juce::PluginDescription> BuiltInFx::allDescriptions()
     addMeta(TramiReverbEffect::meta());
     addMeta(TramiDelayEffect::meta());
     addMeta(TramiLimiterEffect::meta());
+    BuiltInFxPack::appendEffectDescriptions(list);
     return list;
 }
 
@@ -1420,6 +1718,8 @@ juce::Array<juce::PluginDescription> BuiltInFx::allInstrumentDescriptions()
     };
     addInst(TramiSynthInstrument::meta());
     addInst(TramiDrumsInstrument::meta());
+    BuiltInFxPack::appendInstrumentDescriptions(list);
+    addInst(TramiSamplerInstrument::meta());
     return list;
 }
 
@@ -1439,7 +1739,9 @@ std::unique_ptr<juce::AudioPluginInstance> BuiltInFx::createInstance(const juce:
         return std::make_unique<TramiSynthInstrument>();
     if (fileOrIdentifier == TramiDrumsInstrument::meta().identifier)
         return std::make_unique<TramiDrumsInstrument>();
-    return nullptr;
+    if (fileOrIdentifier == TramiSamplerInstrument::meta().identifier)
+        return std::make_unique<TramiSamplerInstrument>();
+    return BuiltInFxPack::createInstance(fileOrIdentifier);
 }
 
 
